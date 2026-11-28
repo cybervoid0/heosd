@@ -665,19 +665,19 @@ spec = do
           done `shouldBe` Just ()
           readTVarIO seen >>= \l -> map (commandPath . snd) l `shouldSatisfy` all (== "system/heart_beat")
 
-    -- Every beat is a command like any other, so each leaves its line:
-    -- two sockets, two lines per interval.
-    it "notes the beats of both sockets in the log" $
+    -- Beats are housekeeping: two lines per interval, all day long, would
+    -- bury the commands a person looks for. A beat that went well stays
+    -- below Info, and the connection ending is no complaint either.
+    it "keeps the beats out of the log at the default level" $
       withLanes $ \sockets dev ->
         withAnsweringDevice dev $ \seen -> do
           (spy, said) <- capturing
           let params = testParams{heartbeatDelay = Seconds 0.05, logger = spy}
               beatsOn lane = length . filter ((== lane) . fst)
-          -- three beats sent on each lane: at least two on each are over
           _ <- timeout 2000000 $ runConnection params sockets $ \_ ->
             atomically $ readTVar seen >>= \l -> check (beatsOn EventsLane l >= 3 && beatsOn CommandsLane l >= 3)
-          noted <- filter ("HeartBeat" `isInfixOf`) . map snd <$> said
-          length noted `shouldSatisfy` (>= 4)
+          entries <- said
+          [msg | (sev, msg) <- entries, sev >= Info, "HeartBeat" `isInfixOf` msg] `shouldBe` []
           complaints <$> said `shouldReturn` []
 
     -- A heartbeat nobody answers is how the daemon learns the link is dead

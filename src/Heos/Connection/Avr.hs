@@ -12,7 +12,7 @@ import Heos.Command.Avr (AvrCommand (..), renderAvrCommand)
 import Heos.Connection.Framing (Pending (..), emptyPending, feedChunk)
 import Heos.Envelope.Avr (AvrResponse (..), decodeAvrLine)
 import Heos.Error (AvrError (..), ConnectionError (ConnectionLost, LineTooLong))
-import Heos.Logger (Logger (..), Severity (..), logged)
+import Heos.Logger (Logger (..), Severity (..), loggedDebug)
 import Heos.Time (Seconds, toMicros)
 import Network.Socket (Family (AF_INET), HostAddress, PortNumber, SockAddr (SockAddrInet), Socket, SocketType (Stream))
 import Network.Socket qualified as S
@@ -92,7 +92,7 @@ avrReader conn = withErrHandle `finally` failAll
 sendAvrCommand :: AvrConnection -> AvrCommand a -> IO a
 sendAvrCommand conn cmd =
   handle @IOException (const $ throwIO ConnectionLost) $ withMVar conn.lock $ \_ ->
-    logged conn.params.logger ("AVR " <> show cmd) $ do
+    loggedDebug conn.params.logger ("AVR " <> show cmd) $ do
       linesChan <- atomically $ dupTChan conn.linesChannel
       sendAll conn.socket (renderAvrCommand cmd)
       timeout (toMicros conn.params.requestTimeout) (awaitAnswer linesChan) >>= maybe (throwIO AvrNoReply) pure

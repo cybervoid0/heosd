@@ -220,8 +220,8 @@ loggingTo spy = withHeos (\h -> h{HeosParams.logger = spy})
 complaints :: [(Severity, String)] -> [String]
 complaints entries = [msg | (sev, msg) <- entries, sev >= Warn]
 
--- What was logged at Info or above: everything but the per-command debug
--- lines, which every connection writes plenty of.
+-- What was logged at Info or above: what the daemon reports at the
+-- default level, HEOS commands included.
 reports :: [(Severity, String)] -> [String]
 reports entries = [msg | (sev, msg) <- entries, sev >= Info]
 
