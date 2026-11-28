@@ -61,7 +61,7 @@ import Heos.Envelope.Heos (
   findError,
  )
 import Heos.Error (CommandError (..), ConnectionError (..))
-import Heos.Logger (Logger (..), Severity (..), logged)
+import Heos.Logger (Logger (..), Severity (..), loggedDebug, loggedInfo)
 import Heos.Time (toMicros)
 import Heos.Types
 import Heos.Url (decodeQuery, lookupParam)
@@ -204,7 +204,7 @@ sendOn sock props cmd = withMVar props.sendLock $ \_ -> do
   let waiting = Waiting{box, path = fst . commandParts $ cmd}
       register = atomically $ modifyTVar' props.waiting (Map.insert seqNo waiting)
       forget = atomically $ modifyTVar' props.waiting (Map.delete seqNo)
-  bracket_ register forget . logged props.params.logger (show cmd) $ do
+  bracket_ register forget $ do
     -- заменить IOException на ConnectionLost при отправке байтов в сокет
     handle (\(_ :: IOException) -> throwIO ConnectionLost) $
       sendAll sock (renderCommand seqNo cmd)
@@ -218,7 +218,7 @@ sendOn sock props cmd = withMVar props.sendLock $ \_ -> do
 -- | 'sendOn' over the commands socket, for callers outside this module:
 --   a connection error comes back as a value, not as an exception.
 sendCommand :: HeosConnection -> Command a -> IO a
-sendCommand conn = sendOn conn.sockets.commands conn.props
+sendCommand conn cmd = loggedInfo conn.props.params.logger (show cmd) $ sendOn conn.sockets.commands conn.props cmd
 
 -- | Keep one socket alive: a heart_beat every 'heartbeatDelay'. The device
 --   drops a socket that stays silent, so each socket gets its own. A beat
@@ -226,4 +226,5 @@ sendCommand conn = sendOn conn.sockets.commands conn.props
 heartBeat :: Socket -> ConnectionProps -> IO Void
 heartBeat sock props =
   forever $
-    threadDelay (toMicros props.params.heartbeatDelay) >> sendOn sock props HeartBeat
+    threadDelay (toMicros props.params.heartbeatDelay)
+      >> loggedDebug props.params.logger (show HeartBeat) (sendOn sock props HeartBeat)

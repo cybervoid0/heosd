@@ -108,7 +108,7 @@ withDevice params = reconnecting params findAddr
         port = params.heos.port
         addr = showAddr port host
     case numDevs of
-      1 -> logAt Debug $ "Found HEOS device: " <> addr
+      1 -> logAt Info $ "Found HEOS device: " <> addr
       n -> logAt Warn $ "Found " <> show n <> " HEOS devices, taking " <> show addr
 
 type ShouldRetry e = (Exception e) => e -> IO Bool

@@ -224,52 +224,59 @@ spec = do
       seenTwo `shouldReturn` []
 
   -- 'logged' is what puts every command into the log: the action runs
-  -- once, its outcome is noted with the name it was given, and the caller
+  -- once, its outcome is noted with the name it was given (success at the
+  -- level the caller chose, failure always at Warn), and the caller
   -- gets exactly what the action alone would have given, result or
   -- exception. The wording is not pinned, only what a line must carry.
   describe "logged" $ do
     it "returns what the action returns" $ do
       (spy, _) <- capturing
-      logged spy "get_volume" (pure (15 :: Int)) `shouldReturn` 15
+      logged Info spy "get_volume" (pure (15 :: Int)) `shouldReturn` 15
 
     it "runs the action exactly once" $ do
       (spy, _) <- capturing
       runs <- newIORef (0 :: Int)
-      logged spy "get_volume" (modifyIORef' runs (+ 1))
+      logged Info spy "get_volume" (modifyIORef' runs (+ 1))
       readIORef runs `shouldReturn` 1
 
-    it "notes an action that went well once, below Warn, by its name" $ do
+    it "notes an action that went well once, at the level it was given, by its name" $
+      forM_ [Debug, Info] $ \level -> do
+        (spy, seen) <- capturing
+        logged level spy "get_volume" (pure ())
+        entries <- seen
+        length entries `shouldBe` 1
+        entries `shouldSatisfy` all (\(sev, msg) -> sev == level && "get_volume" `isInfixOf` msg)
+
+    it "complains about a failure at Warn, whatever level it was given" $ do
       (spy, seen) <- capturing
-      logged spy "get_volume" (pure ())
-      entries <- seen
-      length entries `shouldBe` 1
-      entries `shouldSatisfy` all (\(sev, msg) -> sev < Warn && "get_volume" `isInfixOf` msg)
+      logged Debug spy "set_volume" (throwIO (ErrorCall "no")) `shouldThrow` anyErrorCall
+      map fst <$> seen `shouldReturn` [Warn]
 
     it "complains once about an action that failed, with its name and the reason" $ do
       (spy, seen) <- capturing
-      logged spy "set_volume" (throwIO (ErrorCall "level out of range")) `shouldThrow` anyErrorCall
+      logged Info spy "set_volume" (throwIO (ErrorCall "level out of range")) `shouldThrow` anyErrorCall
       entries <- seen
       length entries `shouldBe` 1
       entries `shouldSatisfy` all (\(sev, msg) -> sev >= Warn && "set_volume" `isInfixOf` msg && "level out of range" `isInfixOf` msg)
 
     it "hands the caller the very exception the action threw" $ do
       (spy, _) <- capturing
-      logged spy "set_volume" (throwIO (ErrorCall "level out of range")) `shouldThrow` errorCall "level out of range"
-      logged spy "read" (ioError (userError "boom")) `shouldThrow` anyIOException
+      logged Info spy "set_volume" (throwIO (ErrorCall "level out of range")) `shouldThrow` errorCall "level out of range"
+      logged Info spy "read" (ioError (userError "boom")) `shouldThrow` anyIOException
 
     it "runs the action once even when it fails" $ do
       (spy, _) <- capturing
       runs <- newIORef (0 :: Int)
-      logged spy "x" (modifyIORef' runs (+ 1) >> throwIO (ErrorCall "no")) `shouldThrow` anyErrorCall
+      logged Info spy "x" (modifyIORef' runs (+ 1) >> throwIO (ErrorCall "no")) `shouldThrow` anyErrorCall
       readIORef runs `shouldReturn` 1
 
     it "gives the same result and the same exception with the silent logger" $ do
-      logged mempty "get_volume" (pure (15 :: Int)) `shouldReturn` 15
-      logged mempty "set_volume" (throwIO (ErrorCall "no")) `shouldThrow` errorCall "no"
+      logged Info mempty "get_volume" (pure (15 :: Int)) `shouldReturn` 15
+      logged Info mempty "set_volume" (throwIO (ErrorCall "no")) `shouldThrow` errorCall "no"
 
     it "says how long a slow action took, in the line about it" $ do
       (spy, seen) <- capturing
-      logged spy "slow" (threadDelay 60000)
+      logged Info spy "slow" (threadDelay 60000)
       [(_, msg)] <- seen
       -- some number of at least two digits: 60 ms or more
       [w | w <- words msg, all isDigit w, length w >= 2] `shouldSatisfy` (not . null)

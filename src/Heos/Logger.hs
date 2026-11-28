@@ -47,12 +47,18 @@ timed action = do
   let t = t1 - t0
   pure (result, round (t * 1000))
 
-logged :: Logger -> String -> IO a -> IO a
-logged logger msg act = do
+loggedInfo :: Logger -> String -> IO a -> IO a
+loggedInfo = logged Info
+
+loggedDebug :: Logger -> String -> IO a -> IO a
+loggedDebug = logged Debug
+
+logged :: Severity -> Logger -> String -> IO a -> IO a
+logged severity logger msg act = do
   (reply, time) <- timed (try @SomeException act)
   case reply of
     Left e -> logAt logger Warn $ msg <> " has failed with: " <> displayException e <> " in " <> show time <> " ms"
-    Right _ -> logAt logger Debug $ msg <> " executed in " <> show time <> " ms"
+    Right _ -> logAt logger severity $ msg <> " executed in " <> show time <> " ms"
   either throwIO pure reply
 
 capturing :: IO (Logger, IO [(Severity, String)])
