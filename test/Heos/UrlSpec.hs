@@ -218,6 +218,17 @@ spec = do
       decodeQuery "pid=1&&level=20"
         `shouldBe` [UrlKeyValue (makePair "pid" "1"), UrlKeyValue (makePair "level" "20")]
 
+  -- A bare token among the pairs, the way check_account says "signed_in".
+  describe "lookupFlag" $ do
+    it "finds a bare flag among the pairs" $
+      lookupFlag "signed_in" (decodeQuery "signed_in&un=user@example.com") `shouldBe` True
+
+    it "does not find a flag that is not there" $
+      lookupFlag "signed_in" (decodeQuery "signed_out") `shouldBe` False
+
+    it "does not take a key of that name for the flag" $
+      lookupFlag "signed_in" (decodeQuery "signed_in=1") `shouldBe` False
+
   describe "decodeCommandUrl" $ do
     it "splits an address with parameters" $
       decodeCommandUrl "heos://player/set_volume?pid=1&level=20"

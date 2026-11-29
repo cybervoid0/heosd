@@ -51,7 +51,8 @@ startUpReplies = do
   nowPlaying <- fixture "now_playing.json"
   pure $
     scripted
-      [ ("player/get_player_info", player)
+      [ ("system/check_account", messageReply "system/check_account" "signed_out")
+      , ("player/get_player_info", player)
       , ("player/get_players", players)
       , ("browse/get_music_sources", sources)
       , ("browse/get_search_criteria", criteria)
@@ -195,7 +196,7 @@ spec = do
       reply <- startUpReplies
       (_, commands) <- withStartUp reply
       map (fmap commandPath) commands
-        `shouldBe` [(EventsLane, "system/register_for_change_events"), (CommandsLane, "player/get_players"), (CommandsLane, "browse/get_music_sources")]
+        `shouldBe` [(EventsLane, "system/register_for_change_events"), (CommandsLane, "system/check_account"), (CommandsLane, "player/get_players"), (CommandsLane, "browse/get_music_sources")]
           <> replicate 11 (CommandsLane, "browse/get_search_criteria")
           <> [ (CommandsLane, "player/get_now_playing_media")
              , (CommandsLane, "player/get_volume")
@@ -266,6 +267,37 @@ spec = do
       at "system/sign_in" `shouldSatisfy` (\i -> isJust i && i < at "browse/get_music_sources")
       [dropSeq (commandQuery c) | (_, c) <- commands, commandPath c == "system/sign_in"]
         `shouldBe` ["un=listener@example.com&pw=secret"]
+      catalogue.account `shouldBe` Just (Account "listener@example.com")
+
+    -- The device remembers its account across connections, and a sign-in
+    -- is a trip to the HEOS cloud: hundreds of milliseconds, and it fails
+    -- when the cloud does. So the daemon asks the device first, and signs
+    -- in only when it is signed out.
+    it "does not sign in again when the device is already signed in" $ do
+      reply <- startUpReplies
+      let already line
+            | commandPath line == "system/check_account" = messageReply "system/check_account" "signed_in&un=listener@example.com"
+            | otherwise = reply line
+      ((catalogue, _), commands) <- withFakeWith signedIn already (\conn _ -> initialize conn)
+      map (commandPath . snd) commands `shouldNotContain` ["system/sign_in"]
+      catalogue.account `shouldBe` Just (Account "listener@example.com")
+
+    it "asks the device before signing in" $ do
+      reply <- startUpReplies
+      (_, commands) <- withFakeWith signedIn reply (\conn _ -> initialize conn)
+      let paths = map (fmap commandPath) commands
+          at p = elemIndex (CommandsLane, p) paths
+      at "system/check_account" `shouldSatisfy` (\i -> isJust i && i < at "system/sign_in")
+
+    -- With no account in the parameters there is nothing to sign in with,
+    -- but the device may be signed in already: that account is kept.
+    it "keeps the account the device is signed in to, even without one in the parameters" $ do
+      reply <- startUpReplies
+      let already line
+            | commandPath line == "system/check_account" = messageReply "system/check_account" "signed_in&un=listener@example.com"
+            | otherwise = reply line
+      ((catalogue, _), commands) <- withStartUp already
+      map (commandPath . snd) commands `shouldNotContain` ["system/sign_in"]
       catalogue.account `shouldBe` Just (Account "listener@example.com")
 
     it "skips the sign-in without an account" $ do

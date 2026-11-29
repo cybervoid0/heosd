@@ -7,6 +7,7 @@ import Data.Text (Text)
 import Data.Text qualified as T
 import Heos.Envelope.Heos
 import Heos.Error (CommandError (..))
+import Heos.Types (Account (..))
 import Heos.Url (UrlParam (..), decodeQuery, lookupParam, makePair)
 import System.Directory (listDirectory)
 import System.FilePath ((</>))
@@ -15,6 +16,30 @@ import Test.QuickCheck (property)
 
 spec :: Spec
 spec = do
+  -- check_account answers with who the device is signed in to: a bare
+  -- "signed_in" flag and the name, or "signed_out". Only the two together
+  -- are an account; a name without the flag is not.
+  describe "getAccount" $ do
+    let checked = envelopeWith (Just Success) "system/check_account"
+    it "reads the account the device is signed in to" $
+      getAccount (checked (Just "signed_in&un=user@example.com")) `shouldBe` Just (Account "user@example.com")
+
+    it "gives nothing when the device is signed out" $
+      getAccount (checked (Just "signed_out")) `shouldBe` Nothing
+
+    it "gives nothing without a message" $
+      getAccount (checked Nothing) `shouldBe` Nothing
+
+    it "gives nothing for a name without the signed_in flag" $
+      getAccount (checked (Just "un=user@example.com")) `shouldBe` Nothing
+
+    it "gives nothing for the flag without a name" $
+      getAccount (checked (Just "signed_in")) `shouldBe` Nothing
+
+    it "reads the recorded reply" $ do
+      r <- eitherDecodeFileStrict ("test/fixtures/responses" </> "check_account.json")
+      fmap getAccount r `shouldBe` Right (Just (Account "user@example.com"))
+
   describe "Decoding JSON" $ do
     let dir = "test/fixtures/responses"
     files <- runIO $ listDirectory dir

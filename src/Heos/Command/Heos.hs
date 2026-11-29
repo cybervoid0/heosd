@@ -11,10 +11,10 @@ import Data.Map.Strict qualified as Map
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Text.Encoding (encodeUtf8)
-import Heos.Envelope.Heos (HeosHeader (..), decodePayload, fromMessage)
+import Heos.Envelope.Heos (HeosHeader (..), decodePayload, fromMessage, getAccount)
 import Heos.Error (CommandError (..))
 import Heos.ToParam (ToParam (..), (.=), (.=?))
-import Heos.Types (ContainerId, Credentials (..), Envelope (..), GroupId, MediaId, MusicSource, OnOff, PlayState, Player, PlayerId, QueueId, QueueItem, QueueMode, RepeatMode, SearchCriteriaId, SearchCriterion, SearchResult, SourceId, Track, UpdateState, parseOnOff, parsePlayState, parseRepeatMode, parseUpdateState)
+import Heos.Types (Account (..), ContainerId, Credentials (..), Envelope (..), GroupId, MediaId, MusicSource, OnOff, PlayState, Player, PlayerId, QueueId, QueueItem, QueueMode, RepeatMode, SearchCriteriaId, SearchCriterion, SearchResult, SourceId, Track, UpdateState, parseOnOff, parsePlayState, parseRepeatMode, parseUpdateState)
 import Heos.Url (UrlPair (..), decodeQuery, lookupParam, renderCommandUrl)
 import Text.Read (readMaybe)
 
@@ -51,8 +51,8 @@ data ServiceOption
 
 data Command a where
   RegisterForChangeEvents :: OnOff -> Command () -- 4.1.1
-  AccountCheck :: Command () -- 4.1.2
-  AccountSignIn :: Credentials -> Command (Maybe Text) -- 4.1.3
+  AccountCheck :: Command (Maybe Account) -- 4.1.2
+  AccountSignIn :: Credentials -> Command (Maybe Account) -- 4.1.3
   AccountSignOut :: Command () -- 4.1.4
   HeartBeat :: Command () -- 4.1.5
   Reboot :: Command () -- 4.1.6
@@ -126,7 +126,7 @@ decodeReply :: Envelope -> Command a -> IO a
 decodeReply env = \case
   -- 4.1 system
   RegisterForChangeEvents{} -> pure ()
-  AccountCheck -> pure ()
+  AccountCheck -> pure . getAccount $ env
   AccountSignIn{} -> pure signedInAs
   AccountSignOut -> pure ()
   HeartBeat -> pure ()
@@ -192,7 +192,7 @@ decodeReply env = \case
   SetServiceOption{} -> pure ()
  where
   -- "signed_in&un=user@example.com" -> Just "user@example.com"; "signed_out" -> Nothing
-  signedInAs = env.heos.message >>= lookupParam "un" . decodeQuery
+  signedInAs = env.heos.message >>= fmap Account . lookupParam "un" . decodeQuery
   readText :: (Read a) => Text -> Maybe a
   readText = readMaybe . T.unpack
   inPayload :: Text -> Maybe a -> IO a

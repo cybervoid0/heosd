@@ -46,6 +46,9 @@ data UrlParam = UrlFlag Text | UrlKeyValue UrlPair | UrlFailure Text KeyFailure 
 lookupParam :: Text -> [UrlParam] -> Maybe Text
 lookupParam k ps = listToMaybe [p.val | UrlKeyValue p <- ps, p.key.text == k]
 
+lookupFlag :: Text -> [UrlParam] -> Bool
+lookupFlag flag = elem (UrlFlag flag)
+
 data UrlResponse = UrlResponse {address :: Text, params :: [UrlParam]} deriving (Show, Eq)
 
 -- | Build a HEOS command URL.
