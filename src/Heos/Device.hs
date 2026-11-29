@@ -153,7 +153,8 @@ reconnecting params findAddr act = go
           playerInfo = T.unpack player.model <> ", firmware " <> T.unpack player.version
           numSources = length dev.catalogue.sources
           sourcesInfo = show numSources <> " source" <> (if numSources > 1 then "s" else "")
-      logAt Info $ "Connected to " <> address <> ": " <> playerInfo <> ", " <> sourcesInfo
+          signedIn = maybe "not signed in" (\(Account acc) -> "signed in as " <> T.unpack acc) dev.catalogue.account
+      logAt Info $ "Connected to " <> address <> ": " <> playerInfo <> ", " <> sourcesInfo <> ", " <> signedIn
 
 tracker :: TChan HeosEvent -> TVar LiveState -> HeosConnection -> IO Void
 tracker chan state conn =
@@ -183,7 +184,7 @@ initialize conn = do
 
 catalogueOf :: HeosConnection -> IO Catalogue
 catalogueOf conn = do
-  account <- signIn conn
+  account <- sendCommand conn AccountCheck >>= maybe (signIn conn) (pure . Just)
   players <- sendCommand conn GetPlayers
   player <- maybe (throwIO NoPlayers) pure $ find ((== conn.pid) . (.pid)) players
   sources <- sendCommand conn GetMusicSources
@@ -198,7 +199,7 @@ signIn conn = case account of
   Nothing -> pure Nothing
   Just creds ->
     try (sendCommand conn (AccountSignIn creds)) >>= \case
-      Right name -> Account <$> name <$ logAt Info ("Signed in as " <> maybe "?" T.unpack name)
+      Right acc -> acc <$ logAt Info ("Signed in as " <> maybe "?" (\(Account name) -> T.unpack name) acc)
       Left (Refused eid msg) -> Nothing <$ logAt Warn ("Sign-in refused: " <> show (eid, msg) <> ", streaming is off")
       Left other -> throwIO other
  where

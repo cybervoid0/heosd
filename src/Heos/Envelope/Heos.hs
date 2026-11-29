@@ -14,9 +14,11 @@ module Heos.Envelope.Heos (
   -- * Reading a reply
   decodePayload,
   fromMessage,
+  getAccount,
 ) where
 
 import Control.Exception (throwIO)
+import Control.Monad (guard)
 import Data.Aeson.Types (FromJSON (..), Options (..), Value, defaultOptions, genericParseJSON, parseEither)
 import Data.Char (toLower)
 import Data.Maybe (fromMaybe)
@@ -24,7 +26,8 @@ import Data.Text (Text)
 import Data.Text qualified as T
 import GHC.Generics (Generic)
 import Heos.Error (CommandError (..))
-import Heos.Url (UrlParam (UrlFlag), decodeQuery, lookupParam)
+import Heos.Types.System (Account (..))
+import Heos.Url (UrlParam (UrlFlag), decodeQuery, lookupFlag, lookupParam)
 import Text.Read (readMaybe)
 
 findError :: Text -> CommandError
@@ -96,6 +99,11 @@ decodePayload env = case env.payload of
 
 -- a value from the reply's message: "pid=…&key=15" -> 15
 fromMessage :: Text -> (Text -> Maybe a) -> Envelope -> IO a
-fromMessage key parse env =
-  maybe (throwIO (Unreadable ("no " <> key <> " in " <> T.pack (show env.heos.message)))) pure $
-    env.heos.message >>= lookupParam key . decodeQuery >>= parse
+fromMessage key parse env = maybe unreadable pure $ env.heos.message >>= lookupParam key . decodeQuery >>= parse
+ where
+  unreadable = throwIO (Unreadable ("no " <> key <> " in " <> T.pack (show env.heos.message)))
+
+getAccount :: Envelope -> Maybe Account
+getAccount env = Account <$> (env.heos.message >>= (go . decodeQuery))
+ where
+  go params = guard (lookupFlag "signed_in" params) >> lookupParam "un" params
