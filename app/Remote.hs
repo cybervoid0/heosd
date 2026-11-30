@@ -15,7 +15,7 @@ remote params = do
   go getDevice =
     getLine >>= \case
       "q" -> pure ()
-      line -> guarded (getDevice >>= (`run` line))
+      line -> guarded (getDevice >>= (`run` line)) >> go getDevice
 
   run :: Device -> String -> IO ()
   run dev = \case
