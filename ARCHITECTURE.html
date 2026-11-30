@@ -356,7 +356,7 @@
     <figure>
       <div class="scroll">
         <svg class="arch" viewBox="0 0 1000 1080" role="img"
-          aria-label="Слоистая схема heosd. Пульт в терминале, а позже MCP-клиенты, получают устройство через супервизор. Супервизор держит ячейку Down или Up Device и переподключается сам. Сценарии работают через эффекты Heos и Avr; живые обработчики читают кэш устройства и шлют команды через соединение, тестовые работают в памяти. Heos.Device держит одну связь: поиск адреса, повтор с backoff, start-up и tracker событий. Соединение открывает два сокета на порт 1255, у каждого свой reader и heartbeat; питание идёт по телнету на порт 23. Протокол — чистый код без IO.">
+          aria-label="Слоистая схема heosd. Пульт в терминале, а позже MCP-клиенты, получают устройство через супервизор. Супервизор держит ячейку Down или Up Device и переподключается сам. Операции из Heos.Operations — обычные функции над Device: чтение из каталога и кэша без сети, команды через соединение, питание по телнету. Heos.Device держит одну связь: поиск адреса, повтор с backoff, start-up и tracker событий. Соединение открывает два сокета на порт 1255, у каждого свой reader и heartbeat; питание идёт по телнету на порт 23. Протокол — чистый код без IO.">
           <defs>
             <marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7"
               orient="auto-start-reverse">
@@ -377,14 +377,14 @@
           <rect x="744" y="80" width="22" height="13" rx="3" class="todo-box" />
           <text x="776" y="91" class="t-sub">ещё не написано</text>
           <line x1="744" y1="106" x2="766" y2="106" class="edge dash" />
-          <text x="776" y="110" class="t-sub">путь в тестах</text>
+          <text x="776" y="110" class="t-sub">путь, которого ещё нет</text>
 
           <!-- подписи частей -->
           <text x="24" y="50" class="t-part">СНАРУЖИ</text>
           <text x="24" y="144" class="t-part">ЧАСТЬ 6</text><text x="24" y="160" class="t-partname">наружу</text>
           <text x="24" y="250" class="t-part">ЭТАП 34a</text><text x="24" y="266" class="t-partname">супервизор</text>
-          <text x="24" y="354" class="t-part">ЧАСТЬ 4</text><text x="24" y="370" class="t-partname">эффекты</text>
-          <text x="24" y="458" class="t-part">ЧАСТЬ 4</text><text x="24" y="474" class="t-partname">обработчики</text>
+          <text x="24" y="354" class="t-part">ЭТАП 34b</text><text x="24" y="370" class="t-partname">операции</text>
+          <text x="24" y="458" class="t-part">ЭТАП 34b</text><text x="24" y="474" class="t-partname">откуда ответ</text>
           <text x="24" y="620" class="t-part">ЧАСТИ 3, 5</text><text x="24" y="636" class="t-partname">одна связь</text>
           <text x="24" y="835" class="t-part">ЧАСТИ 2–3</text><text x="24" y="851" class="t-partname">сеть</text>
           <text x="24" y="1015" class="t-part">АППАРАТ</text>
@@ -422,7 +422,7 @@
           <rect x="730" y="220" width="250" height="72" rx="6" class="box" />
           <text x="744" y="242" class="t-mod">Heos.Logger</text>
           <text x="744" y="261" class="t-sub">едет в параметрах каждого слоя</text>
-          <text x="744" y="279" class="t-sub">Debug команды, Info связь, Warn сбои</text>
+          <text x="744" y="279" class="t-sub">Info команды, Debug heartbeat, Warn сбои</text>
 
           <line x1="275" y1="176" x2="275" y2="217" class="edge" marker-end="url(#ah)" />
           <text x="283" y="202" class="t-edge">getDevice перед каждой командой</text>
@@ -438,35 +438,29 @@
           <text x="592" y="270" class="t-sub">Down | Up dev</text>
 
           <line x1="275" y1="292" x2="275" y2="327" class="edge" marker-end="url(#ah)" />
-          <text x="283" y="314" class="t-edge">Device → обработчики</text>
+          <text x="283" y="314" class="t-edge">Device → операции</text>
           <line x1="615" y1="292" x2="615" y2="327" class="edge" marker-end="url(#ah)" />
 
-          <!-- эффекты -->
-          <rect x="150" y="330" width="360" height="56" rx="6" class="box" />
-          <text x="164" y="352" class="t-mod">Heos.Effect.Heos</text>
-          <text x="496" y="352" class="t-sub" text-anchor="end">уйдут на 34b</text>
-          <text x="164" y="371" class="t-sub">17 операций: поиск, очередь, громкость…</text>
-          <rect x="530" y="330" width="170" height="56" rx="6" class="box" />
-          <text x="544" y="352" class="t-mod">Heos.Effect.Avr</text>
-          <text x="544" y="371" class="t-sub">getPower, setPower</text>
+          <!-- операции -->
+          <rect x="150" y="330" width="550" height="56" rx="6" class="box" />
+          <text x="164" y="352" class="t-mod">Heos.Operations</text>
+          <text x="164" y="371" class="t-sub">функции Device → … → IO a: поиск, очередь, громкость, питание</text>
 
           <line x1="257" y1="386" x2="257" y2="427" class="edge" marker-end="url(#ah)" />
-          <text x="265" y="412" class="t-edge">в работе</text>
-          <line x1="452" y1="386" x2="452" y2="427" class="edge dash" marker-end="url(#ah)" />
-          <text x="460" y="412" class="t-edge">в тестах</text>
+          <line x1="452" y1="386" x2="452" y2="427" class="edge" marker-end="url(#ah)" />
           <line x1="620" y1="386" x2="620" y2="427" class="edge" marker-end="url(#ah)" />
 
-          <!-- обработчики -->
+          <!-- откуда ответ -->
           <rect x="150" y="430" width="215" height="66" rx="6" class="box" />
-          <text x="164" y="452" class="t-mod">Handler.Live</text>
-          <text x="164" y="470" class="t-sub">чтение — из кэша</text>
-          <text x="164" y="486" class="t-sub">запись — sendCommand</text>
+          <text x="164" y="452" class="t-mod">команды</text>
+          <text x="164" y="470" class="t-sub">play, search, playItem…</text>
+          <text x="164" y="486" class="t-sub">→ sendCommand</text>
           <rect x="380" y="430" width="145" height="66" rx="6" class="box" />
-          <text x="394" y="452" class="t-mod">Handler.Fake</text>
-          <text x="394" y="470" class="t-sub">в памяти, без сети</text>
-          <text x="394" y="486" class="t-sub">+ AvrFake</text>
+          <text x="394" y="452" class="t-mod">чтение</text>
+          <text x="394" y="470" class="t-sub">каталог и кэш</text>
+          <text x="394" y="486" class="t-sub">без сети</text>
           <rect x="535" y="430" width="165" height="66" rx="6" class="box" />
-          <text x="549" y="452" class="t-mod">Handler.AvrLive</text>
+          <text x="549" y="452" class="t-mod">питание</text>
           <text x="549" y="470" class="t-sub">Just — телнет</text>
           <text x="549" y="486" class="t-sub">Nothing — ошибка</text>
 
@@ -516,7 +510,7 @@
 
           <rect x="545" y="805" width="155" height="50" rx="5" class="box" />
           <text x="559" y="826" class="t-mod">Connection.Avr</text>
-          <text x="559" y="843" class="t-sub">телнет · замок</text>
+          <text x="559" y="843" class="t-sub">телнет · reader · замок</text>
 
           <line x1="530" y1="775" x2="727" y2="775" class="edge pure" marker-end="url(#ahp)" />
           <text x="630" y="768" class="t-edge-pure">строки ⇄ типы</text>
@@ -571,8 +565,9 @@
       </div>
       <figcaption>Команда идёт сверху вниз. Сервер (сейчас пульт, потом MCP) запускается один раз и живёт всю
         программу. Связь с усилителем — сменная деталь: её держит супервизор, а сервер видит её только через
-        <code>getDevice</code>. Бирюзовое — чистый код без IO, проверяется без сети. Пунктир — путь в тестах: сценарии не
-        замечают, что под ними вместо усилителя память.</figcaption>
+        <code>getDevice</code>. Бирюзовое — чистый код без IO, проверяется без сети. Пунктир — путь, которого ещё нет.
+        В тестах подменяется только аппарат: <code>FakeDevice</code> отвечает на другом конце пары сокетов, а всё выше
+        работает по-настоящему.</figcaption>
     </figure>
 
     <h2>Путь одной команды</h2>
@@ -581,10 +576,11 @@
       <li><span>Пульт вызывает <code>getDevice</code>. В ячейке <code>Up dev</code>, и устройство приходит сразу. Если
           там <code>Down</code>, пульт ждёт до 5 секунд, а не дождавшись, получает <code>Unavailable</code> и печатает
           «No connection to the amplifier…».</span></li>
-      <li><span><code>runEff . runHeosLive dev . runAvrLive dev.avr</code> запускает сценарий: <code>getSearchable</code>
-          берёт из каталога источники с поиском по трекам, <code>search</code> ищет в первом.</span></li>
-      <li><span><code>Handler.Live</code> находит в каталоге критерий поиска, превращает операцию в
-          <code>Command</code> <code>Search</code> и вызывает <code>sendCommand</code>.</span></li>
+      <li><span>Пульт зовёт операции из <code>Heos.Operations</code> с этим <code>dev</code>:
+          <code>getSearchable</code> берёт из каталога источники с поиском по трекам, <code>search</code> ищет в
+          первом.</span></li>
+      <li><span><code>search</code> находит в каталоге критерий поиска, собирает <code>Command</code>
+          <code>Search</code> и вызывает <code>sendCommand</code>.</span></li>
       <li><span><code>sendCommand</code> берёт следующий номер, кладёт коробочку в карту ожидающих и под замком
           отправляет строку в сокет команд:
           <code class="wire">heos://browse/search?sid=10&amp;search=Ok Computer&amp;scid=3&amp;SEQUENCE=7</code></span>
@@ -593,7 +589,7 @@
           <code>SEQUENCE=7</code> кладёт в коробочку номер 7, и <code>sendCommand</code> возвращает его. Нет ответа за 5
           секунд — <code>NoReply</code>.</span></li>
       <li><span>Пульт печатает находку и вызывает <code>playItem</code>: <code>AddTrackToQueue</code> идёт тем же путём.
-          На уровне Debug каждая команда оставляет в логе строку с временем выполнения.</span></li>
+          На уровне Info каждая команда оставляет в логе строку с временем выполнения.</span></li>
     </ol>
 
     <h2>Когда связь рвётся</h2>
@@ -608,7 +604,7 @@
           подключается, при неудаче пишет «Reconnect: …» и ждёт по backoff: 1 с, 2 с, 4 с… до минуты.</span></li>
       <li><span>Пока в ячейке <code>Down</code>, пульт на каждую команду ждёт до 5 секунд и печатает, что связи нет. Сам
           пульт не перезапускается.</span></li>
-      <li><span>Подключились: start-up заново (вход в аккаунт, каталог, снимок состояния, подписка на события), в логе
+      <li><span>Подключились: start-up заново (проверка аккаунта, вход только если устройство разлогинено, каталог, снимок состояния, подписка на события), в логе
           «Connected to …», в ячейке <code>Up</code> с новым <code>Device</code>. Следующая команда пульта уходит уже по
           нему.</span></li>
       <li><span>Если порт 23 отказал, <code>withAvr</code> пишет «AVR: cannot connect to …» и отдаёт
@@ -623,6 +619,8 @@
         идёт командой <code>GetNowPlayingMedia</code>.</li>
       <li><strong>reader</strong> и <strong>heartbeat</strong>, по паре на каждый из двух сокетов. Упал любой — упала
         вся связь.</li>
+      <li><strong>reader телнета</strong>: один на порт 23, раздаёт строки усилителя ждущей команде. Обрыв порта 23 —
+        тоже обрыв всей связи.</li>
     </ul>
 
     <h2>Три границы</h2>
@@ -638,17 +636,16 @@
           этого не замечает, кроме коротких «недоступно».</p>
       </div>
       <div class="bound">
-        <h3>Эффекты</h3>
-        <p>Сценарии не знают, что под ними: живой усилитель или память. На этапе 34b эффекты заменит обычная функция в
-          <code>ReaderT Env IO</code>.</p>
+        <h3>Операции</h3>
+        <p>Обычные функции над <code>Device</code>, без эффектов и интерпретаторов: реализация одна. Тесты подменяют не
+          их, а аппарат, и проверяют весь путь до байтов в сокете.</p>
       </div>
     </div>
 
     <h2>Что ещё не написано</h2>
     <ul class="plain">
-      <li>Свой <code>reader</code> для телнета. Сейчас обрыв порта 23 посреди работы переподключает обе линии.</li>
-      <li>Этап 34b: <code>ReaderT Env IO</code> вместо эффектов.</li>
-      <li>Этап 35: MCP по HTTP, сервер над тем же <code>getDevice</code>.</li>
+      <li>Этап 35: MCP по HTTP, сервер над тем же <code>getDevice</code>. Обработчики будут в <code>App</code>
+        (<code>ReaderT Env IO</code>, заготовка в <code>app/App.hs</code>).</li>
     </ul>
   </div>
 
