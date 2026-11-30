@@ -86,38 +86,32 @@ library
 
     -- Modules exported by the library.
     exposed-modules:  Heos
-                      Heos.Url
-                      Heos.Envelope.Heos
-                      Heos.Envelope.Avr
-                      Heos.Device
-                      Heos.Device.Parameters
-                      Heos.Discovery
+                      Heos.Command.Avr
+                      Heos.Command.Heos
                       Heos.Connection
                       Heos.Connection.Heos
                       Heos.Connection.Framing
                       Heos.Connection.Avr
-                      Heos.Connection.Types
-                      Heos.Effect.Heos
-                      Heos.Effect.Avr
+                      Heos.Connection.Types                      
+                      Heos.Envelope.Avr
+                      Heos.Envelope.Heos
                       Heos.Error
-                      Heos.Handler.Live
-                      Heos.Handler.AvrLive
-                      Heos.Handler.Fake
-                      Heos.Handler.AvrFake
-                      Heos.Handler.Fixtures
-                      Heos.Service
-                      Heos.Mcp
+                      Heos.Device
+                      Heos.Device.Parameters
+                      Heos.Discovery
                       Heos.Http
-                      Heos.Command.Heos
-                      Heos.Command.Avr
-                      Heos.ToParam
-                      Heos.Time
                       Heos.Json
+                      Heos.Logger
+                      Heos.Mcp
+                      Heos.Operations
+                      Heos.Service
+                      Heos.Time
+                      Heos.ToParam
                       Heos.Types
                       Heos.Types.System
                       Heos.Types.Player
                       Heos.Types.Browse
-                      Heos.Logger
+                      Heos.Url
 
     -- Modules included in this library but not exported.
     -- other-modules:
@@ -134,7 +128,6 @@ library
                   , async
                   , scotty
                   , mcp-server
-                  , effectful
                   , retry
                   , containers
                   , exceptions
@@ -151,7 +144,8 @@ executable heosd
     main-is:          Main.hs
 
     -- Modules included in this executable, other than Main.
-    other-modules: Remote
+    other-modules: App
+                   Remote
                    Config
                    Settings
 
@@ -162,7 +156,6 @@ executable heosd
     build-depends:    heosd
                     , stm
                     , async
-                    , effectful
                     , deepseq
                     , text
                     , aeson
@@ -171,6 +164,7 @@ executable heosd
                     , retry
                     , directory
                     , iproute
+                    , transformers
 
 
     -- Directories containing source files.
@@ -203,10 +197,8 @@ test-suite heosd-test
                       Heos.ReconnectSpec
                       Heos.DeviceSpec
                       Heos.PayloadSpec
-                      Heos.LiveSpec
-                      Heos.FakeSpec
+                      Heos.OperationsSpec
                       Heos.AvrSpec
-                      Heos.AvrFakeSpec
                       Heos.LoggerSpec
                       Heos.FakeDevice
 
@@ -220,7 +212,6 @@ test-suite heosd-test
                     , stm
                     , async
                     , retry
-                    , effectful
                     , hspec
                     , QuickCheck
                     , directory

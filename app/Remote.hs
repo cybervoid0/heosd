@@ -1,11 +1,9 @@
 module Remote (remote) where
 
-import Control.Exception (Exception (displayException), Handler (Handler), catches)
+import Control.Exception (Exception (displayException), Handler (Handler), catches, throwIO)
 import Data.Maybe (fromMaybe)
 import Data.Text (Text)
 import Data.Text qualified as T
-import Effectful (Eff, MonadIO (liftIO), runEff, (:>))
-import Effectful.Exception (throwIO)
 import Heos
 
 -- Стенд
@@ -17,20 +15,19 @@ remote params = do
   go getDevice =
     getLine >>= \case
       "q" -> pure ()
-      line -> guarded (getDevice >>= runLine line) >> go getDevice
+      line -> guarded (getDevice >>= (`run` line))
 
-  runLine line dev = runEff . runHeosLive dev . runAvrLive dev.avr $ run line
+  run :: Device -> String -> IO ()
+  run dev = \case
+    ('s' : rest) -> findMany dev TrackKind (trim rest) >>= mapM_ (printTable . foundToRow)
+    ('p' : 't' : query) -> find dev TrackKind (trim query)
+    ('p' : 'a' : query) -> find dev AlbumKind (trim query)
+    line -> fromMaybe (putStrLn help) $ lookup line (keys dev)
 
-  run = \case
-    ('s' : rest) -> findMany TrackKind (trim rest) >>= liftIO . mapM_ (printTable . foundToRow)
-    ('p' : 't' : query) -> find TrackKind (trim query)
-    ('p' : 'a' : query) -> find AlbumKind (trim query)
-    line -> fromMaybe (liftIO $ putStrLn help) (lookup line keys)
-
-  find kind query = do
-    found <- findOne kind query
-    liftIO . printTable . foundToRow $ found
-    playItem found.target
+  find dev kind query = do
+    found <- findOne dev kind query
+    printTable . foundToRow $ found
+    playItem dev found.target
   foundToRow f = (Just f.name, f.artist, f.album)
 
   guarded act =
@@ -42,26 +39,26 @@ remote params = do
 
   printTable = putStrLn . T.unpack . parseRow
 
-  printRes key = liftIO . putStrLn . ((key <> ": ") <>) . show
-  keys =
-    [ ("off", turnOff)
-    , ("on", turnOn)
-    , ("+", volumeUp 1)
-    , ("-", volumeDown 1)
-    , (">", play)
-    , ("||", pause)
-    , ("[]", stop)
-    , (">>", next)
-    , ("<<", prev)
-    , ("ps", getPlayState >>= printRes "State")
-    , ("v", getVolume >>= printRes "Volume")
+  printRes key = putStrLn . ((key <> ": ") <>) . show
+  keys dev =
+    [ ("off", turnOff dev)
+    , ("on", turnOn dev)
+    , ("+", volumeUp dev 1)
+    , ("-", volumeDown dev 1)
+    , (">", play dev)
+    , ("||", pause dev)
+    , ("[]", stop dev)
+    , (">>", next dev)
+    , ("<<", prev dev)
+    , ("ps", getPlayState dev >>= printRes "State")
+    , ("v", getVolume dev >>= printRes "Volume")
     ,
       ( "np"
-      , getNowPlaying >>= \case
-          Just track -> liftIO . printTable . trackToRow $ track
-          Nothing -> liftIO . putStrLn $ "The player is idle"
+      , getNowPlaying dev >>= \case
+          Just track -> printTable . trackToRow $ track
+          Nothing -> putStrLn "The player is idle"
       )
-    , ("que", showQueue >>= liftIO . mapM_ (printTable . trackToRow))
+    , ("que", showQueue dev >>= mapM_ (printTable . trackToRow))
     ]
 
   trackToRow t = (Just t.song, Just t.artist, Just t.album)
@@ -81,19 +78,18 @@ parseRow (track, artist, album) = T.intercalate " ‧ " . map joinPair $ table
 trim :: String -> Text
 trim = T.strip . T.pack
 
-findOne :: (Heos :> es) => SearchKind -> Text -> Eff es Found
-findOne kind query =
-  findMany kind query >>= \case
+findOne :: Device -> SearchKind -> Text -> IO Found
+findOne dev kind query =
+  findMany dev kind query >>= \case
     [] -> throwIO (Unreadable "Search result is empty")
     (track : _) -> pure track
 
-findMany :: (Heos :> es) => SearchKind -> Text -> Eff es [Found]
-findMany kind query = do
-  sourceId <- findSource kind
-  search sourceId kind query
+findMany :: Device -> SearchKind -> Text -> IO [Found]
+findMany dev kind query = do
+  sourceId <- findSource dev kind
+  search dev sourceId kind query
 
-findSource :: (Heos :> es) => SearchKind -> Eff es SourceId
-findSource kind =
-  getSearchable kind >>= \case
-    [] -> throwIO $ Unreadable "No searchable source"
-    (found : _) -> pure found
+findSource :: Device -> SearchKind -> IO SourceId
+findSource dev kind = case getSearchable dev kind of
+  [] -> throwIO $ Unreadable "No searchable source"
+  (found : _) -> pure found

@@ -1,81 +1,25 @@
--- | The Live handler over a fake device: each action of the effect must
---   turn into the right command on the wire, each query must be answered
---   from the cache without a command, and each reply must become the right
---   value. Nothing here is about sockets; that is ConnectionSpec's job.
-module Heos.LiveSpec (spec) where
+-- | The operations over a fake device: each action must turn into the
+--   right command on the wire, each query must be answered from the
+--   catalogue or the cache without a command, and each reply must become
+--   the right value. Nothing here is about sockets; that is
+--   ConnectionSpec's job. The telnet side is AvrSpec's.
+module Heos.OperationsSpec (spec) where
 
-import Control.Concurrent.Async (withAsync)
-import Control.Concurrent.STM (atomically, modifyTVar', newTVarIO, readTVarIO)
-import Control.Exception (bracket)
-import Control.Retry (constantDelay)
-import Data.Aeson (FromJSON, eitherDecodeFileStrict)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
 import Data.ByteString.Char8 qualified as BC
-import Data.Map.Strict qualified as Map
 import Data.Text qualified as T
-import Effectful (Eff, IOE, runEff)
-import Heos.Connection.Heos (runConnection)
-import Heos.Connection.Types (ConnectionSockets (..), HeosConnection (..), HeosConnectionParams (..))
-import Heos.Device (Catalogue (..), Device (..), LiveState (..))
-import Heos.Effect.Heos
-import Heos.Envelope.Heos (decodePayload)
-import Heos.Error (CommandError (..))
-import Heos.FakeDevice (answering, answeringWith, commandPath, commandQuery, failReply, fixture, replyTo, scripted)
-import Heos.Handler.Live (runHeosLive)
-import Heos.Time (Seconds (..))
+import Heos.Device (Device)
+import Heos.Error (AvrError (..), CommandError (..))
+import Heos.FakeDevice (commandPath, commandQuery, failReply, fixture, replyTo, scripted, withFakeDevice)
+import Heos.Operations
 import Heos.Types
-import Network.Socket (Family (AF_UNIX), SocketType (Stream), close, socketPair, tupleToHostAddress)
-import System.FilePath ((</>))
 import Test.Hspec
 
-heosParams :: HeosConnectionParams
-heosParams = HeosConnectionParams{commandTimeout = Seconds 1, heartbeatDelay = Seconds 3600, maxLineLength = 64 * 1024, port = 1255, retryPolicy = constantDelay 10000, account = Nothing, address = Nothing, logger = mempty}
-
--- The payload of a recorded reply, decoded.
-recorded :: (FromJSON a) => FilePath -> IO a
-recorded file =
-  eitherDecodeFileStrict @Envelope ("test/fixtures/responses" </> file)
-    >>= either fail pure
-    >>= decodePayload
-
--- What the device would have been found with: the recorded players and
--- sources, Tidal's criteria for Tidal (sid 10), none for TuneIn (sid 3).
-catalogueOf :: IO Catalogue
-catalogueOf = do
-  player <- recorded "get_player_info.json"
-  players <- recorded "get_players.json"
-  sources <- recorded "get_music_sources.json"
-  tidal <- recorded "search_criteria.json"
-  pure Catalogue{player, players, sources, criteria = Map.fromList [(SourceId 10, tidal), (SourceId 3, [])], account = Nothing}
-
--- The cache as the tracker left it.
-cached :: LiveState
-cached = LiveState{nowPlaying = Nothing, volume = 15, playState = Play}
-
--- Run a program against the Live handler over a device whose HEOS
--- connection goes to a fake answering with `reply`. The AVR side is never
--- touched by this handler, so there is none. Returns the result and
--- the commands the device saw on the commands socket, in order.
-withLive :: (ByteString -> ByteString) -> Eff '[Heos, IOE] a -> IO (a, [ByteString])
-withLive reply prog =
-  withPair $ \(ourEvents, devEvents) ->
-    withPair $ \(ourCommands, devCommands) -> do
-      seen <- newTVarIO []
-      catalogue <- catalogueOf
-      state <- newTVarIO cached
-      let record line = atomically (modifyTVar' seen (line :))
-      withAsync (answering (const (pure ())) devEvents) $ \_ ->
-        withAsync (answeringWith reply record devCommands) $ \_ -> do
-          -- the player is not asked for here: pid 1 is set by hand
-          let sockets = ConnectionSockets (tupleToHostAddress (127, 0, 0, 1)) ourEvents ourCommands
-          result <- runConnection heosParams sockets $ \props -> do
-            let heos = HeosConnection{pid = PlayerId 1, sockets, props}
-            runEff (runHeosLive Device{heos, avr = Nothing, catalogue, state} prog)
-          commands <- reverse <$> readTVarIO seen
-          pure (result, commands)
- where
-  withPair = bracket (socketPair AF_UNIX Stream 0) (\(a, b) -> close a >> close b)
+-- Run the operations over a device whose HEOS side answers with `reply`.
+-- No telnet line: the HEOS operations never touch it.
+withLive :: (ByteString -> ByteString) -> (Device -> IO a) -> IO (a, [ByteString])
+withLive = withFakeDevice Nothing
 
 -- The commands the device saw, as (path, query without SEQUENCE).
 sent :: [ByteString] -> [(ByteString, ByteString)]
@@ -87,18 +31,18 @@ isUnreadable :: CommandError -> Bool
 isUnreadable = \case Unreadable _ -> True; _ -> False
 
 spec :: Spec
-spec = describe "runHeosLife" $ do
+spec = describe "Heos.Operations" $ do
   describe "commands going out" $ do
     it "setVolume becomes player/set_volume for the configured player" $ do
-      (_, cmds) <- withLive replyTo (setVolume 7)
+      (_, cmds) <- withLive replyTo (`setVolume` 7)
       sent cmds `shouldBe` [("player/set_volume", "pid=1&level=7")]
 
     it "volumeUp and volumeDown carry the step" $ do
-      (_, cmds) <- withLive replyTo (volumeUp 2 >> volumeDown 3)
+      (_, cmds) <- withLive replyTo (\d -> volumeUp d 2 >> volumeDown d 3)
       sent cmds `shouldBe` [("player/volume_up", "pid=1&step=2"), ("player/volume_down", "pid=1&step=3")]
 
     it "play, pause and stop render the state" $ do
-      (_, cmds) <- withLive replyTo (play >> pause >> stop)
+      (_, cmds) <- withLive replyTo (\d -> play d >> pause d >> stop d)
       sent cmds `shouldBe` [("player/set_play_state", "pid=1&state=play"), ("player/set_play_state", "pid=1&state=pause"), ("player/set_play_state", "pid=1&state=stop")]
 
     -- Mute is a switch of its own on the device, not volume 0: the level
@@ -113,28 +57,28 @@ spec = describe "runHeosLife" $ do
 
     -- Easy to swap, and nothing but a test would notice.
     it "playNext and playPrevious are not mixed up" $ do
-      (_, cmds) <- withLive replyTo (next >> prev)
+      (_, cmds) <- withLive replyTo (\d -> next d >> prev d)
       map fst (sent cmds) `shouldBe` ["player/play_next", "player/play_previous"]
 
     it "enqueue of a track sends sid, cid, mid and the mode" $ do
-      (_, cmds) <- withLive replyTo (enqueue AddToEnd (PlayTrack (SourceId 10) (ContainerId "SEARCHED_TRACKS-x") (MediaId "5")))
+      (_, cmds) <- withLive replyTo (\d -> enqueue d AddToEnd (PlayTrack (SourceId 10) (ContainerId "SEARCHED_TRACKS-x") (MediaId "5")))
       sent cmds `shouldBe` [("browse/add_to_queue", "pid=1&sid=10&cid=SEARCHED_TRACKS-x&mid=5&aid=3")]
 
     it "enqueue of a container sends sid and cid, no mid" $ do
-      (_, cmds) <- withLive replyTo (enqueue AddPlayNow (PlayContainer (SourceId 10) (ContainerId "77")))
+      (_, cmds) <- withLive replyTo (\d -> enqueue d AddPlayNow (PlayContainer (SourceId 10) (ContainerId "77")))
       sent cmds `shouldBe` [("browse/add_to_queue", "pid=1&sid=10&cid=77&aid=1")]
 
     -- What the device answered on a bare album_id as cid: the refusal must
     -- reach the caller as the device's own eid and text, not as a quiet ().
     it "a refused playItem throws the device's error" $ do
       let refused = scripted [("browse/add_to_queue", failReply "browse/add_to_queue" "eid=14&text=cannot play")]
-      withLive refused (playItem (PlayContainer (SourceId 10) (ContainerId "443242286")))
+      withLive refused (`playItem` PlayContainer (SourceId 10) (ContainerId "443242286"))
         `shouldThrow` (== Refused (Just 14) (Just "cannot play"))
 
     -- The first replaces the queue and starts, the rest line up behind it.
     it "playAll replaces the queue with the first item and appends the rest" $ do
       let item n = PlayContainer (SourceId 10) (ContainerId n)
-      (_, cmds) <- withLive replyTo (playAll [item "a", item "b", item "c"])
+      (_, cmds) <- withLive replyTo (`playAll` [item "a", item "b", item "c"])
       map snd (sent cmds) `shouldBe` ["pid=1&sid=10&cid=a&aid=4", "pid=1&sid=10&cid=b&aid=3", "pid=1&sid=10&cid=c&aid=3"]
 
   -- The queue is not cached: each look asks the device, and the whole
@@ -170,7 +114,7 @@ spec = describe "runHeosLife" $ do
       cmds `shouldBe` []
 
     it "getPlayers and getSources come from the catalogue, no command sent" $ do
-      ((ps, ss), cmds) <- withLive replyTo ((,) <$> getPlayers <*> getSources)
+      ((ps, ss), cmds) <- withLive replyTo (\d -> pure (getPlayers d, getSources d))
       map (.name) ps `shouldBe` ["Marantz MODEL 60n"]
       length ss `shouldBe` 11
       cmds `shouldBe` []
@@ -179,14 +123,14 @@ spec = describe "runHeosLife" $ do
     -- A reply the handler cannot make sense of is Unreadable, not a
     -- silent default: here the device answered the search without results.
     it "a reply without payload where one is expected is Unreadable" $
-      withLive replyTo (search (SourceId 10) TrackKind "x") `shouldThrow` isUnreadable
+      withLive replyTo (\d -> search d (SourceId 10) TrackKind "x") `shouldThrow` isUnreadable
 
   describe "search" $ do
     -- Which sources can take the search is known since start-up too: from
     -- the recorded catalogue only Tidal is available, signed in and lists
     -- the criteria; TuneIn listed none.
     it "getSearchable answers from the catalogue, without asking the device" $ do
-      (sids, cmds) <- withLive replyTo ((,) <$> getSearchable TrackKind <*> getSearchable PlaylistKind)
+      (sids, cmds) <- withLive replyTo (\d -> pure (getSearchable d TrackKind, getSearchable d PlaylistKind))
       sids `shouldBe` ([SourceId 10], [SourceId 10])
       cmds `shouldBe` []
 
@@ -199,7 +143,7 @@ spec = describe "runHeosLife" $ do
       (found, cmds) <-
         withLive
           (scripted [("browse/search", results)])
-          (search (SourceId 10) TrackKind "Ok Computer")
+          (\d -> search d (SourceId 10) TrackKind "Ok Computer")
       sent cmds `shouldBe` [("browse/search", "sid=10&search=Ok Computer&scid=3")]
       length found `shouldBe` 50
       map (.target) found
@@ -210,11 +154,26 @@ spec = describe "runHeosLife" $ do
       (_, cmds) <-
         withLive
           (scripted [("browse/search", results)])
-          (search (SourceId 10) PlaylistKind "chill")
+          (\d -> search d (SourceId 10) PlaylistKind "chill")
       map snd (sent cmds) `shouldBe` ["sid=10&search=chill&scid=6"]
 
     it "fails with Unreadable, without searching, when the source has no such criterion" $ do
-      withLive replyTo (search (SourceId 3) TrackKind "x") `shouldThrow` isUnreadable
+      withLive replyTo (\d -> search d (SourceId 3) TrackKind "x") `shouldThrow` isUnreadable
 
     it "fails with Unreadable, without searching, for a source the device does not list" $ do
-      withLive replyTo (search (SourceId 99) TrackKind "x") `shouldThrow` isUnreadable
+      withLive replyTo (\d -> search d (SourceId 99) TrackKind "x") `shouldThrow` isUnreadable
+
+  -- No telnet line: a power command fails with its own error, not with
+  -- AvrNoReply, which would say the amplifier was asked and kept quiet.
+  -- The HEOS side works on regardless.
+  describe "power without a telnet line" $ do
+    it "refuses to read the power" $
+      withLive replyTo getPower `shouldThrow` (== AvrUnavailable)
+
+    it "refuses to switch the power" $ do
+      withLive replyTo turnOn `shouldThrow` (== AvrUnavailable)
+      withLive replyTo turnOff `shouldThrow` (== AvrUnavailable)
+
+    it "still plays" $ do
+      (_, cmds) <- withLive replyTo play
+      map fst (sent cmds) `shouldBe` ["player/set_play_state"]

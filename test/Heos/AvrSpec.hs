@@ -10,13 +10,12 @@ import Data.ByteString qualified as BS
 import Data.ByteString.Char8 qualified as BC
 import Data.List (isInfixOf)
 import Data.Maybe (isJust)
-import Effectful (runEff)
 import Heos.Command.Avr (AvrCommand (..), renderAvrCommand)
 import Heos.Connection.Avr (AvrConnection, AvrConnectionParams (..), sendAvrCommand, withAvr)
 import Heos.Error (AvrError (..), ConnectionError (..))
-import Heos.Effect.Avr (getPower, turnOff)
 import Heos.Envelope.Avr (AvrResponse (..), decodeAvrLine)
-import Heos.Handler.AvrLive (runAvrLive)
+import Heos.FakeDevice (replyTo, withFakeDevice)
+import Heos.Operations (getPower, turnOff)
 import Heos.Logger (Logger, Severity (..), capturing)
 import Heos.Time (Seconds (..))
 import Heos.Types (OnOff (..))
@@ -317,23 +316,15 @@ spec = do
       result <- try @ConnectionError . bounded $ withAmp endless (const holdForever)
       result `shouldSatisfy` either tooLong (const False)
 
-  describe "runAvrLive" $ do
-    it "runs getPower and setPower over the connection" $ do
+  -- The power operations over a whole device whose telnet line goes to
+  -- the fake amplifier: they must become the amplifier's own lines.
+  describe "power operations" $ do
+    it "switch and read the power over the telnet line" $ do
       amp <- statefulAmp On
       (power, sent) <- withAmp (replyingWith amp) $ \conn ->
-        runEff . runAvrLive (Just conn) $ turnOff >> getPower
+        fst <$> withFakeDevice (Just conn) replyTo (\dev -> turnOff dev >> getPower dev)
       power `shouldBe` Off
       sent `shouldBe` ["PWSTANDBY", "PW?"]
-
-    -- No telnet line: a power command fails with its own error, not with
-    -- AvrNoReply, which would say the amplifier was asked and kept quiet.
-    it "refuses a power command when there is no telnet line" $
-      runEff (runAvrLive Nothing getPower) `shouldThrow` (== AvrUnavailable)
-
-    -- The refusal comes with the command, not with the handler: a program
-    -- that never asks for power runs as if the line were there.
-    it "runs a program that sends no power command" $
-      runEff (runAvrLive Nothing (pure "done")) `shouldReturn` ("done" :: String)
  where
   noisy = \case
     "PW?" -> "MV45\rSITUNER\rPWON\r"
