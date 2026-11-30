@@ -56,71 +56,88 @@ import Heos.Device (Catalogue (..), Device (..), LiveState (..), searchable)
 import Heos.Error (AvrError (..), CommandError (..))
 import Heos.Types
 
--- ** Heos functions
-
 -- * Catalogue
 
+-- | All players the device knows of, from the catalogue.
 getPlayers :: Device -> [Player]
 getPlayers dev = dev.catalogue.players
 
+-- | All music sources, from the catalogue.
 getSources :: Device -> [MusicSource]
 getSources dev = dev.catalogue.sources
 
+-- | Sources that can search for this kind: available, signed in, with a matching criterion.
 getSearchable :: Device -> SearchKind -> [SourceId]
 getSearchable dev kind = searchable kind dev.catalogue
 
 -- * Playback
 
+-- | What is playing now, from the cache; Nothing when the player is idle.
 getNowPlaying :: Device -> IO (Maybe Track)
 getNowPlaying dev = readState dev (.nowPlaying)
 
+-- | Play, pause or stop, from the cache.
 getPlayState :: Device -> IO PlayState
 getPlayState dev = readState dev (.playState)
 
+-- | Set the player to play, pause or stop.
 setPlayState :: Device -> PlayState -> IO ()
 setPlayState dev ps = voidCall dev (SetPlayState dev.heos.pid ps)
 
+-- | Resume playback.
 play :: Device -> IO ()
 play dev = setPlayState dev Play
 
+-- | Replace the queue with this item and start playing it.
 playItem :: Device -> Playable -> IO ()
 playItem dev = enqueue dev AddReplaceAndPlay
 
+-- | Replace the queue with the first item, append the rest, start playing.
 playAll :: Device -> [Playable] -> IO ()
 playAll _ [] = pure ()
 playAll dev (item : items) = playItem dev item >> forM_ items (enqueue dev AddToEnd)
 
+-- | Stop playback.
 stop :: Device -> IO ()
 stop dev = setPlayState dev Stop
 
+-- | Pause playback.
 pause :: Device -> IO ()
 pause dev = setPlayState dev Pause
 
+-- | Skip to the next track in the queue.
 next :: Device -> IO ()
 next dev = voidCall dev (PlayNext dev.heos.pid)
 
+-- | Go back to the previous track in the queue.
 prev :: Device -> IO ()
 prev dev = voidCall dev (PlayPrevious dev.heos.pid)
 
 -- * Volume
 
+-- | The volume level, 0 to 100, from the cache.
 getVolume :: Device -> IO Int
 getVolume dev = readState dev (.volume)
 
+-- | Set the volume level, 0 to 100.
 setVolume :: Device -> Int -> IO ()
 setVolume dev vol = voidCall dev (SetVolume dev.heos.pid vol)
 
+-- | Raise the volume by this step.
 volumeUp :: Device -> Int -> IO ()
 volumeUp dev vol = voidCall dev (VolumeUp dev.heos.pid vol)
 
+-- | Lower the volume by this step.
 volumeDown :: Device -> Int -> IO ()
 volumeDown dev vol = voidCall dev (VolumeDown dev.heos.pid vol)
 
+-- | Toggle mute: muted becomes unmuted and back. The level is kept.
 mute :: Device -> IO ()
 mute dev = voidCall dev (ToggleMute dev.heos.pid)
 
 -- * Search
 
+-- | Search one source with the criterion its catalogue entry gives for the kind.
 search :: Device -> SourceId -> SearchKind -> Text -> IO [Found]
 search dev sid kind query = do
   criteria <- orProtocol ("unknown source " <> T.pack (show sid)) (Map.lookup sid dev.catalogue.criteria)
@@ -130,16 +147,19 @@ search dev sid kind query = do
  where
   orProtocol msg = maybe (throwIO (Unreadable msg)) pure
 
+-- | The first source that can search for this kind; Unreadable when none can.
 findSource :: Device -> SearchKind -> IO SourceId
 findSource dev kind = case getSearchable dev kind of
   [] -> throwIO $ Unreadable "No searchable source"
   (found : _) -> pure found
 
+-- | Search without naming the source: findSource picks it.
 findMany :: Device -> SearchKind -> Text -> IO [Found]
 findMany dev kind query = do
   sourceId <- findSource dev kind
   search dev sourceId kind query
 
+-- | The first result of findMany; Unreadable when nothing is found.
 findOne :: Device -> SearchKind -> Text -> IO Found
 findOne dev kind query =
   findMany dev kind query >>= \case
@@ -148,6 +168,7 @@ findOne dev kind query =
 
 -- * Queue
 
+-- | Add a track or a container to the queue in the given mode.
 enqueue :: Device -> QueueMode -> Playable -> IO ()
 enqueue dev qm playable = voidCall dev $ case playable of
   PlayTrack sid cid mid -> AddTrackToQueue pid sid cid mid qm
@@ -155,37 +176,46 @@ enqueue dev qm playable = voidCall dev $ case playable of
  where
   pid = dev.heos.pid
 
+-- | The whole queue, asked from the device each time.
 showQueue :: Device -> IO [QueueItem]
 showQueue dev = call dev (GetQueue dev.heos.pid Nothing)
 
+-- | Empty the queue.
 clearQueue :: Device -> IO ()
 clearQueue dev = voidCall dev (ClearQueue dev.heos.pid)
 
 -- * Power
 
+-- | The amplifier's power, over telnet; AvrUnavailable without the telnet line.
 getPower :: Device -> IO OnOff
 getPower dev = do
   conn <- maybe (throwIO AvrUnavailable) pure dev.avr
   sendAvrCommand conn GetPower
 
+-- | Switch the amplifier on or to standby, over telnet; AvrUnavailable without the telnet line.
 setPower :: Device -> OnOff -> IO ()
 setPower dev state = do
   conn <- maybe (throwIO AvrUnavailable) pure dev.avr
   sendAvrCommand conn (SetPower state)
 
+-- | Switch the amplifier on.
 turnOn :: Device -> IO ()
 turnOn dev = setPower dev On
 
+-- | Switch the amplifier to standby.
 turnOff :: Device -> IO ()
 turnOff dev = setPower dev Off
 
 -- * Helper functions
 
+-- | Read one field of the live state.
 readState :: Device -> (LiveState -> a) -> IO a
 readState device = (<$> readTVarIO device.state)
 
+-- | Send a HEOS command for this device and wait for the reply.
 call :: Device -> Command a -> IO a
 call device = sendCommand device.heos
 
+-- | Send a HEOS command and drop the reply.
 voidCall :: Device -> Command a -> IO ()
 voidCall = (void .) . call
