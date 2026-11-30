@@ -104,7 +104,6 @@ library
                       Heos.Mcp
                       Heos.Operations
                       Heos.Parameters
-                      Heos.Service
                       Heos.Time
                       Heos.ToParam
                       Heos.Types

@@ -1,6 +1,6 @@
 module Heos.Mcp where
 
-{- MCP tools on top of Service -}
+{- MCP tools on top of Operations -}
 {-
 Keep the number of tools small. Do not mirror the protocol one to one. A
 reasonable set:
