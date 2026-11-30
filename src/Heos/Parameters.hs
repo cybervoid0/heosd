@@ -1,4 +1,4 @@
-module Heos.Device.Parameters where
+module Heos.Parameters where
 
 import Control.Retry (capDelay, exponentialBackoff)
 import Heos.Connection.Avr (AvrConnectionParams (..))

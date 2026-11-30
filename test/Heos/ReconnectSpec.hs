@@ -16,11 +16,11 @@ import Heos.Connection.Heos (sendCommand)
 import Heos.Connection.Types (HeosConnectionParams (..))
 import Heos.Connection.Types qualified as HeosParams
 import Heos.Device (Device (..), LiveState (..), reconnecting, withSupervised)
-import Heos.Device.Parameters (DeviceParams (..))
 import Heos.Error (CommandError (..), ConnectionError (..), DiscoveryError (..))
-import Heos.Logger (Logger, Severity (..), capturing)
 import Heos.FakeDevice (answeringWith, failReply, fixture, messageReply, playerInfoLine, playersLine)
 import Heos.FakeDevice qualified as Fake
+import Heos.Logger (Logger, Severity (..), capturing)
+import Heos.Parameters (DeviceParams (..))
 import Heos.Time (Seconds (..))
 import Heos.Types (PlayerId (..))
 import Network.Socket (
