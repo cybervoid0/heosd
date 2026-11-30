@@ -8,8 +8,9 @@ module Heos.OperationsSpec (spec) where
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
 import Data.ByteString.Char8 qualified as BC
+import Data.Map qualified as Map
 import Data.Text qualified as T
-import Heos.Device (Device)
+import Heos.Device (Catalogue (..), Device (..))
 import Heos.Error (AvrError (..), CommandError (..))
 import Heos.FakeDevice (commandPath, commandQuery, failReply, fixture, replyTo, scripted, withFakeDevice)
 import Heos.Operations
@@ -26,6 +27,11 @@ sent :: [ByteString] -> [(ByteString, ByteString)]
 sent = map (\l -> (commandPath l, dropSeq (commandQuery l)))
  where
   dropSeq q = BS.intercalate "&" [p | p <- BC.split '&' q, not ("SEQUENCE=" `BS.isPrefixOf` p)]
+
+-- A search that went through and found nothing: success, an empty payload.
+emptySearch :: ByteString
+emptySearch =
+  "{\"heos\": {\"command\": \"browse/search\", \"result\": \"success\", \"message\": \"sid=10&search=zzz&scid=3&returned=0&count=0\"}, \"payload\": []}\r\n"
 
 isUnreadable :: CommandError -> Bool
 isUnreadable = \case Unreadable _ -> True; _ -> False
@@ -162,6 +168,37 @@ spec = describe "Heos.Operations" $ do
 
     it "fails with Unreadable, without searching, for a source the device does not list" $ do
       withLive replyTo (\d -> search d (SourceId 99) TrackKind "x") `shouldThrow` isUnreadable
+
+  -- Search without naming the source: the caller says what to look for,
+  -- the operations pick the source themselves. What the remote and the MCP
+  -- tools stand on.
+  describe "find" $ do
+    it "findSource picks the source from the catalogue, without asking the device" $ do
+      (sid, cmds) <- withLive replyTo (`findSource` TrackKind)
+      sid `shouldBe` SourceId 10
+      cmds `shouldBe` []
+
+    it "findSource fails with Unreadable when no source can search" $ do
+      let noCriteria d = d{catalogue = d.catalogue{criteria = Map.empty}}
+      withLive replyTo (\d -> findSource (noCriteria d) TrackKind) `shouldThrow` isUnreadable
+
+    it "findMany searches the source findSource picks, with its scid" $ do
+      results <- fixture "search_ok_computer.json"
+      (found, cmds) <- withLive (scripted [("browse/search", results)]) (\d -> findMany d TrackKind "Ok Computer")
+      sent cmds `shouldBe` [("browse/search", "sid=10&search=Ok Computer&scid=3")]
+      length found `shouldBe` 50
+
+    it "findOne takes the first result, with one search" $ do
+      results <- fixture "search_ok_computer.json"
+      (found, cmds) <- withLive (scripted [("browse/search", results)]) (\d -> findOne d TrackKind "Ok Computer")
+      (found.name, found.artist) `shouldBe` ("ok computer", Just "Sef")
+      map fst (sent cmds) `shouldBe` ["browse/search"]
+
+    -- The device answered, there is simply nothing. Unreadable for now; the
+    -- MCP tools will want to say "nothing found" in words of their own.
+    it "findOne fails with Unreadable when the search finds nothing" $ do
+      let nothing = scripted [("browse/search", emptySearch)]
+      withLive nothing (\d -> findOne d TrackKind "zzz") `shouldThrow` isUnreadable
 
   -- No telnet line: a power command fails with its own error, not with
   -- AvrNoReply, which would say the amplifier was asked and kept quiet.

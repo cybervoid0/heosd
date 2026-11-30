@@ -1,26 +1,42 @@
 module Heos.Operations (
+  -- * Catalogue
   getPlayers,
   getSources,
+  getSearchable,
+
+  -- * Playback
   getNowPlaying,
-  getVolume,
   getPlayState,
+  setPlayState,
+  play,
+  playItem,
+  playAll,
+  pause,
+  stop,
+  next,
+  prev,
+
+  -- * Volume
+  getVolume,
   setVolume,
   volumeUp,
   volumeDown,
   mute,
-  getSearchable,
+
+  -- * Search
   search,
+  findSource,
+  findMany,
+  findOne,
+
+  -- * Queue
   enqueue,
   showQueue,
   clearQueue,
-  next,
-  prev,
+
+  -- * Power
   getPower,
-  playItem,
-  playAll,
-  play,
-  stop,
-  pause,
+  setPower,
   turnOn,
   turnOff,
 ) where
@@ -40,7 +56,9 @@ import Heos.Device (Catalogue (..), Device (..), LiveState (..), searchable)
 import Heos.Error (AvrError (..), CommandError (..))
 import Heos.Types
 
--- Heos functions
+-- ** Heos functions
+
+-- * Catalogue
 
 getPlayers :: Device -> [Player]
 getPlayers dev = dev.catalogue.players
@@ -48,32 +66,60 @@ getPlayers dev = dev.catalogue.players
 getSources :: Device -> [MusicSource]
 getSources dev = dev.catalogue.sources
 
+getSearchable :: Device -> SearchKind -> [SourceId]
+getSearchable dev kind = searchable kind dev.catalogue
+
+-- * Playback
+
 getNowPlaying :: Device -> IO (Maybe Track)
 getNowPlaying dev = readState dev (.nowPlaying)
-
-getVolume :: Device -> IO Int
-getVolume dev = readState dev (.volume)
 
 getPlayState :: Device -> IO PlayState
 getPlayState dev = readState dev (.playState)
 
 setPlayState :: Device -> PlayState -> IO ()
-setPlayState dev ps = vCall dev (SetPlayState dev.heos.pid ps)
+setPlayState dev ps = voidCall dev (SetPlayState dev.heos.pid ps)
+
+play :: Device -> IO ()
+play dev = setPlayState dev Play
+
+playItem :: Device -> Playable -> IO ()
+playItem dev = enqueue dev AddReplaceAndPlay
+
+playAll :: Device -> [Playable] -> IO ()
+playAll _ [] = pure ()
+playAll dev (item : items) = playItem dev item >> forM_ items (enqueue dev AddToEnd)
+
+stop :: Device -> IO ()
+stop dev = setPlayState dev Stop
+
+pause :: Device -> IO ()
+pause dev = setPlayState dev Pause
+
+next :: Device -> IO ()
+next dev = voidCall dev (PlayNext dev.heos.pid)
+
+prev :: Device -> IO ()
+prev dev = voidCall dev (PlayPrevious dev.heos.pid)
+
+-- * Volume
+
+getVolume :: Device -> IO Int
+getVolume dev = readState dev (.volume)
 
 setVolume :: Device -> Int -> IO ()
-setVolume dev vol = vCall dev (SetVolume dev.heos.pid vol)
+setVolume dev vol = voidCall dev (SetVolume dev.heos.pid vol)
 
 volumeUp :: Device -> Int -> IO ()
-volumeUp dev vol = vCall dev (VolumeUp dev.heos.pid vol)
+volumeUp dev vol = voidCall dev (VolumeUp dev.heos.pid vol)
 
 volumeDown :: Device -> Int -> IO ()
-volumeDown dev vol = vCall dev (VolumeDown dev.heos.pid vol)
+volumeDown dev vol = voidCall dev (VolumeDown dev.heos.pid vol)
 
 mute :: Device -> IO ()
-mute dev = vCall dev (ToggleMute dev.heos.pid)
+mute dev = voidCall dev (ToggleMute dev.heos.pid)
 
-getSearchable :: Device -> SearchKind -> [SourceId]
-getSearchable dev kind = searchable kind dev.catalogue
+-- * Search
 
 search :: Device -> SourceId -> SearchKind -> Text -> IO [Found]
 search dev sid kind query = do
@@ -84,8 +130,26 @@ search dev sid kind query = do
  where
   orProtocol msg = maybe (throwIO (Unreadable msg)) pure
 
+findSource :: Device -> SearchKind -> IO SourceId
+findSource dev kind = case getSearchable dev kind of
+  [] -> throwIO $ Unreadable "No searchable source"
+  (found : _) -> pure found
+
+findMany :: Device -> SearchKind -> Text -> IO [Found]
+findMany dev kind query = do
+  sourceId <- findSource dev kind
+  search dev sourceId kind query
+
+findOne :: Device -> SearchKind -> Text -> IO Found
+findOne dev kind query =
+  findMany dev kind query >>= \case
+    [] -> throwIO (Unreadable "Search result is empty")
+    (track : _) -> pure track
+
+-- * Queue
+
 enqueue :: Device -> QueueMode -> Playable -> IO ()
-enqueue dev qm playable = vCall dev $ case playable of
+enqueue dev qm playable = voidCall dev $ case playable of
   PlayTrack sid cid mid -> AddTrackToQueue pid sid cid mid qm
   PlayContainer sid cid -> AddContainerToQueue pid sid cid qm
  where
@@ -95,31 +159,9 @@ showQueue :: Device -> IO [QueueItem]
 showQueue dev = call dev (GetQueue dev.heos.pid Nothing)
 
 clearQueue :: Device -> IO ()
-clearQueue dev = vCall dev (ClearQueue dev.heos.pid)
+clearQueue dev = voidCall dev (ClearQueue dev.heos.pid)
 
-next :: Device -> IO ()
-next dev = vCall dev (PlayNext dev.heos.pid)
-
-prev :: Device -> IO ()
-prev dev = vCall dev (PlayPrevious dev.heos.pid)
-
-playItem :: Device -> Playable -> IO ()
-playItem dev = enqueue dev AddReplaceAndPlay
-
-playAll :: Device -> [Playable] -> IO ()
-playAll _ [] = pure ()
-playAll dev (item : items) = playItem dev item >> forM_ items (enqueue dev AddToEnd)
-
-play :: Device -> IO ()
-play dev = setPlayState dev Play
-
-stop :: Device -> IO ()
-stop dev = setPlayState dev Stop
-
-pause :: Device -> IO ()
-pause dev = setPlayState dev Pause
-
--- Avr functions
+-- * Power
 
 getPower :: Device -> IO OnOff
 getPower dev = do
@@ -137,7 +179,7 @@ turnOn dev = setPower dev On
 turnOff :: Device -> IO ()
 turnOff dev = setPower dev Off
 
--- private functions
+-- * Helper functions
 
 readState :: Device -> (LiveState -> a) -> IO a
 readState device = (<$> readTVarIO device.state)
@@ -145,5 +187,5 @@ readState device = (<$> readTVarIO device.state)
 call :: Device -> Command a -> IO a
 call device = sendCommand device.heos
 
-vCall :: Device -> Command a -> IO ()
-vCall = (void .) . call
+voidCall :: Device -> Command a -> IO ()
+voidCall = (void .) . call

@@ -1,6 +1,6 @@
 module Remote (remote) where
 
-import Control.Exception (Exception (displayException), Handler (Handler), catches, throwIO)
+import Control.Exception (Exception (displayException), Handler (Handler), catches)
 import Data.Maybe (fromMaybe)
 import Data.Text (Text)
 import Data.Text qualified as T
@@ -28,6 +28,7 @@ remote params = do
     found <- findOne dev kind query
     printTable . foundToRow $ found
     playItem dev found.target
+
   foundToRow f = (Just f.name, f.artist, f.album)
 
   guarded act =
@@ -40,6 +41,7 @@ remote params = do
   printTable = putStrLn . T.unpack . parseRow
 
   printRes key = putStrLn . ((key <> ": ") <>) . show
+
   keys dev =
     [ ("off", turnOff dev)
     , ("on", turnOn dev)
@@ -62,6 +64,7 @@ remote params = do
     ]
 
   trackToRow t = (Just t.song, Just t.artist, Just t.album)
+
   help = "Commands: on ‧ off ‧ > ‧ || ‧ >> ‧ << ‧ + ‧ - ‧ v (volume) ‧ ps (play state) ‧ np (now playing) ‧ s <query> (search) ‧ pt <query> (play track) ‧ pa <query> (play album) ‧ que (tracks queue) ‧ q (quit)"
 
 parseRow :: (Maybe Text, Maybe Text, Maybe Text) -> Text
@@ -77,19 +80,3 @@ parseRow (track, artist, album) = T.intercalate " ‧ " . map joinPair $ table
 
 trim :: String -> Text
 trim = T.strip . T.pack
-
-findOne :: Device -> SearchKind -> Text -> IO Found
-findOne dev kind query =
-  findMany dev kind query >>= \case
-    [] -> throwIO (Unreadable "Search result is empty")
-    (track : _) -> pure track
-
-findMany :: Device -> SearchKind -> Text -> IO [Found]
-findMany dev kind query = do
-  sourceId <- findSource dev kind
-  search dev sourceId kind query
-
-findSource :: Device -> SearchKind -> IO SourceId
-findSource dev kind = case getSearchable dev kind of
-  [] -> throwIO $ Unreadable "No searchable source"
-  (found : _) -> pure found
