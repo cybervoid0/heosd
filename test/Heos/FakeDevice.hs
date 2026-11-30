@@ -14,15 +14,30 @@ module Heos.FakeDevice (
   fixture,
   commandPath,
   commandQuery,
+  withFakeDevice,
+  cachedState,
 ) where
 
+import Control.Concurrent.Async (withAsync)
+import Control.Concurrent.STM (atomically, modifyTVar', newTVarIO, readTVarIO)
+import Control.Exception (bracket)
 import Control.Monad (forM_, unless)
+import Control.Retry (constantDelay)
+import Data.Aeson (FromJSON, eitherDecodeFileStrict)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
 import Data.ByteString.Char8 qualified as BC
+import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe)
+import Heos.Connection.Avr (AvrConnection)
 import Heos.Connection.Framing (emptyPending, feedChunk)
-import Network.Socket (Socket)
+import Heos.Connection.Heos (runConnection)
+import Heos.Connection.Types (ConnectionSockets (..), HeosConnection (..), HeosConnectionParams (..))
+import Heos.Device (Catalogue (..), Device (..), LiveState (..))
+import Heos.Envelope.Heos (decodePayload)
+import Heos.Time (Seconds (..))
+import Heos.Types (Envelope, PlayState (..), PlayerId (..), SourceId (..))
+import Network.Socket (Family (AF_UNIX), Socket, SocketType (Stream), close, socketPair, tupleToHostAddress)
 import Network.Socket.ByteString (recv, sendAll)
 import System.FilePath ((</>))
 
@@ -104,3 +119,49 @@ splitUrl line = (path, BS.drop 1 rest)
  where
   body = fromMaybe line (BS.stripPrefix "heos://" line)
   (path, rest) = BC.break (== '?') body
+
+-- | A whole 'Device' over the fake: the HEOS connection runs for real
+--   ('runConnection' over socket pairs) to a device answering with `reply`,
+--   the catalogue is the recorded one, the live state is 'cachedState', and
+--   the telnet line is whatever the test passes. The player is pid 1, set
+--   by hand. Returns the action's result and the commands the device saw on
+--   the commands socket, in order.
+withFakeDevice :: Maybe AvrConnection -> (ByteString -> ByteString) -> (Device -> IO a) -> IO (a, [ByteString])
+withFakeDevice avr reply act =
+  withPair $ \(ourEvents, devEvents) ->
+    withPair $ \(ourCommands, devCommands) -> do
+      seen <- newTVarIO []
+      catalogue <- recordedCatalogue
+      state <- newTVarIO cachedState
+      let record line = atomically (modifyTVar' seen (line :))
+      withAsync (answering (const (pure ())) devEvents) $ \_ ->
+        withAsync (answeringWith reply record devCommands) $ \_ -> do
+          let sockets = ConnectionSockets (tupleToHostAddress (127, 0, 0, 1)) ourEvents ourCommands
+          result <- runConnection params sockets $ \props ->
+            act Device{heos = HeosConnection{pid = PlayerId 1, sockets, props}, avr, catalogue, state}
+          commands <- reverse <$> readTVarIO seen
+          pure (result, commands)
+ where
+  withPair = bracket (socketPair AF_UNIX Stream 0) (\(a, b) -> close a >> close b)
+  params = HeosConnectionParams{commandTimeout = Seconds 1, heartbeatDelay = Seconds 3600, maxLineLength = 64 * 1024, port = 1255, retryPolicy = constantDelay 10000, account = Nothing, address = Nothing, logger = mempty}
+
+-- | The live state as the tracker left it in 'withFakeDevice'.
+cachedState :: LiveState
+cachedState = LiveState{nowPlaying = Nothing, volume = 15, playState = Play}
+
+-- What the device would have been found with: the recorded players and
+-- sources, Tidal's criteria for Tidal (sid 10), none for TuneIn (sid 3).
+recordedCatalogue :: IO Catalogue
+recordedCatalogue = do
+  player <- recorded "get_player_info.json"
+  players <- recorded "get_players.json"
+  sources <- recorded "get_music_sources.json"
+  tidal <- recorded "search_criteria.json"
+  pure Catalogue{player, players, sources, criteria = Map.fromList [(SourceId 10, tidal), (SourceId 3, [])], account = Nothing}
+
+-- The payload of a recorded reply, decoded.
+recorded :: (FromJSON a) => FilePath -> IO a
+recorded file =
+  eitherDecodeFileStrict @Envelope ("test/fixtures/responses" </> file)
+    >>= either fail pure
+    >>= decodePayload
