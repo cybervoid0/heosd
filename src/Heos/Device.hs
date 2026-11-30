@@ -29,11 +29,11 @@ import Data.Text qualified as T
 import Data.Void (Void, absurd)
 import Heos.Command.Heos (Command (..))
 import Heos.Connection (AvrConnection, ConnectionProps (..), ConnectionSockets (..), HeosConnection (..), HeosConnectionParams (..), getAddr, sendCommand, sendOn, subscribe, withAvr, withConnection)
-import Heos.Device.Parameters (DeviceParams (..))
 import Heos.Discovery (discover)
 import Heos.Envelope.Heos (HeosEvent (HeosEvent))
 import Heos.Error (CommandError (..), ConnectionError (NoPlayers, Unavailable), DiscoveryError)
 import Heos.Logger (Logger (..), Severity (..), logAt)
+import Heos.Parameters (DeviceParams (..))
 import Heos.Time (toMicros)
 import Heos.Types
 import Heos.Url (lookupParam)
