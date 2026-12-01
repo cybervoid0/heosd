@@ -43,7 +43,7 @@ module Heos.Operations (
 
 import Control.Concurrent.STM (readTVarIO)
 import Control.Exception (throwIO)
-import Control.Monad (forM_, void)
+import Control.Monad (forM_, void, when)
 import Data.Map qualified as Map
 import Data.Maybe (mapMaybe)
 import Data.Text (Text)
@@ -86,16 +86,16 @@ setPlayState dev ps = voidCall dev (SetPlayState dev.heos.pid ps)
 
 -- | Resume playback.
 play :: Device -> IO ()
-play dev = setPlayState dev Play
+play dev = ensureOn dev >> setPlayState dev Play
 
 -- | Replace the queue with this item and start playing it.
 playItem :: Device -> Playable -> IO ()
-playItem dev = enqueue dev AddReplaceAndPlay
+playItem dev pl = ensureOn dev >> enqueue dev AddReplaceAndPlay pl
 
 -- | Replace the queue with the first item, append the rest, start playing.
 playAll :: Device -> [Playable] -> IO ()
 playAll _ [] = pure ()
-playAll dev (item : items) = playItem dev item >> forM_ items (enqueue dev AddToEnd)
+playAll dev (item : items) = ensureOn dev >> playItem dev item >> forM_ items (enqueue dev AddToEnd)
 
 -- | Stop playback.
 stop :: Device -> IO ()
@@ -207,6 +207,12 @@ turnOff :: Device -> IO ()
 turnOff dev = setPower dev Off
 
 -- * Helper functions
+
+-- | Turn the power on if it is currently off
+ensureOn :: Device -> IO ()
+-- only when AVR connection is established
+ensureOn dev = forM_ dev.avr $ \_ ->
+  getPower dev >>= \pow -> when (pow == Off) (turnOn dev)
 
 -- | Read one field of the live state.
 readState :: Device -> (LiveState -> a) -> IO a
