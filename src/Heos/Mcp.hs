@@ -1,24 +1,212 @@
-module Heos.Mcp where
+-- The fields name the tool arguments in the schema; the handler matches on
+-- the constructors and never calls a selector.
+{-# OPTIONS_GHC -Wno-partial-fields #-}
 
-{- MCP tools on top of Operations -}
-{-
-Keep the number of tools small. Do not mirror the protocol one to one. A
-reasonable set:
+-- | The MCP tools: what an agent sees and what each call does.
+--
+-- Few tools, not the protocol one to one: an agent picks better from five
+-- than from fifty. Arguments are flat. Replies are short plain text, since
+-- the model pays tokens for every character. Failures come back as tool
+-- errors in words the model can act on, not as exceptions.
+--
+-- Nothing here knows about HTTP or Template Haskell. The server (in app/)
+-- turns 'HeosTool' into tool definitions with one derive line, passing
+-- 'descriptions' and 'handleTool' with its device.
+module Heos.Mcp (
+  HeosTool (..),
+  Kind (..),
+  Mode (..),
+  Transport (..),
+  serverInfo,
+  descriptions,
+  handleTool,
+) where
 
-heos_status     - what is playing, volume, state. No arguments, answers from
-                  cache instantly.
-heos_play_music - the main one. A single call: {query, kind?, mode?}, where
-                  mode is "replace queue / play next / append". It does the
-                  search, the choice and the playback itself. That saves the
-                  agent a whole round of reasoning: instead of "search, look at
-                  the results, decide, play" it is one call.
-heos_transport  - {action: play|pause|next|prev}.
-heos_volume     - {level?, delta?, mute?}.
-heos_search     - separate, for when the agent wants to show options rather
-                  than play immediately.
+import Control.Applicative ((<|>))
+import Control.Exception (Exception (displayException), Handler (..), catches)
+import Control.Monad (forM_, mfilter)
+import Data.Bool (bool)
+import Data.Maybe (catMaybes, fromMaybe)
+import Data.Text (Text)
+import Data.Text qualified as T
+import Heos.Device (Device (..))
+import Heos.Error (AvrError (..), CommandError (..), ConnectionError (..))
+import Heos.Logger (Logger, loggedInfo)
+import Heos.Operations
+import Heos.Types qualified as H
+import MCP.Server (ClientContext, Content (..), McpServerInfo (..), ToolResult, toolError, toolResult)
 
-Arguments are flat, no nested structures. Responses are short: the model pays
-tokens for every character you hand back, so do not return the amplifier's raw
-JSON. Errors are plain language the model can act on: "the amplifier is not
-responding, it is probably switched off" beats ECONNREFUSED.
--}
+-- | One constructor per tool. The name becomes the tool's name in
+--   snake_case (HeosPlayMusic is heos_play_music), the fields its
+--   arguments; a Maybe field is optional.
+data HeosTool
+  = HeosStatus
+  | HeosPlayMusic {query :: Text, kind :: Maybe Kind, mode :: Maybe Mode}
+  | HeosSearch {query :: Text, kind :: Maybe Kind}
+  | HeosTransport {action :: Transport}
+  | HeosVolume {level :: Maybe Int, delta :: Maybe Int, muted :: Maybe Bool}
+  deriving (Show, Eq)
+
+-- The enumerations below reach the agent as lists of allowed strings, the
+-- constructor names in snake_case: "artist", "play_next", "previous". That
+-- is why they are not SearchKind and QueueMode, which would read
+-- "artist_kind" and "add_replace_and_play".
+
+-- | What the query names.
+data Kind = Artist | Album | Track | Playlist deriving (Show, Eq)
+
+-- | Where the found music goes.
+data Mode = Replace | PlayNext | Append deriving (Show, Eq)
+
+-- | What to do with the playback.
+data Transport = Play | Pause | Next | Previous deriving (Show, Eq)
+
+-- | Who the server is, and how to use it, in a few lines the agent reads
+--   once when it connects.
+serverInfo :: McpServerInfo
+serverInfo =
+  McpServerInfo
+    { serverName = "heosd"
+    , serverVersion = "0.0.1"
+    , serverInstructions =
+        "Plays music at home on a Marantz amplifier with HEOS. To play something, call heos_play_music \
+        \with what the user asked for; search first only when the user wants to choose. heos_status \
+        \tells what is playing and how loud. Volume is 0 to 100: change it in small steps unless the \
+        \user names a number."
+    }
+
+-- | What the agent reads in tools/list: one line per tool, keyed by the
+--   constructor, and one per argument, keyed by the field. The list is
+--   flat, so a field two tools share (query, kind) gets one description
+--   that fits both.
+descriptions :: [(String, String)]
+descriptions =
+  [ ("HeosStatus", "What is playing, whether it is paused, and the volume. Answers at once.")
+  , ("HeosPlayMusic", "Find music and play it in one call; the best match is used. Prefer this to heos_search when the user just wants to hear something.")
+  , ("HeosSearch", "Only find music, without playing it: up to 10 matches, one per line. For when the user wants to choose.")
+  , ("HeosTransport", "Resume, pause, skip to the next track or go back to the previous one.")
+  , ("HeosVolume", "Set, change or mute the volume. With no arguments, tells the current level.")
+  , ("query", "What to look for, in the user's words: an artist, album, song or playlist name")
+  , ("kind", "What the query names. Default: track")
+  , ("mode", "replace clears the queue and plays at once (default); play_next plays after the current track; append adds to the end of the queue")
+  , ("action", "play resumes, pause pauses, next skips forward, previous goes back")
+  , ("level", "Exact volume, 0 to 100. Wins over delta")
+  , ("delta", "Change from the current volume: -5 is a bit quieter, 5 a bit louder")
+  , ("muted", "true silences the sound, false brings it back; the level is kept")
+  ]
+
+-- | Run one tool call. The device is asked for on every call: between two
+--   calls the link may have dropped and come back as a new device.
+handleTool :: Logger -> IO Device -> ClientContext -> HeosTool -> IO ToolResult
+handleTool logger getDevice _ tool =
+  loggedInfo logger ("MCP " <> show tool) (getDevice >>= (`run` tool)) `catches` failures
+
+run :: Device -> HeosTool -> IO ToolResult
+run d = \case
+  HeosStatus -> do
+    playing <- getNowPlaying d
+    state <- getPlayState d
+    volume <- getVolume d
+    pure . done $ nowLine state playing <> " " <> volumeLine volume
+  HeosPlayMusic{query, kind, mode} ->
+    withSource d kind $ \sid sk ->
+      search d sid sk query >>= \case
+        [] -> pure . toolError $ nothingFound query
+        best : _ -> do
+          verb <- start d (fromMaybe Replace mode) best.target
+          pure . done $ verb <> describe best
+  HeosSearch{query, kind} ->
+    withSource d kind $ \sid sk ->
+      search d sid sk query >>= \case
+        [] -> pure . done $ nothingFound query
+        found -> pure . done . T.intercalate "\n" . map describe . take 10 $ found
+  HeosTransport{action} ->
+    done <$> case action of
+      Play -> play d >> pure "Playing."
+      Pause -> pause d >> pure "Paused."
+      Next -> next d >> pure "Skipped to the next track."
+      Previous -> prev d >> pure "Back to the previous track."
+  HeosVolume{level, delta, muted} -> do
+    current <- getVolume d
+    -- Computed here rather than sent as volume_up/volume_down: the device
+    -- takes steps of 1 to 10 only, and an agent may well ask for 20.
+    let target = clampVolume <$> (level <|> (current +) <$> delta)
+    forM_ target (setVolume d)
+    -- After the level: "silence it at 20" should end up silent.
+    forM_ muted (setMute d . bool H.Off H.On)
+    pure . done . T.unwords . catMaybes $
+      [ muteLine <$> muted
+      , Just . volumeLine $ fromMaybe current target
+      ]
+
+-- | Search where the kind can be searched: the first signed-in source that
+--   offers it. None is a tool error: the agent cannot fix it by retrying.
+withSource :: Device -> Maybe Kind -> (H.SourceId -> H.SearchKind -> IO ToolResult) -> IO ToolResult
+withSource dev kind act = case getSearchable dev sk of
+  [] -> pure $ toolError "No signed-in music service on the player can search for that."
+  sid : _ -> act sid sk
+ where
+  sk = searchKind (fromMaybe Track kind)
+
+-- | Put the found music where the mode says, and say what was done.
+start :: Device -> Mode -> H.Playable -> IO Text
+start dev = \case
+  Replace -> \p -> playItem dev p >> pure "Playing "
+  PlayNext -> \p -> enqueue dev H.AddPlayNext p >> pure "Will play next: "
+  Append -> \p -> enqueue dev H.AddToEnd p >> pure "Added to the end of the queue: "
+
+searchKind :: Kind -> H.SearchKind
+searchKind = \case
+  Artist -> H.ArtistKind
+  Album -> H.AlbumKind
+  Track -> H.TrackKind
+  Playlist -> H.PlaylistKind
+
+-- | Exceptions from the device, in words the agent can act on.
+failures :: [Handler ToolResult]
+failures =
+  [ Handler $ \case
+      Unavailable -> failed "The player is not reachable right now; heosd is reconnecting. Try again in a few seconds."
+      ConnectionLost -> failed "The connection to the player dropped. Try again in a few seconds."
+      other -> failed . T.pack $ "Lost the player: " <> displayException other
+  , Handler $ \case
+      NoReply -> failed "The player did not answer in time. It may be busy or still waking up; try again."
+      Refused _ text -> failed $ "The player refused: " <> fromMaybe "no reason given" text <> "."
+      Unreadable what -> failed $ "The player answered with something heosd could not read: " <> what
+  , Handler $ \case
+      AvrNoReply -> failed "The amplifier did not answer over telnet; it may be off the network. Nothing was changed."
+      AvrUnavailable -> failed "heosd has no telnet line to the amplifier, so it cannot switch it on or off."
+  ]
+ where
+  failed = pure . toolError
+
+-- Replies
+
+done :: Text -> ToolResult
+done text = toolResult [ContentText text]
+
+nothingFound :: Text -> Text
+nothingFound q = "Nothing found for \"" <> q <> "\". Try other words or another kind."
+
+-- | "Song by Artist, from Album", leaving out what is missing, and the
+--   album when it is the found thing itself.
+describe :: H.Found -> Text
+describe f = f.name <> foldMap (" by " <>) f.artist <> foldMap (", from " <>) (mfilter (/= f.name) f.album)
+
+nowLine :: H.PlayState -> Maybe H.Track -> Text
+nowLine _ Nothing = "Nothing is playing."
+nowLine H.Stop _ = "Stopped."
+nowLine state (Just t) = verb <> t.song <> part " by " t.artist <> part ", from " t.album <> "."
+ where
+  verb = if state == H.Pause then "Paused: " else "Playing: "
+  -- Radio stations leave artist and album empty.
+  part prefix text = if T.null text then "" else prefix <> text
+
+volumeLine :: Int -> Text
+volumeLine v = "Volume " <> T.pack (show v) <> "."
+
+muteLine :: Bool -> Text
+muteLine = bool "Sound on." "Muted."
+
+clampVolume :: Int -> Int
+clampVolume = max 0 . min 100

@@ -1,0 +1,276 @@
+{-# LANGUAGE TemplateHaskell #-}
+
+-- | The MCP tools over a fake device. Two layers: what the agent sees and
+--   sends (the derived schema and argument decoding, the same derive line
+--   the server uses), and what each call does on the wire and says back.
+module Heos.McpSpec (spec) where
+
+import Control.Exception (throwIO)
+import Data.Aeson (Value (..), toJSON)
+import Data.Aeson.Key qualified as Key
+import Data.Aeson.KeyMap qualified as KM
+import Data.ByteString (ByteString)
+import Data.ByteString qualified as BS
+import Data.ByteString.Char8 qualified as BC
+import Data.List (isPrefixOf)
+import Data.Map qualified as Map
+import Data.Text (Text)
+import Data.Text qualified as T
+import Heos.Device (Catalogue (..), Device (..))
+import Heos.Error (ConnectionError (..))
+import Heos.FakeDevice (commandPath, commandQuery, failReply, fixture, replyTo, scripted, withFakeDevice)
+import Heos.Logger (Severity (..), capturing)
+import Heos.Mcp
+import MCP.Server (Content (..), ToolCallHandler, ToolDefinition (..), ToolListHandler, ToolResult (..), anonymousContext)
+import MCP.Server.Derive (deriveToolHandlerWithDescription)
+import Test.Hspec
+
+-- The tools exactly as the server derives them, over the given device.
+toolsFor :: IO Device -> (ToolListHandler, ToolCallHandler)
+toolsFor getDevice = $(deriveToolHandlerWithDescription ''HeosTool 'handle descriptions)
+ where
+  handle = handleTool mempty getDevice
+
+-- The tool definitions as the agent gets them in tools/list.
+listed :: IO [ToolDefinition]
+listed = fst (toolsFor (fail "tools/list must not touch the device")) anonymousContext
+
+-- A call the way the agent makes it: a tool name and JSON arguments.
+callJson :: Device -> Text -> [(Text, Value)] -> IO (Either String ToolResult)
+callJson dev name args =
+  either (Left . show) Right <$> snd (toolsFor (pure dev)) anonymousContext name (Map.fromList args)
+
+-- A call with the arguments already decoded.
+call :: HeosTool -> Device -> IO ToolResult
+call tool dev = handleTool mempty (pure dev) anonymousContext tool
+
+withLive :: (ByteString -> ByteString) -> (Device -> IO a) -> IO (a, [ByteString])
+withLive = withFakeDevice Nothing
+
+-- The commands the device saw, as (path, query without SEQUENCE).
+sent :: [ByteString] -> [(ByteString, ByteString)]
+sent = map (\l -> (commandPath l, dropSeq (commandQuery l)))
+ where
+  dropSeq q = BS.intercalate "&" [p | p <- BC.split '&' q, not ("SEQUENCE=" `BS.isPrefixOf` p)]
+
+-- What the tool said back, all text blocks together.
+said :: ToolResult -> Text
+said r = T.concat [t | ContentText t <- r.toolResultContent]
+
+-- A search that went through and found nothing.
+emptySearch :: ByteString
+emptySearch =
+  "{\"heos\": {\"command\": \"browse/search\", \"result\": \"success\", \"message\": \"sid=10&search=zzz&scid=3&returned=0&count=0\"}, \"payload\": []}\r\n"
+
+searching :: IO (ByteString -> ByteString)
+searching = (\results -> scripted [("browse/search", results)]) <$> fixture "search_ok_computer.json"
+
+-- The input schema of one tool, as JSON.
+schemaOf :: Text -> [ToolDefinition] -> Value
+schemaOf name defs = case [toJSON d.toolDefinitionInputSchema | d <- defs, d.toolDefinitionName == name] of
+  [s] -> s
+  _ -> error ("no tool " <> T.unpack name)
+
+-- One property of a schema.
+property :: Text -> Value -> Maybe Value
+property name (Object o) = case KM.lookup "properties" o of
+  Just (Object ps) -> KM.lookup (Key.fromText name) ps
+  _ -> Nothing
+property _ _ = Nothing
+
+field :: Text -> Value -> Maybe Value
+field name (Object o) = KM.lookup (Key.fromText name) o
+field _ _ = Nothing
+
+spec :: Spec
+spec = describe "Heos.Mcp" $ do
+  describe "what the agent sees" $ do
+    it "five tools, named in snake_case" $ do
+      defs <- listed
+      map (.toolDefinitionName) defs
+        `shouldMatchList` ["heos_status", "heos_play_music", "heos_search", "heos_transport", "heos_volume"]
+
+    -- A tool without a description is a guess for the agent: the derive
+    -- falls back to the constructor's name.
+    it "every tool has a description of its own" $ do
+      defs <- listed
+      [d.toolDefinitionName | d <- defs, T.length d.toolDefinitionDescription < 20] `shouldBe` []
+
+    it "every argument has a description" $ do
+      defs <- listed
+      let undescribed =
+            [ (d.toolDefinitionName, arg)
+            | d <- defs
+            , Just (Object ps) <- [field "properties" (toJSON d.toolDefinitionInputSchema)]
+            , (arg, p) <- KM.toList ps
+            , field "description" p == Nothing
+            ]
+      undescribed `shouldBe` []
+
+    it "the choices are plain words, not the protocol's names" $ do
+      defs <- listed
+      (property "action" (schemaOf "heos_transport" defs) >>= field "enum")
+        `shouldBe` Just (toJSON ["play", "pause", "next", "previous" :: Text])
+      (property "mode" (schemaOf "heos_play_music" defs) >>= field "enum")
+        `shouldBe` Just (toJSON ["replace", "play_next", "append" :: Text])
+      (property "kind" (schemaOf "heos_search" defs) >>= field "enum")
+        `shouldBe` Just (toJSON ["artist", "album", "track", "playlist" :: Text])
+
+    it "only the query is required" $ do
+      defs <- listed
+      field "required" (schemaOf "heos_play_music" defs) `shouldBe` Just (toJSON ["query" :: Text])
+      field "required" (schemaOf "heos_volume" defs) `shouldNotBe` Just (toJSON ["level" :: Text])
+
+  describe "arguments as the agent sends them" $ do
+    it "a transport call by its JSON name reaches the device" $ do
+      (result, cmds) <- withLive replyTo (\d -> callJson d "heos_transport" [("action", "pause")])
+      fmap said result `shouldBe` Right "Paused."
+      sent cmds `shouldBe` [("player/set_play_state", "pid=1&state=pause")]
+
+    it "an action outside the list is turned away before the device hears of it" $ do
+      (result, cmds) <- withLive replyTo (\d -> callJson d "heos_transport" [("action", "stop")])
+      result `shouldSatisfy` either (const True) (const False)
+      cmds `shouldBe` []
+
+    it "the optional arguments may be left out" $ do
+      (result, cmds) <- withLive replyTo (\d -> callJson d "heos_volume" [])
+      fmap said result `shouldBe` Right "Volume 15."
+      cmds `shouldBe` []
+
+    it "a mode by its JSON name" $ do
+      reply <- searching
+      (_, cmds) <- withLive reply (\d -> callJson d "heos_play_music" [("query", "Ok Computer"), ("mode", "append")])
+      map fst (sent cmds) `shouldBe` ["browse/search", "browse/add_to_queue"]
+      map snd (sent cmds) `shouldSatisfy` any ("aid=3" `BS.isSuffixOf`)
+
+  describe "heos_status" $ do
+    it "answers from the cache, without asking the device" $ do
+      (result, cmds) <- withLive replyTo (call HeosStatus)
+      said result `shouldBe` "Nothing is playing. Volume 15."
+      cmds `shouldBe` []
+
+  describe "heos_play_music" $ do
+    it "searches, replaces the queue with the best match and says what plays" $ do
+      reply <- searching
+      (result, cmds) <- withLive reply (call (HeosPlayMusic "Ok Computer" Nothing Nothing))
+      said result `shouldBe` "Playing ok computer by Sef, from lieve monsters"
+      result.toolResultIsError `shouldBe` False
+      map fst (sent cmds) `shouldBe` ["browse/search", "browse/add_to_queue"]
+      snd (sent cmds !! 0) `shouldBe` "sid=10&search=Ok Computer&scid=3"
+      snd (sent cmds !! 1) `shouldSatisfy` ("aid=4" `BS.isSuffixOf`)
+
+    it "searches by the kind given" $ do
+      reply <- searching
+      (_, cmds) <- withLive reply (call (HeosPlayMusic "chill" (Just Playlist) Nothing))
+      take 1 (sent cmds) `shouldBe` [("browse/search", "sid=10&search=chill&scid=6")]
+
+    it "play_next puts the match after the current track" $ do
+      reply <- searching
+      (result, cmds) <- withLive reply (call (HeosPlayMusic "Ok Computer" Nothing (Just PlayNext)))
+      said result `shouldSatisfy` ("Will play next: " `T.isPrefixOf`)
+      snd (sent cmds !! 1) `shouldSatisfy` ("aid=2" `BS.isSuffixOf`)
+
+    -- Nothing played: an error, so the agent does not tell the user it did.
+    it "nothing found is a tool error, and nothing is queued" $ do
+      (result, cmds) <- withLive (scripted [("browse/search", emptySearch)]) (call (HeosPlayMusic "zzz" Nothing Nothing))
+      result.toolResultIsError `shouldBe` True
+      said result `shouldSatisfy` ("Nothing found for \"zzz\"" `T.isPrefixOf`)
+      map fst (sent cmds) `shouldBe` ["browse/search"]
+
+    it "no source that can search is a tool error, and nothing is sent" $ do
+      let noCriteria d = d{catalogue = d.catalogue{criteria = Map.empty}}
+      (result, cmds) <- withLive replyTo (call (HeosPlayMusic "x" Nothing Nothing) . noCriteria)
+      result.toolResultIsError `shouldBe` True
+      cmds `shouldBe` []
+
+    it "a refusal comes back as a tool error in the device's words" $ do
+      reply <- searching
+      let refusing line
+            | commandPath line == "browse/add_to_queue" = failReply "browse/add_to_queue" "eid=14&text=cannot play"
+            | otherwise = reply line
+      (result, _) <- withLive refusing (call (HeosPlayMusic "Ok Computer" Nothing Nothing))
+      result.toolResultIsError `shouldBe` True
+      said result `shouldBe` "The player refused: cannot play."
+
+  describe "heos_search" $ do
+    it "lists at most ten matches, one per line, and plays nothing" $ do
+      reply <- searching
+      (result, cmds) <- withLive reply (call (HeosSearch "Ok Computer" Nothing))
+      length (T.lines (said result)) `shouldBe` 10
+      take 1 (T.lines (said result)) `shouldBe` ["ok computer by Sef, from lieve monsters"]
+      map fst (sent cmds) `shouldBe` ["browse/search"]
+
+    -- Unlike play_music, an empty search is an answer, not a failure.
+    it "nothing found is an answer, not an error" $ do
+      (result, _) <- withLive (scripted [("browse/search", emptySearch)]) (call (HeosSearch "zzz" Nothing))
+      result.toolResultIsError `shouldBe` False
+
+  describe "heos_transport" $ do
+    it "next and previous are not mixed up" $ do
+      (_, cmds) <- withLive replyTo (\d -> call (HeosTransport Next) d >> call (HeosTransport Previous) d)
+      map fst (sent cmds) `shouldBe` ["player/play_next", "player/play_previous"]
+
+    it "play resumes" $ do
+      (result, cmds) <- withLive replyTo (call (HeosTransport Play))
+      said result `shouldBe` "Playing."
+      sent cmds `shouldBe` [("player/set_play_state", "pid=1&state=play")]
+
+  -- The cached volume is 15.
+  describe "heos_volume" $ do
+    it "sets an exact level" $ do
+      (result, cmds) <- withLive replyTo (call (HeosVolume (Just 30) Nothing Nothing))
+      said result `shouldBe` "Volume 30."
+      sent cmds `shouldBe` [("player/set_volume", "pid=1&level=30")]
+
+    -- The device's own volume_up takes steps of 1 to 10 only.
+    it "changes from the current level by any step, as one set_volume" $ do
+      (_, cmds) <- withLive replyTo (call (HeosVolume Nothing (Just (-5)) Nothing))
+      sent cmds `shouldBe` [("player/set_volume", "pid=1&level=10")]
+      (_, louder) <- withLive replyTo (call (HeosVolume Nothing (Just 20) Nothing))
+      sent louder `shouldBe` [("player/set_volume", "pid=1&level=35")]
+
+    it "keeps within 0 to 100" $ do
+      (_, low) <- withLive replyTo (call (HeosVolume Nothing (Just (-50)) Nothing))
+      (_, high) <- withLive replyTo (call (HeosVolume (Just 150) Nothing Nothing))
+      map snd (sent low ++ sent high) `shouldBe` ["pid=1&level=0", "pid=1&level=100"]
+
+    it "the level wins over the delta" $ do
+      (_, cmds) <- withLive replyTo (call (HeosVolume (Just 30) (Just 5) Nothing))
+      sent cmds `shouldBe` [("player/set_volume", "pid=1&level=30")]
+
+    -- Not a toggle: muting what is muted must not bring the sound back.
+    it "mutes outright, after the level" $ do
+      (result, cmds) <- withLive replyTo (call (HeosVolume (Just 20) Nothing (Just True)))
+      said result `shouldBe` "Muted. Volume 20."
+      sent cmds `shouldBe` [("player/set_volume", "pid=1&level=20"), ("player/set_mute", "pid=1&state=on")]
+
+    it "unmutes outright" $ do
+      (result, cmds) <- withLive replyTo (call (HeosVolume Nothing Nothing (Just False)))
+      said result `shouldBe` "Sound on. Volume 15."
+      sent cmds `shouldBe` [("player/set_mute", "pid=1&state=off")]
+
+  describe "failures" $ do
+    it "no device yet is a tool error that says to try again" $ do
+      result <- handleTool mempty (throwIO Unavailable) anonymousContext HeosStatus
+      result.toolResultIsError `shouldBe` True
+      said result `shouldSatisfy` ("reconnecting" `T.isInfixOf`)
+
+  -- One line per call: what the agent asked for, at Info when it went
+  -- through, at Warn with the reason when it did not. The agent still gets
+  -- its tool error; the log keeps the exception behind it.
+  describe "log" $ do
+    it "a call is logged at Info with the tool and its arguments" $ do
+      (spy, logged) <- capturing
+      _ <- withLive replyTo (\d -> handleTool spy (pure d) anonymousContext (HeosVolume (Just 30) Nothing Nothing))
+      entries <- logged
+      [msg | (Info, msg) <- entries, "MCP " `isPrefixOf` msg]
+        `shouldSatisfy` any ("MCP HeosVolume {level = Just 30" `isPrefixOf`)
+
+    -- getDevice runs inside the logged action: a call that never reached
+    -- the device is in the log too.
+    it "a call without a device is logged at Warn, and answered as a tool error" $ do
+      (spy, logged) <- capturing
+      result <- handleTool spy (throwIO Unavailable) anonymousContext HeosStatus
+      result.toolResultIsError `shouldBe` True
+      entries <- logged
+      [msg | (Warn, msg) <- entries] `shouldSatisfy` any ("MCP HeosStatus has failed" `isPrefixOf`)

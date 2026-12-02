@@ -143,10 +143,11 @@ executable heosd
     main-is:          Main.hs
 
     -- Modules included in this executable, other than Main.
-    other-modules: App
-                   Remote
+    other-modules: Remote
                    Config
                    Settings
+                   Server
+                   
 
     -- LANGUAGE extensions used by modules in this package.
     -- other-extensions:
@@ -163,7 +164,7 @@ executable heosd
                     , retry
                     , directory
                     , iproute
-                    , transformers
+                    , mcp-server
 
 
     -- Directories containing source files.
@@ -198,6 +199,7 @@ test-suite heosd-test
                       Heos.PayloadSpec
                       Heos.OperationsSpec
                       Heos.AvrSpec
+                      Heos.McpSpec
                       Heos.LoggerSpec
                       Heos.FakeDevice
 
@@ -217,3 +219,4 @@ test-suite heosd-test
                     , filepath
                     , aeson
                     , containers
+                    , mcp-server

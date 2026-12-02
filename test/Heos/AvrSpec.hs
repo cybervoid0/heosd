@@ -14,11 +14,11 @@ import Heos.Command.Avr (AvrCommand (..), renderAvrCommand)
 import Heos.Connection.Avr (AvrConnection, AvrConnectionParams (..), sendAvrCommand, withAvr)
 import Heos.Error (AvrError (..), ConnectionError (..))
 import Heos.Envelope.Avr (AvrResponse (..), decodeAvrLine)
-import Heos.FakeDevice (replyTo, withFakeDevice)
-import Heos.Operations (getPower, turnOff)
+import Heos.FakeDevice (commandPath, replyTo, withFakeDevice)
+import Heos.Operations (getPower, play, playAll, turnOff)
 import Heos.Logger (Logger, Severity (..), capturing)
 import Heos.Time (Seconds (..))
-import Heos.Types (OnOff (..))
+import Heos.Types (ContainerId (..), OnOff (..), Playable (..), SourceId (..))
 import Network.Socket (
   Family (AF_INET),
   HostAddress,
@@ -325,6 +325,35 @@ spec = do
         fst <$> withFakeDevice (Just conn) replyTo (\dev -> turnOff dev >> getPower dev)
       power `shouldBe` Off
       sent `shouldBe` ["PWSTANDBY", "PW?"]
+
+  -- Playing switches the amplifier on first: left alone, the player wakes
+  -- it only some five seconds after the play command. The telnet line is
+  -- a shortcut, not a condition: when it fails, the music still plays.
+  describe "playing wakes the amplifier" $ do
+    it "switches an amplifier in standby on, then plays" $ do
+      amp <- statefulAmp Off
+      ((_, cmds), sent) <- withAmp (replyingWith amp) $ \conn ->
+        withFakeDevice (Just conn) replyTo play
+      sent `shouldBe` ["PW?", "PWON"]
+      map commandPath cmds `shouldBe` ["player/set_play_state"]
+
+    it "leaves an amplifier that is on alone" $ do
+      (_, sent) <- withAmp (replying (poweredAmp On)) $ \conn ->
+        withFakeDevice (Just conn) replyTo play
+      sent `shouldBe` ["PW?"]
+
+    it "asks once for a whole list" $ do
+      let item n = PlayContainer (SourceId 10) (ContainerId n)
+      ((_, cmds), sent) <- withAmp (replying (poweredAmp On)) $ \conn ->
+        withFakeDevice (Just conn) replyTo (`playAll` [item "a", item "b"])
+      sent `shouldBe` ["PW?"]
+      map commandPath cmds `shouldBe` ["browse/add_to_queue", "browse/add_to_queue"]
+
+    it "plays even when the amplifier does not answer" $ do
+      ((_, cmds), sent) <- withAmp (replying (const "")) $ \conn ->
+        withFakeDevice (Just conn) replyTo play
+      sent `shouldBe` ["PW?"]
+      map commandPath cmds `shouldBe` ["player/set_play_state"]
  where
   noisy = \case
     "PW?" -> "MV45\rSITUNER\rPWON\r"
