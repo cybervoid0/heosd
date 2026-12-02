@@ -1,15 +1,17 @@
-module Settings (loadParams) where
+module Settings (loadSettings, AppSettings (..)) where
 
-import Config (Address (..), Config (..), DeviceConfig (..), RetryConfig (..))
+import Config (Address (..), Config (..), DeviceConfig (..), RetryConfig (..), ServerConfig (..))
 import Control.Applicative ((<|>))
 import Control.Retry (capDelay, exponentialBackoff)
 import Data.Functor ((<&>))
 import Data.IP (toHostAddress)
 import Data.Maybe (fromMaybe)
+import Data.Text qualified as T
 import Data.Yaml (decodeFileEither, prettyPrintParseException)
 import Heos (DeviceParams (..), HeosConnectionParams (..), Seconds (Seconds), defaultParams, toMicros)
 import Heos.Connection.Avr qualified as Avr
 import Heos.Logger (Logger (..), Severity (..), newLogger)
+import MCP.Server (HttpConfig (..), defaultHttpConfig)
 import System.Directory (XdgDirectory (XdgConfig), doesFileExist, getXdgDirectory)
 import System.Exit (die)
 import System.FilePath ((</>))
@@ -17,6 +19,14 @@ import System.IO (stderr)
 
 dp :: DeviceParams
 dp = defaultParams
+
+ds :: HttpConfig
+ds = defaultHttpConfig
+
+data AppSettings = AppSettings
+  { deviceParams :: DeviceParams
+  , httpConfig :: HttpConfig
+  }
 
 configPath :: IO FilePath
 configPath = (</> "config.yaml") <$> getXdgDirectory XdgConfig "heosd"
@@ -51,13 +61,25 @@ fromConfig cfg logger =
   dev = cfg.device
   getRetryPolicy (RetryConfig base cap) = (capDelay . toMicros) (Seconds cap) $ (exponentialBackoff . toMicros) (Seconds base)
 
-loadParams :: IO DeviceParams
-loadParams = do
+serverConfig :: Config -> HttpConfig
+serverConfig cfg =
+  let srv = cfg.server
+   in defaultHttpConfig
+        { httpPort = fromMaybe ds.httpPort (srv >>= (.port))
+        , httpHost = maybe ds.httpHost T.unpack (srv >>= (.host))
+        }
+
+loadSettings :: IO AppSettings
+loadSettings = do
   (config, cfgLocation) <- configPath >>= loadConfig
   let logLevel = fromMaybe Info config.logLevel
   logger <- newLogger stderr logLevel
   logConfig logger cfgLocation
-  pure $ fromConfig config logger
+  pure $
+    AppSettings
+      { deviceParams = fromConfig config logger
+      , httpConfig = serverConfig config
+      }
  where
   logConfig logger location = logger.logAt Info $ case location of
     UserDefined fp -> "Loaded config file: " <> show fp

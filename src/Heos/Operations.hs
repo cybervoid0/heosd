@@ -22,6 +22,7 @@ module Heos.Operations (
   volumeUp,
   volumeDown,
   mute,
+  setMute,
 
   -- * Search
   search,
@@ -42,7 +43,7 @@ module Heos.Operations (
 ) where
 
 import Control.Concurrent.STM (readTVarIO)
-import Control.Exception (throwIO)
+import Control.Exception (catch, throwIO)
 import Control.Monad (forM_, void, when)
 import Data.Map qualified as Map
 import Data.Maybe (mapMaybe)
@@ -95,7 +96,7 @@ playItem dev pl = ensureOn dev >> enqueue dev AddReplaceAndPlay pl
 -- | Replace the queue with the first item, append the rest, start playing.
 playAll :: Device -> [Playable] -> IO ()
 playAll _ [] = pure ()
-playAll dev (item : items) = ensureOn dev >> playItem dev item >> forM_ items (enqueue dev AddToEnd)
+playAll dev (item : items) = playItem dev item >> forM_ items (enqueue dev AddToEnd)
 
 -- | Stop playback.
 stop :: Device -> IO ()
@@ -134,6 +135,11 @@ volumeDown dev vol = voidCall dev (VolumeDown dev.heos.pid vol)
 -- | Toggle mute: muted becomes unmuted and back. The level is kept.
 mute :: Device -> IO ()
 mute dev = voidCall dev (ToggleMute dev.heos.pid)
+
+-- | Mute or unmute outright, whatever the state was: On silences, Off brings
+--   the sound back. The level is kept.
+setMute :: Device -> OnOff -> IO ()
+setMute dev state = voidCall dev (SetMute dev.heos.pid state)
 
 -- * Search
 
@@ -212,7 +218,7 @@ turnOff dev = setPower dev Off
 ensureOn :: Device -> IO ()
 -- only when AVR connection is established
 ensureOn dev = forM_ dev.avr $ \_ ->
-  getPower dev >>= \pow -> when (pow == Off) (turnOn dev)
+  (getPower dev >>= \pow -> when (pow == Off) (turnOn dev)) `catch` \(_ :: AvrError) -> pure () -- ignore errors thrown here
 
 -- | Read one field of the live state.
 readState :: Device -> (LiveState -> a) -> IO a
