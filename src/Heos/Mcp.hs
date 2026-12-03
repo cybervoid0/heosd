@@ -24,7 +24,7 @@ module Heos.Mcp (
 
 import Control.Applicative ((<|>))
 import Control.Exception (Exception (displayException), Handler (..), catches)
-import Control.Monad (forM_, mfilter)
+import Control.Monad (forM_, mfilter, when)
 import Data.Bool (bool)
 import Data.Maybe (catMaybes, fromMaybe)
 import Data.Text (Text)
@@ -81,11 +81,11 @@ serverInfo =
 --   that fits both.
 descriptions :: [(String, String)]
 descriptions =
-  [ ("HeosStatus", "What is playing, whether it is paused, and the volume. Answers at once.")
+  [ ("HeosStatus", "What is playing, whether it is paused or muted, and the volume. Answers at once. Right after music is started with the amplifier off, it says Stopped for up to 15 seconds while the amplifier wakes; that is not a failure.")
   , ("HeosPlayMusic", "Find music and play it in one call; the best match is used. Prefer this to heos_search when the user just wants to hear something.")
   , ("HeosSearch", "Only find music, without playing it: up to 10 matches, one per line. For when the user wants to choose.")
   , ("HeosTransport", "Resume, pause, skip to the next track or go back to the previous one.")
-  , ("HeosVolume", "Set, change or mute the volume. With no arguments, tells the current level.")
+  , ("HeosVolume", "Set, change or mute the volume. With no arguments, tells the current level and whether it is muted.")
   , ("query", "What to look for, in the user's words: an artist, album, song or playlist name")
   , ("kind", "What the query names. Default: track. With artist, playing means their most popular tracks")
   , ("mode", "replace clears the queue and plays at once (default); play_next plays after the current track; append adds to the end of the queue")
@@ -107,14 +107,24 @@ run d = \case
     playing <- getNowPlaying d
     state <- getPlayState d
     volume <- getVolume d
-    pure . done $ nowLine state playing <> " " <> volumeLine volume
+    muteState <- getMute d
+    pure . done . T.unwords . catMaybes $
+      [ Just (nowLine state playing)
+      , mutedNote muteState
+      , Just (volumeLine volume)
+      ]
   HeosPlayMusic{query, kind, mode} ->
-    withSource d kind $ \sid sk ->
-      search d sid sk query >>= \case
-        [] -> pure . toolError $ nothingFound query
-        best : _ -> do
-          verb <- start d (fromMaybe Replace mode) best.target
-          pure . done $ verb <> describe best
+    let placing = fromMaybe Replace mode
+     in withSource d kind $ \sid sk -> do
+          -- Wake the amplifier before the search, not after: its relays
+          -- take seconds, and the search runs meanwhile. Only when the
+          -- music is to start now; queued music can wait.
+          when (placing == Replace) (ensureOn d)
+          search d sid sk query >>= \case
+            [] -> pure . toolError $ nothingFound query
+            best : _ -> do
+              verb <- start d placing best.target
+              pure . done $ verb <> describe best
   HeosSearch{query, kind} ->
     withSource d kind $ \sid sk ->
       search d sid sk query >>= \case
@@ -128,6 +138,7 @@ run d = \case
       Previous -> prev d >> pure "Back to the previous track."
   HeosVolume{level, delta, muted} -> do
     current <- getVolume d
+    muteState <- getMute d
     -- Computed here rather than sent as volume_up/volume_down: the device
     -- takes steps of 1 to 10 only, and an agent may well ask for 20.
     let target = clampVolume <$> (level <|> (current +) <$> delta)
@@ -135,7 +146,7 @@ run d = \case
     -- After the level: "silence it at 20" should end up silent.
     forM_ muted (setMute d . bool H.Off H.On)
     pure . done . T.unwords . catMaybes $
-      [ muteLine <$> muted
+      [ muteLine <$> muted <|> mutedNote muteState
       , Just . volumeLine $ fromMaybe current target
       ]
 
@@ -207,6 +218,13 @@ volumeLine v = "Volume " <> T.pack (show v) <> "."
 
 muteLine :: Bool -> Text
 muteLine = bool "Sound on." "Muted."
+
+-- | Muted is worth saying unasked: the agent would otherwise turn the volume
+--   up to explain the silence. Sound on is the usual, and goes unsaid.
+mutedNote :: H.OnOff -> Maybe Text
+mutedNote = \case
+  H.On -> Just (muteLine True)
+  H.Off -> Nothing
 
 clampVolume :: Int -> Int
 clampVolume = max 0 . min 100

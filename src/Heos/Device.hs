@@ -15,7 +15,7 @@ import Control.Concurrent (threadDelay)
 import Control.Concurrent.Async (race)
 import Control.Concurrent.STM (TChan, TVar, atomically, modifyTVar', newTVarIO, readTChan, readTVar, retry, writeTVar)
 import Control.Exception (Exception (displayException), finally, handle, throwIO, try)
-import Control.Monad (forM, forM_, forever)
+import Control.Monad (forM, forever)
 import Control.Monad.Catch (Handler (..))
 import Control.Retry (recovering)
 import Data.Bool (bool)
@@ -36,7 +36,7 @@ import Heos.Logger (Logger (..), Severity (..), logAt)
 import Heos.Parameters (DeviceParams (..))
 import Heos.Time (toMicros)
 import Heos.Types
-import Heos.Url (lookupParam)
+import Heos.Url (lookupParam, renderUrlParams)
 import Network.Socket (HostAddress, PortNumber, SockAddr (SockAddrInet))
 import System.Timeout (timeout)
 import Text.Read (readMaybe)
@@ -71,6 +71,7 @@ searchable kind cat =
 data LiveState = LiveState
   { nowPlaying :: Maybe Track
   , volume :: Int
+  , muted :: OnOff -- separate from the volume: muted, the level is kept
   , playState :: PlayState
   }
 
@@ -159,16 +160,30 @@ reconnecting params findAddr act = go
 tracker :: TChan HeosEvent -> TVar LiveState -> HeosConnection -> IO Void
 tracker chan state conn =
   forever $
-    atomically (readTChan chan) >>= \case
-      HeosEvent "player_volume_changed" p -> forM_ (lookupParam "level" p >>= readMaybe . T.unpack) $ \volume ->
-        atomically $ modifyTVar' state $ \s -> s{volume}
-      HeosEvent "player_state_changed" p -> forM_ (lookupParam "state" p >>= parsePlayState) $ \playState -> atomically $ modifyTVar' state $ \s -> s{playState}
-      HeosEvent "player_now_playing_changed" _ -> handle skipBadReply $ do
-        nowPlaying <- sendCommand conn (GetNowPlayingMedia conn.pid)
-        atomically $ modifyTVar' state $ \s -> s{nowPlaying}
+    atomically (readTChan chan) >>= \event@(HeosEvent name p) -> case name of
+      "player_volume_changed" -> do
+        noted event
+        readable "level" (lookupParam "level" p >>= readMaybe . T.unpack) $ \volume -> update $ \s -> s{volume}
+        readable "mute" (lookupParam "mute" p >>= parseOnOff) $ \muted -> update $ \s -> s{muted}
+      "player_state_changed" -> do
+        noted event
+        readable "state" (lookupParam "state" p >>= parsePlayState) $ \playState -> update $ \s -> s{playState}
+      "player_now_playing_changed" -> do
+        noted event
+        handle skipBadReply $ do
+          nowPlaying <- sendCommand conn (GetNowPlayingMedia conn.pid)
+          update $ \s -> s{nowPlaying}
       _ -> pure ()
  where
   logAt = conn.props.params.logger.logAt
+  update = atomically . modifyTVar' state
+  -- Only the events the tracker acts on: the progress event comes every
+  -- second and would bury the rest.
+  noted (HeosEvent name p) = logAt Debug ("Event " <> T.unpack name <> " " <> T.unpack (renderUrlParams p))
+  -- A value the tracker cannot read is not a reason to guess: the state
+  -- keeps the old one, and the log says why it did not change.
+  readable :: String -> Maybe a -> (a -> IO ()) -> IO ()
+  readable what value act = maybe (logAt Warn ("Event without a readable " <> what <> ", the state is kept")) act value
   skipBadReply :: CommandError -> IO ()
   skipBadReply e = logAt Warn ("Now playing: " <> displayException e)
 
@@ -192,7 +207,15 @@ catalogueOf conn = do
   pure Catalogue{sources, players, criteria, account, player}
 
 snapshot :: HeosConnection -> IO LiveState
-snapshot conn = LiveState <$> sendCommand conn (GetNowPlayingMedia conn.pid) <*> sendCommand conn (GetVolume conn.pid) <*> sendCommand conn (GetPlayState conn.pid)
+snapshot conn = do
+  nowPlaying <- query (GetNowPlayingMedia conn.pid)
+  volume <- query (GetVolume conn.pid)
+  muted <- query (GetMute conn.pid)
+  playState <- query (GetPlayState conn.pid)
+  pure LiveState{nowPlaying, volume, muted, playState}
+ where
+  query :: Command a -> IO a
+  query = sendCommand conn
 
 signIn :: HeosConnection -> IO (Maybe Account)
 signIn conn = case account of

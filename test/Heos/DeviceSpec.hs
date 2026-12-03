@@ -8,6 +8,7 @@ module Heos.DeviceSpec (spec) where
 import Control.Concurrent.Async (race, withAsync)
 import Control.Concurrent.STM (TVar, atomically, check, modifyTVar', newTVarIO, readTVar, readTVarIO)
 import Control.Exception (bracket)
+import Control.Monad (void)
 import Data.List (elemIndex, isInfixOf)
 import Data.Maybe (isJust)
 import Data.Void (absurd)
@@ -58,6 +59,7 @@ startUpReplies = do
       , ("browse/get_search_criteria", criteria)
       , ("player/get_now_playing_media", nowPlaying)
       , ("player/get_volume", messageReply "player/get_volume" "pid=-1245882071&level=15")
+      , ("player/get_mute", messageReply "player/get_mute" "pid=-1245882071&state=off")
       , ("player/get_play_state", messageReply "player/get_play_state" "pid=-1245882071&state=play")
       ]
 
@@ -105,7 +107,7 @@ eventLine name msg =
 
 -- What the live state looks like before any event.
 initial :: LiveState
-initial = LiveState{nowPlaying = Nothing, volume = 10, playState = Stop}
+initial = LiveState{nowPlaying = Nothing, volume = 10, muted = Off, playState = Stop}
 
 -- Run the tracker over a connection to a device answering with `reply`,
 -- push the events, and hand the state to the check. The tracker runs in
@@ -200,6 +202,7 @@ spec = do
           <> replicate 11 (CommandsLane, "browse/get_search_criteria")
           <> [ (CommandsLane, "player/get_now_playing_media")
              , (CommandsLane, "player/get_volume")
+             , (CommandsLane, "player/get_mute")
              , (CommandsLane, "player/get_play_state")
              , (EventsLane, "system/register_for_change_events")
              ]
@@ -210,7 +213,7 @@ spec = do
     it "asks about the connection's player" $ do
       reply <- startUpReplies
       (_, commands) <- withStartUp reply
-      filter (BS.isPrefixOf "pid=-1245882071" . commandQuery . snd) commands `shouldSatisfy` ((== 3) . length)
+      filter (BS.isPrefixOf "pid=-1245882071" . commandQuery . snd) commands `shouldSatisfy` ((== 4) . length)
 
     -- Source numbers are never hard-coded: the criteria are asked for every
     -- source the device lists, and kept under that source's sid.
@@ -239,10 +242,14 @@ spec = do
 
     -- The live state starts from the replies; from here on the events keep
     -- it current.
-    it "takes what plays, the volume and the play state from the replies" $ do
+    it "takes what plays, the volume, mute and the play state from the replies" $ do
       reply <- startUpReplies
-      ((_, live), _) <- withStartUp reply
+      let muted line
+            | commandPath line == "player/get_mute" = messageReply "player/get_mute" "pid=-1245882071&state=on"
+            | otherwise = reply line
+      ((_, live), _) <- withStartUp muted
       live.volume `shouldBe` 15
+      live.muted `shouldBe` On
       live.playState `shouldBe` Play
       fmap (.song) live.nowPlaying `shouldBe` Just "Lebanese Blonde"
 
@@ -367,6 +374,14 @@ spec = do
         live <- awaitState state ((== 42) . (.volume))
         live.playState `shouldBe` Stop
 
+    -- Mute comes in the same event as the level, and is a state of its
+    -- own: muted, the level stays what it was.
+    it "takes mute from player_volume_changed, with the level" $ do
+      reply <- startUpReplies
+      withTracker reply [eventLine "player_volume_changed" "pid=-1245882071&level=42&mute=on"] $ \state -> do
+        live <- awaitState state ((== On) . (.muted))
+        live.volume `shouldBe` 42
+
     it "takes the play state from player_state_changed" $ do
       reply <- startUpReplies
       withTracker reply [eventLine "player_state_changed" "pid=-1245882071&state=pause"] $ \state -> do
@@ -396,6 +411,42 @@ spec = do
       withTracker reply events $ \state -> do
         live <- awaitState state ((== 7) . (.volume))
         live.playState `shouldBe` Stop
+
+    -- What the live test missed: the play state did not move, and the log
+    -- could not say whether the event had come. Each event the tracker acts
+    -- on is logged at Debug; a value it cannot read at Warn.
+    it "logs the events it acts on at Debug" $ do
+      reply <- startUpReplies
+      (spy, seen) <- capturing
+      withTrackerWith params{logger = spy} reply [eventLine "player_state_changed" "pid=-1245882071&state=pause"] $ \state ->
+        void $ awaitState state ((== Pause) . (.playState))
+      seen `shouldReturn` [(Debug, "Event player_state_changed pid=-1245882071&state=pause")]
+
+    it "says at Warn which value it could not read" $ do
+      reply <- startUpReplies
+      (spy, seen) <- capturing
+      let events =
+            [ eventLine "player_state_changed" "pid=-1245882071&state=sideways"
+            , eventLine "player_volume_changed" "pid=-1245882071&level=7&mute=off"
+            ]
+      withTrackerWith params{logger = spy} reply events $ \state ->
+        void $ awaitState state ((== 7) . (.volume))
+      entries <- seen
+      [msg | (Warn, msg) <- entries] `shouldBe` ["Event without a readable state, the state is kept"]
+
+    -- The progress event comes every second while music plays: logged, it
+    -- would bury everything else at Debug.
+    it "keeps the progress event out of the log" $ do
+      reply <- startUpReplies
+      (spy, seen) <- capturing
+      let events =
+            [ eventLine "player_now_playing_progress" "pid=-1245882071&cur_pos=1000&duration=399000"
+            , eventLine "player_volume_changed" "pid=-1245882071&level=7&mute=off"
+            ]
+      withTrackerWith params{logger = spy} reply events $ \state ->
+        void $ awaitState state ((== 7) . (.volume))
+      entries <- seen
+      map snd entries `shouldSatisfy` all (not . ("progress" `isInfixOf`))
 
     -- A now-playing reply without payload is a bad reply, not a dead
     -- connection: the track stays as it was and the tracker survives.
