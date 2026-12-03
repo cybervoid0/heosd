@@ -170,6 +170,16 @@ spec = describe "Heos.Mcp" $ do
       said result `shouldSatisfy` ("Will play next: " `T.isPrefixOf`)
       snd (sent cmds !! 1) `shouldSatisfy` ("aid=2" `BS.isSuffixOf`)
 
+    -- "Play Radiohead": the artist's own tracks container, not nothing.
+    it "plays an artist as their tracks" $ do
+      artists <- fixture "search_artist.json"
+      (result, cmds) <- withLive (scripted [("browse/search", artists)]) (call (HeosPlayMusic "Radiohead" (Just Artist) Nothing))
+      said result `shouldBe` "Playing Radiohead"
+      sent cmds
+        `shouldBe` [ ("browse/search", "sid=10&search=Radiohead&scid=1")
+                   , ("browse/add_to_queue", "pid=1&sid=10&cid=LIBARTIST-Tracks-64518&aid=4")
+                   ]
+
     -- Nothing played: an error, so the agent does not tell the user it did.
     it "nothing found is a tool error, and nothing is queued" $ do
       (result, cmds) <- withLive (scripted [("browse/search", emptySearch)]) (call (HeosPlayMusic "zzz" Nothing Nothing))
@@ -199,6 +209,11 @@ spec = describe "Heos.Mcp" $ do
       length (T.lines (said result)) `shouldBe` 10
       take 1 (T.lines (said result)) `shouldBe` ["ok computer by Sef, from lieve monsters"]
       map fst (sent cmds) `shouldBe` ["browse/search"]
+
+    it "finds artists by name" $ do
+      artists <- fixture "search_artist.json"
+      (result, _) <- withLive (scripted [("browse/search", artists)]) (call (HeosSearch "Radiohead" (Just Artist)))
+      T.lines (said result) `shouldBe` ["Radiohead", "Smashing Pumpkins", "Thom Yorke", "Portishead", "The Verve"]
 
     -- Unlike play_music, an empty search is an answer, not a failure.
     it "nothing found is an answer, not an error" $ do
