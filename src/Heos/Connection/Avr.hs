@@ -49,9 +49,10 @@ withAvrSocket :: AvrConnectionParams -> HostAddress -> (Maybe Socket -> IO a) ->
 withAvrSocket params hostAddr act = bracket (S.socket AF_INET Stream S.defaultProtocol) S.close $ \sock ->
   try @IOException (S.connect sock sockAddr) >>= \case
     Left e -> logAvrError e >> act Nothing
-    Right () -> act (Just sock)
+    Right () -> logAvrConnected >> act (Just sock)
  where
   sockAddr = SockAddrInet params.port hostAddr
+  logAvrConnected = params.logger.logAt Info $ "AVR: connected to " <> show sockAddr
   logAvrError e = params.logger.logAt Warn $ "AVR: cannot connect to " <> show sockAddr <> ": " <> displayException e
 
 -- | Open the telnet line and run the action over it, with the reader

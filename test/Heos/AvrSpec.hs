@@ -8,17 +8,20 @@ import Control.Monad (forM_, forever, unless, void)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
 import Data.ByteString.Char8 qualified as BC
-import Data.List (isInfixOf)
+import Data.List (isInfixOf, isPrefixOf)
 import Data.Maybe (isJust)
 import Heos.Command.Avr (AvrCommand (..), renderAvrCommand)
 import Heos.Connection.Avr (AvrConnection, AvrConnectionParams (..), sendAvrCommand, withAvr)
 import Heos.Error (AvrError (..), ConnectionError (..))
 import Heos.Envelope.Avr (AvrResponse (..), decodeAvrLine)
-import Heos.FakeDevice (commandPath, replyTo, withFakeDevice)
+import Heos.Device (Device)
+import Heos.FakeDevice (commandPath, fixture, replyTo, scripted, withFakeDevice)
+import Heos.Mcp (HeosTool (..), Mode (..), handleTool)
 import Heos.Operations (getPower, play, playAll, turnOff)
 import Heos.Logger (Logger, Severity (..), capturing)
 import Heos.Time (Seconds (..))
 import Heos.Types (ContainerId (..), OnOff (..), Playable (..), SourceId (..))
+import MCP.Server (ToolResult (..), anonymousContext)
 import Network.Socket (
   Family (AF_INET),
   HostAddress,
@@ -167,6 +170,19 @@ holding sock = void (recv sock 1024)
 complaints :: [(Severity, String)] -> [String]
 complaints entries = [msg | (sev, msg) <- entries, sev >= Warn]
 
+-- One tool call over the device, the way the server makes it.
+playMusic :: HeosTool -> Device -> IO ToolResult
+playMusic tool dev = handleTool mempty (pure dev) anonymousContext tool
+
+-- A HEOS side that answers the search with these results.
+searchReplying :: ByteString -> ByteString -> ByteString
+searchReplying results = scripted [("browse/search", results)]
+
+-- A search that went through and found nothing.
+emptySearch :: ByteString
+emptySearch =
+  "{\"heos\": {\"command\": \"browse/search\", \"result\": \"success\", \"message\": \"sid=10&search=zzz&scid=3&returned=0&count=0\"}, \"payload\": []}\r\n"
+
 spec :: Spec
 spec = do
   describe "renderAvrCommand" $ do
@@ -257,7 +273,7 @@ spec = do
       (spy, seen) <- capturing
       _ <- withAmpLoggingTo spy (replying (const "")) $ \conn -> try @AvrError (sendAvrCommand conn GetPower)
       entries <- seen
-      [msg | (sev, msg) <- entries, sev < Warn] `shouldBe` []
+      [msg | (sev, msg) <- entries, sev < Warn, "GetPower" `isInfixOf` msg] `shouldBe` []
 
     -- The telnet port can be closed while HEOS works: network control
     -- switched off in the amplifier's settings. That is no reason to fail:
@@ -273,10 +289,14 @@ spec = do
 
     -- The amplifier holds the line: had it hung up, the reader could see
     -- that before the action ended, and the test would hang on a race.
-    it "has nothing to say about a connection that opens and closes without a command" $ do
+    -- The one line is at Info, so the log shows the telnet line exists
+    -- without debug turned on.
+    it "says only that it connected, for a connection that opens and closes without a command" $ do
       (spy, seen) <- capturing
       _ <- withAmpLoggingTo spy (replying (const "")) $ \_ -> pure ()
-      seen `shouldReturn` []
+      entries <- seen
+      map fst entries `shouldBe` [Info]
+      map snd entries `shouldSatisfy` all ("AVR: connected to 127.0.0.1:" `isPrefixOf`)
 
   -- Stage 34b. One thread reads the telnet socket all the time, not only
   -- while a command waits: it cuts the stream into lines, hands them to
@@ -354,6 +374,37 @@ spec = do
         withFakeDevice (Just conn) replyTo play
       sent `shouldBe` ["PW?"]
       map commandPath cmds `shouldBe` ["player/set_play_state"]
+
+  -- heos_play_music wakes the amplifier before it searches: the relays take
+  -- some fifteen seconds, the search two of them, and so the search runs
+  -- while the amplifier wakes. The play itself asks once more and finds it on.
+  describe "heos_play_music wakes the amplifier before the search" $ do
+    it "switches it on, then searches and plays" $ do
+      amp <- statefulAmp Off
+      found <- searchReplying <$> fixture "search_ok_computer.json"
+      ((result, cmds), sent) <- withAmp (replyingWith amp) $ \conn ->
+        withFakeDevice (Just conn) found (playMusic (HeosPlayMusic "Ok Computer" Nothing Nothing))
+      result.toolResultIsError `shouldBe` False
+      sent `shouldBe` ["PW?", "PWON", "PW?"]
+      map commandPath cmds `shouldBe` ["browse/search", "browse/add_to_queue"]
+
+    -- The price of waking first: when nothing is found, the amplifier is on
+    -- for nothing. Fifteen seconds now against an amplifier left on.
+    it "has switched it on even when the search finds nothing" $ do
+      amp <- statefulAmp Off
+      let nothing = searchReplying emptySearch
+      ((result, _), sent) <- withAmp (replyingWith amp) $ \conn ->
+        withFakeDevice (Just conn) nothing (playMusic (HeosPlayMusic "zzz" Nothing Nothing))
+      result.toolResultIsError `shouldBe` True
+      sent `shouldBe` ["PW?", "PWON"]
+
+    -- Music put in the queue does not play yet: no reason to wake anything.
+    it "leaves it alone when the music only goes to the queue" $ do
+      amp <- statefulAmp Off
+      found <- searchReplying <$> fixture "search_ok_computer.json"
+      (_, sent) <- withAmp (replyingWith amp) $ \conn ->
+        withFakeDevice (Just conn) found (playMusic (HeosPlayMusic "Ok Computer" Nothing (Just Append)))
+      sent `shouldBe` []
  where
   noisy = \case
     "PW?" -> "MV45\rSITUNER\rPWON\r"

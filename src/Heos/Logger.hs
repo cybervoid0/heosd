@@ -8,7 +8,7 @@ import Data.Function ((&))
 import Data.IORef (atomicModifyIORef', newIORef, readIORef)
 import Data.Text qualified as T
 import Data.Text.IO (hPutStrLn)
-import Data.Time (defaultTimeLocale, formatTime, getCurrentTime)
+import Data.Time (defaultTimeLocale, formatTime, getZonedTime)
 import GHC.Clock (getMonotonicTime)
 import System.IO (Handle)
 
@@ -28,7 +28,8 @@ newLogger :: Handle -> Severity -> IO Logger
 newLogger h minSev = do
   lock <- newMVar ()
   pure . Logger $ \sev msg -> when (sev >= minSev) $ do
-    now <- getCurrentTime
+    -- Local time: the log is read next to a clock on the wall.
+    now <- getZonedTime
     let stamp = now & formatTime defaultTimeLocale "%F %T" & T.pack
         severity = sev & show & T.pack & T.toUpper
         message = T.pack msg

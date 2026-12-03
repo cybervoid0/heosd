@@ -5,7 +5,9 @@
 --   the server uses), and what each call does on the wire and says back.
 module Heos.McpSpec (spec) where
 
+import Control.Concurrent.STM (atomically, modifyTVar')
 import Control.Exception (throwIO)
+import Control.Monad ((>=>))
 import Data.Aeson (Value (..), toJSON)
 import Data.Aeson.Key qualified as Key
 import Data.Aeson.KeyMap qualified as KM
@@ -17,10 +19,12 @@ import Data.Map qualified as Map
 import Data.Text (Text)
 import Data.Text qualified as T
 import Heos.Device (Catalogue (..), Device (..))
+import Heos.Device qualified as D (LiveState (..))
 import Heos.Error (ConnectionError (..))
 import Heos.FakeDevice (commandPath, commandQuery, failReply, fixture, replyTo, scripted, withFakeDevice)
 import Heos.Logger (Severity (..), capturing)
 import Heos.Mcp
+import Heos.Types (OnOff (..))
 import MCP.Server (Content (..), ToolCallHandler, ToolDefinition (..), ToolListHandler, ToolResult (..), anonymousContext)
 import MCP.Server.Derive (deriveToolHandlerWithDescription)
 import Test.Hspec
@@ -46,6 +50,10 @@ call tool dev = handleTool mempty (pure dev) anonymousContext tool
 
 withLive :: (ByteString -> ByteString) -> (Device -> IO a) -> IO (a, [ByteString])
 withLive = withFakeDevice Nothing
+
+-- The device as the tracker leaves it after mute=on came in.
+mutedDevice :: Device -> IO Device
+mutedDevice d = d <$ atomically (modifyTVar' d.state (\s -> s{D.muted = On}))
 
 -- The commands the device saw, as (path, query without SEQUENCE).
 sent :: [ByteString] -> [(ByteString, ByteString)]
@@ -149,6 +157,13 @@ spec = describe "Heos.Mcp" $ do
       said result `shouldBe` "Nothing is playing. Volume 15."
       cmds `shouldBe` []
 
+    -- Found in the live test: muted, the status said nothing of it, and an
+    -- agent asked "why is it quiet" would turn the volume up.
+    it "says when the sound is muted" $ do
+      (result, cmds) <- withLive replyTo (mutedDevice >=> call HeosStatus)
+      said result `shouldBe` "Nothing is playing. Muted. Volume 15."
+      cmds `shouldBe` []
+
   describe "heos_play_music" $ do
     it "searches, replaces the queue with the best match and says what plays" $ do
       reply <- searching
@@ -232,6 +247,11 @@ spec = describe "Heos.Mcp" $ do
 
   -- The cached volume is 15.
   describe "heos_volume" $ do
+    it "with no arguments says the level, and that it is muted" $ do
+      (result, cmds) <- withLive replyTo (mutedDevice >=> call (HeosVolume Nothing Nothing Nothing))
+      said result `shouldBe` "Muted. Volume 15."
+      cmds `shouldBe` []
+
     it "sets an exact level" $ do
       (result, cmds) <- withLive replyTo (call (HeosVolume (Just 30) Nothing Nothing))
       said result `shouldBe` "Volume 30."

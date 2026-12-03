@@ -165,6 +165,7 @@ startUp = do
     , ("browse/get_search_criteria", criteria)
     , ("player/get_now_playing_media", nowPlaying)
     , ("player/get_volume", messageReply "player/get_volume" "pid=1&level=15")
+    , ("player/get_mute", messageReply "player/get_mute" "pid=1&state=off")
     , ("player/get_play_state", messageReply "player/get_play_state" "pid=1&state=play")
     ]
 
@@ -552,14 +553,14 @@ reconnectingSpec = describe "reconnecting" $ do
   -- heartbeat still gets through, the sockets are fine. The caller gets
   -- the timeout and decides what to do; tearing down both sockets, the
   -- telnet session and running discovery again over a slow search is not
-  -- it. get_mute is the silent one: it is not part of start-up.
+  -- it. get_play_mode is the silent one: it is not part of start-up.
   it "lets a command timeout through instead of reconnecting" $
     withDevice $ \params srv -> do
       (start, runs) <- counting
-      silentMute <- deviceThat [("player/get_mute", "")]
+      silentMode <- deviceThat [("player/get_play_mode", "")]
       let params' = withHeos (\h -> h{commandTimeout = Seconds 0.1}) params
-      withAsync (forever (serveWith silentMute srv)) $ \_ -> do
-        bounded (reconnecting params' (pure loopback) (\dev -> start >> sendCommand dev.heos (GetMute (PlayerId 1))))
+      withAsync (forever (serveWith silentMode srv)) $ \_ -> do
+        bounded (reconnecting params' (pure loopback) (\dev -> start >> sendCommand dev.heos (GetPlayMode (PlayerId 1))))
           `shouldThrow` (== NoReply)
         runs >>= (`shouldBe` 1)
 

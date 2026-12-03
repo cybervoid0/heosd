@@ -109,6 +109,11 @@ spec = describe "Heos.Operations" $ do
       v `shouldBe` 15
       cmds `shouldBe` []
 
+    it "getMute comes from the cache, no command sent" $ do
+      (m, cmds) <- withLive replyTo getMute
+      m `shouldBe` Off
+      cmds `shouldBe` []
+
     it "getPlayState comes from the cache, no command sent" $ do
       (s, cmds) <- withLive replyTo getPlayState
       s `shouldBe` Play

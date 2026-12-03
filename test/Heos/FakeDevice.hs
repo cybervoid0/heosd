@@ -36,7 +36,7 @@ import Heos.Connection.Types (ConnectionSockets (..), HeosConnection (..), HeosC
 import Heos.Device (Catalogue (..), Device (..), LiveState (..))
 import Heos.Envelope.Heos (decodePayload)
 import Heos.Time (Seconds (..))
-import Heos.Types (Envelope, PlayState (..), PlayerId (..), SourceId (..))
+import Heos.Types (Envelope, OnOff (..), PlayState (..), PlayerId (..), SourceId (..))
 import Network.Socket (Family (AF_UNIX), Socket, SocketType (Stream), close, socketPair, tupleToHostAddress)
 import Network.Socket.ByteString (recv, sendAll)
 import System.FilePath ((</>))
@@ -147,7 +147,7 @@ withFakeDevice avr reply act =
 
 -- | The live state as the tracker left it in 'withFakeDevice'.
 cachedState :: LiveState
-cachedState = LiveState{nowPlaying = Nothing, volume = 15, playState = Play}
+cachedState = LiveState{nowPlaying = Nothing, volume = 15, muted = Off, playState = Play}
 
 -- What the device would have been found with: the recorded players and
 -- sources, Tidal's criteria for Tidal (sid 10), none for TuneIn (sid 3).

@@ -18,6 +18,7 @@ module Heos.Operations (
 
   -- * Volume
   getVolume,
+  getMute,
   setVolume,
   volumeUp,
   volumeDown,
@@ -40,6 +41,7 @@ module Heos.Operations (
   setPower,
   turnOn,
   turnOff,
+  ensureOn,
 ) where
 
 import Control.Concurrent.STM (readTVarIO)
@@ -119,6 +121,10 @@ prev dev = voidCall dev (PlayPrevious dev.heos.pid)
 -- | The volume level, 0 to 100, from the cache.
 getVolume :: Device -> IO Int
 getVolume dev = readState dev (.volume)
+
+-- | Whether the sound is muted, from the cache.
+getMute :: Device -> IO OnOff
+getMute dev = readState dev (.muted)
 
 -- | Set the volume level, 0 to 100.
 setVolume :: Device -> Int -> IO ()
@@ -212,13 +218,15 @@ turnOn dev = setPower dev On
 turnOff :: Device -> IO ()
 turnOff dev = setPower dev Off
 
--- * Helper functions
-
--- | Turn the power on if it is currently off
+-- | Switch the amplifier on if it is off, before playing. Left alone, the
+--   player wakes it some seconds after the play command. Does nothing
+--   without the telnet line, and a telnet failure is not a reason not to
+--   play: the error is logged by the line and swallowed here.
 ensureOn :: Device -> IO ()
--- only when AVR connection is established
 ensureOn dev = forM_ dev.avr $ \_ ->
-  (getPower dev >>= \pow -> when (pow == Off) (turnOn dev)) `catch` \(_ :: AvrError) -> pure () -- ignore errors thrown here
+  (getPower dev >>= \pow -> when (pow == Off) (turnOn dev)) `catch` \(_ :: AvrError) -> pure ()
+
+-- * Helper functions
 
 -- | Read one field of the live state.
 readState :: Device -> (LiveState -> a) -> IO a
