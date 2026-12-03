@@ -3,9 +3,11 @@
 --   or queued.
 module Heos.Types.Browse where
 
+import Control.Monad (guard)
 import Data.Aeson (FromJSON (parseJSON), withObject, (.:), (.:?))
 import Data.List (find)
 import Data.Text (Text)
+import Data.Text qualified as T
 import GHC.Generics (Generic)
 import Heos.Json (trueFalse, yesNo)
 import Heos.ToParam (ToParam (..))
@@ -136,6 +138,7 @@ instance FromJSON Found
 toFound :: SourceId -> SearchResult -> Maybe Found
 toFound sid r@(SearchResult{name, artist, album, resultType}) =
   case (r.playable, r.container, r.cid, r.mid, r.albumId) of
+    _ | Just tracks <- artistTracks -> pure $ found (PlayContainer sid tracks)
     (False, _, _, _, _) -> Nothing -- нельзя играть
     (_, True, Just cid, _, _) -> pure $ found (PlayContainer sid cid) -- альбом, плейлист
     (_, False, _, Just mid, Just aid) ->
@@ -145,3 +148,10 @@ toFound sid r@(SearchResult{name, artist, album, resultType}) =
     _ -> Nothing -- не хватает идентификатора
  where
   found target = Found{name, artist, album, kind = resultType, target}
+  -- substitute unplayable artist result with playable artist tracks
+  artistTracks = do
+    guard (resultType == "artist")
+    ContainerId c <- r.cid
+    let artistPrefix = "LIBARTIST-"
+    artistId <- T.stripPrefix artistPrefix c
+    pure $ ContainerId (artistPrefix <> "Tracks-" <> artistId)

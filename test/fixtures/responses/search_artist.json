@@ -1,0 +1,49 @@
+{
+  "heos": {
+    "command": "browse/search",
+    "result": "success",
+    "message": "sid=10&search=Radiohead&scid=1&returned=5&count=68"
+  },
+  "payload": [
+    {
+      "container": "yes",
+      "type": "artist",
+      "cid": "LIBARTIST-64518",
+      "playable": "no",
+      "name": "Radiohead",
+      "image_url": "http://resources.wimpmusic.com/images/2fecc844/307f/4dd6/9e13/81e406d62d9c/160x160.jpg"
+    },
+    {
+      "container": "yes",
+      "type": "artist",
+      "cid": "LIBARTIST-27807",
+      "playable": "no",
+      "name": "Smashing Pumpkins",
+      "image_url": "http://resources.wimpmusic.com/images/0f068e31/1714/478a/b056/a6f758bdd9d0/160x160.jpg"
+    },
+    {
+      "container": "yes",
+      "type": "artist",
+      "cid": "LIBARTIST-3544256",
+      "playable": "no",
+      "name": "Thom Yorke",
+      "image_url": "http://resources.wimpmusic.com/images/72b09015/4d22/498b/80b8/ede0d0930338/160x160.jpg"
+    },
+    {
+      "container": "yes",
+      "type": "artist",
+      "cid": "LIBARTIST-27441",
+      "playable": "no",
+      "name": "Portishead",
+      "image_url": "http://resources.wimpmusic.com/images/af2591dd/bc89/4433/bb3f/64af75e5b03e/160x160.jpg"
+    },
+    {
+      "container": "yes",
+      "type": "artist",
+      "cid": "LIBARTIST-10847",
+      "playable": "no",
+      "name": "The Verve",
+      "image_url": "http://resources.wimpmusic.com/images/3ba1eceb/4f77/413e/b6c1/11ee1c9bf3d9/160x160.jpg"
+    }
+  ]
+}

@@ -166,6 +166,25 @@ spec = do
       r <- decodeResult "{\"container\": \"no\", \"mid\": \"5\", \"type\": \"song\", \"playable\": \"yes\", \"name\": \"x\", \"image_url\": \"x\"}"
       toFound (SourceId 10) r `shouldBe` Nothing
 
+    -- An artist is not playable itself (playable=no), but inside it lies a
+    -- playable Tracks container, its most popular songs. Its cid follows
+    -- from the artist's: LIBARTIST-64518 -> LIBARTIST-Tracks-64518. Tried
+    -- live: add_to_queue takes it and plays the first 50 tracks.
+    it "turns an artist into the container of their tracks" $ do
+      results <- payloadOf "search_artist.json" >>= decodeAs @[SearchResult]
+      let found = mapMaybe (toFound (SourceId 10)) results
+      length found `shouldBe` 5
+      map (.kind) found `shouldSatisfy` all (== "artist")
+      case found of
+        f : _ -> do
+          f.name `shouldBe` "Radiohead"
+          f.target `shouldBe` PlayContainer (SourceId 10) (ContainerId "LIBARTIST-Tracks-64518")
+        [] -> expectationFailure "no results"
+
+    it "drops an artist whose cid is not LIBARTIST-: no tracks container to derive" $ do
+      r <- decodeResult "{\"container\": \"yes\", \"cid\": \"ARTIST-1\", \"type\": \"artist\", \"playable\": \"no\", \"name\": \"x\", \"image_url\": \"x\"}"
+      toFound (SourceId 10) r `shouldBe` Nothing
+
     it "drops a container without a cid" $ do
       r <- decodeResult "{\"container\": \"yes\", \"type\": \"album\", \"playable\": \"yes\", \"name\": \"x\", \"image_url\": \"x\"}"
       toFound (SourceId 10) r `shouldBe` Nothing

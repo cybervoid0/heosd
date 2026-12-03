@@ -87,7 +87,7 @@ descriptions =
   , ("HeosTransport", "Resume, pause, skip to the next track or go back to the previous one.")
   , ("HeosVolume", "Set, change or mute the volume. With no arguments, tells the current level.")
   , ("query", "What to look for, in the user's words: an artist, album, song or playlist name")
-  , ("kind", "What the query names. Default: track")
+  , ("kind", "What the query names. Default: track. With artist, playing means their most popular tracks")
   , ("mode", "replace clears the queue and plays at once (default); play_next plays after the current track; append adds to the end of the queue")
   , ("action", "play resumes, pause pauses, next skips forward, previous goes back")
   , ("level", "Exact volume, 0 to 100. Wins over delta")
