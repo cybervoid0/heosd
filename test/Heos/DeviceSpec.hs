@@ -9,21 +9,21 @@ import Control.Concurrent.Async (race, withAsync)
 import Control.Concurrent.STM (TVar, atomically, check, modifyTVar', newTVarIO, readTVar, readTVarIO)
 import Control.Exception (bracket)
 import Control.Monad (void)
-import Data.List (elemIndex, isInfixOf)
-import Data.Maybe (isJust)
-import Data.Void (absurd)
 import Control.Retry (constantDelay)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
 import Data.ByteString.Char8 qualified as BC
+import Data.List (elemIndex, isInfixOf)
 import Data.Map.Strict qualified as Map
+import Data.Maybe (isJust)
+import Data.Text (Text)
+import Data.Void (absurd)
 import Heos.Connection.Heos (runConnection, subscribe)
 import Heos.Connection.Types (ConnectionSockets (..), HeosConnection (..), HeosConnectionParams (..))
-import Data.Text (Text)
-import Heos.Device (Catalogue (..), LiveState (..), initialize, searchable, tracker)
+import Heos.Device (Catalogue (..), DeviceState (..), LiveState (..), eventTracker, initialize, searchable)
 import Heos.Error (CommandError (..))
-import Heos.Logger (Severity (..), capturing)
 import Heos.FakeDevice (answeringWith, commandPath, commandQuery, failReply, fixture, messageReply, scripted)
+import Heos.Logger (Severity (..), capturing)
 import Heos.Time (Seconds (..))
 import Heos.Types
 import Network.Socket (Family (AF_UNIX), Socket, SocketType (Stream), close, socketPair, tupleToHostAddress)
@@ -89,7 +89,7 @@ withFakeWith params' reply act =
   answer :: TVar [(Lane, ByteString)] -> Lane -> Socket -> IO ()
   answer seen lane = answeringWith reply (\line -> atomically (modifyTVar' seen ((lane, line) :)))
 
-withStartUp :: (ByteString -> ByteString) -> IO ((Catalogue, LiveState), [(Lane, ByteString)])
+withStartUp :: (ByteString -> ByteString) -> IO (DeviceState, [(Lane, ByteString)])
 withStartUp reply = withFake reply (\conn _ -> initialize conn)
 
 -- Parameters with an account to sign in with.
@@ -105,32 +105,50 @@ eventLine :: ByteString -> ByteString -> ByteString
 eventLine name msg =
   "{\"heos\": {\"command\": \"event/" <> name <> "\", \"message\": \"" <> msg <> "\"}}\r\n"
 
--- What the live state looks like before any event.
-initial :: LiveState
-initial = LiveState{nowPlaying = Nothing, volume = 10, muted = Off, playState = Stop}
+-- The tracker's state before any event: a known live state, and an empty
+-- catalogue, so a re-read one is told apart from it.
+initial :: DeviceState
+initial = DeviceState{catalogue = catalogueWith [] [], live = LiveState{nowPlaying = Nothing, volume = 10, muted = Off, playState = Stop}}
+
+-- Wire format of an event that carries no message, the way the device
+-- sends sources_changed.
+bareEvent :: ByteString -> ByteString
+bareEvent name = "{\"heos\": {\"command\": \"event/" <> name <> "\"}}\r\n"
 
 -- Run the tracker over a connection to a device answering with `reply`,
 -- push the events, and hand the state to the check. The tracker runs in
 -- the background the way 'withDevice' runs it, under 'race': if it dies,
 -- the test fails with its exception at once, instead of waiting out a
 -- state that will never come.
-withTracker :: (ByteString -> ByteString) -> [ByteString] -> (TVar LiveState -> IO a) -> IO a
+withTracker :: (ByteString -> ByteString) -> [ByteString] -> (TVar DeviceState -> IO a) -> IO a
 withTracker = withTrackerWith params
 
-withTrackerWith :: HeosConnectionParams -> (ByteString -> ByteString) -> [ByteString] -> (TVar LiveState -> IO a) -> IO a
-withTrackerWith params' reply events check' =
-  fst <$> withFakeWith params' reply (\conn devEvents -> do
+withTrackerWith :: HeosConnectionParams -> (ByteString -> ByteString) -> [ByteString] -> (TVar DeviceState -> IO a) -> IO a
+withTrackerWith params' reply events check' = fst <$> withTrackerSeen params' reply events check'
+
+-- 'withTrackerWith' that also returns the commands the device saw.
+withTrackerSeen :: HeosConnectionParams -> (ByteString -> ByteString) -> [ByteString] -> (TVar DeviceState -> IO a) -> IO (a, [(Lane, ByteString)])
+withTrackerSeen params' reply events check' =
+  withFakeWith params' reply $ \conn devEvents -> do
     chan <- subscribe conn
     state <- newTVarIO initial
-    race (tracker chan state conn) (mapM_ (sendAll devEvents) events >> check' state)
-      >>= either absurd pure)
+    race (eventTracker chan state conn) (mapM_ (sendAll devEvents) events >> check' state)
+      >>= either absurd pure
 
 -- Wait for the state to satisfy the predicate; a second is plenty, and a
 -- state that never gets there fails the test instead of hanging it.
-awaitState :: TVar LiveState -> (LiveState -> Bool) -> IO LiveState
-awaitState state p =
+awaitState :: TVar DeviceState -> (LiveState -> Bool) -> IO LiveState
+awaitState state p = (.live) <$> awaitDevice "live state" state (p . (.live))
+
+-- The same for the catalogue; returns the whole state, to check that the
+-- live part was left alone.
+awaitCatalogue :: TVar DeviceState -> (Catalogue -> Bool) -> IO DeviceState
+awaitCatalogue state p = awaitDevice "catalogue" state (p . (.catalogue))
+
+awaitDevice :: String -> TVar DeviceState -> (DeviceState -> Bool) -> IO DeviceState
+awaitDevice what state p =
   timeout 1000000 (atomically (readTVar state >>= \s -> check (p s) >> pure s))
-    >>= maybe (fail "the live state did not change within a second") pure
+    >>= maybe (fail ("the " <> what <> " did not change within a second")) pure
 
 -- A catalogue made by hand: sources with the three things 'searchable'
 -- looks at, and the criteria the device listed for each.
@@ -219,7 +237,7 @@ spec = do
     -- source the device lists, and kept under that source's sid.
     it "asks the criteria of every source and keys them by sid" $ do
       reply <- startUpReplies
-      ((catalogue, _), commands) <- withStartUp reply
+      (DeviceState{catalogue}, commands) <- withStartUp reply
       let sids = map (.sid) catalogue.sources
       length sids `shouldBe` 11
       Map.keys catalogue.criteria `shouldBe` Map.keys (Map.fromList [(s, ()) | s <- sids])
@@ -229,14 +247,14 @@ spec = do
 
     it "keeps the players the device lists" $ do
       reply <- startUpReplies
-      ((catalogue, _), _) <- withStartUp reply
+      (DeviceState{catalogue}, _) <- withStartUp reply
       map (.pid) catalogue.players `shouldBe` [thePid]
 
     -- The player the connection works with, as the device describes it:
     -- its name and firmware are what a person recognises the device by.
     it "keeps the description of the connection's player" $ do
       reply <- startUpReplies
-      ((catalogue, _), _) <- withStartUp reply
+      (DeviceState{catalogue}, _) <- withStartUp reply
       catalogue.player.pid `shouldBe` thePid
       catalogue.player.name `shouldBe` "Marantz MODEL 60n"
 
@@ -247,7 +265,7 @@ spec = do
       let muted line
             | commandPath line == "player/get_mute" = messageReply "player/get_mute" "pid=-1245882071&state=on"
             | otherwise = reply line
-      ((_, live), _) <- withStartUp muted
+      (DeviceState{live}, _) <- withStartUp muted
       live.volume `shouldBe` 15
       live.muted `shouldBe` On
       live.playState `shouldBe` Play
@@ -268,7 +286,7 @@ spec = do
     -- back, which the catalogue keeps.
     it "signs in with the account from the parameters, before asking the sources" $ do
       reply <- startUpReplies
-      ((catalogue, _), commands) <- withFakeWith signedIn reply (\conn _ -> initialize conn)
+      (DeviceState{catalogue}, commands) <- withFakeWith signedIn reply (\conn _ -> initialize conn)
       let paths = map (fmap commandPath) commands
           at p = elemIndex (CommandsLane, p) paths
       at "system/sign_in" `shouldSatisfy` (\i -> isJust i && i < at "browse/get_music_sources")
@@ -285,7 +303,7 @@ spec = do
       let already line
             | commandPath line == "system/check_account" = messageReply "system/check_account" "signed_in&un=listener@example.com"
             | otherwise = reply line
-      ((catalogue, _), commands) <- withFakeWith signedIn already (\conn _ -> initialize conn)
+      (DeviceState{catalogue}, commands) <- withFakeWith signedIn already (\conn _ -> initialize conn)
       map (commandPath . snd) commands `shouldNotContain` ["system/sign_in"]
       catalogue.account `shouldBe` Just (Account "listener@example.com")
 
@@ -303,13 +321,13 @@ spec = do
       let already line
             | commandPath line == "system/check_account" = messageReply "system/check_account" "signed_in&un=listener@example.com"
             | otherwise = reply line
-      ((catalogue, _), commands) <- withStartUp already
+      (DeviceState{catalogue}, commands) <- withStartUp already
       map (commandPath . snd) commands `shouldNotContain` ["system/sign_in"]
       catalogue.account `shouldBe` Just (Account "listener@example.com")
 
     it "skips the sign-in without an account" $ do
       reply <- startUpReplies
-      ((catalogue, _), commands) <- withStartUp reply
+      (DeviceState{catalogue}, commands) <- withStartUp reply
       map (commandPath . snd) commands `shouldNotContain` ["system/sign_in"]
       catalogue.account `shouldBe` Nothing
 
@@ -322,7 +340,7 @@ spec = do
       let refusing line
             | commandPath line == "system/sign_in" = failReply "system/sign_in" "eid=10&text=User not found"
             | otherwise = reply line
-      ((catalogue, _), commands) <- withFakeWith signedIn refusing (\conn _ -> initialize conn)
+      (DeviceState{catalogue}, commands) <- withFakeWith signedIn refusing (\conn _ -> initialize conn)
       catalogue.account `shouldBe` Nothing
       map (commandPath . snd) commands `shouldContain` ["browse/get_music_sources"]
 
@@ -393,7 +411,7 @@ spec = do
       ((), commands) <- withFake reply $ \conn devEvents -> do
         chan <- subscribe conn
         state <- newTVarIO initial
-        withAsync (tracker chan state conn) $ \_ -> do
+        withAsync (eventTracker chan state conn) $ \_ -> do
           sendAll devEvents (eventLine "player_now_playing_changed" "pid=-1245882071")
           live <- awaitState state ((/= Nothing) . (.nowPlaying))
           fmap (.song) live.nowPlaying `shouldBe` Just "Lebanese Blonde"
@@ -585,3 +603,111 @@ spec = do
       withTracker reply events $ \state -> do
         live <- awaitState state ((== 5) . (.volume))
         live.playState `shouldBe` Stop
+
+    -- Events the tracker does not act on still show up at Debug: when the
+    -- device does something unexpected, the log says what it sent.
+    it "logs the events it does not act on at Debug" $ do
+      reply <- startUpReplies
+      (spy, seen) <- capturing
+      let events =
+            [ eventLine "player_queue_changed" "pid=-1245882071"
+            , eventLine "player_volume_changed" "pid=-1245882071&level=5&mute=off"
+            ]
+      withTrackerWith params{logger = spy} reply events $ \state ->
+        void $ awaitState state ((== 5) . (.volume))
+      seen >>= (`shouldSatisfy` said Debug "player_queue_changed")
+
+  -- What broke live (2026-12-03): the device closed the link, and when it
+  -- let the daemon back in, its online services were still starting. The
+  -- source list had the five local sources only, the catalogue kept that
+  -- list until the next reconnect, and every search was refused while
+  -- Tidal was long back. The device says when its sources or its account
+  -- change; the tracker re-reads the catalogue then.
+  describe "tracker and the catalogue" $ do
+    it "re-reads the catalogue on sources_changed" $ do
+      reply <- startUpReplies
+      (st, commands) <- withTrackerSeen params reply [bareEvent "sources_changed"] $ \state ->
+        awaitCatalogue state ((== 11) . length . (.sources))
+      searchable TrackKind st.catalogue `shouldBe` [SourceId 10]
+      map (fmap commandPath) commands
+        `shouldBe` [(CommandsLane, "system/check_account"), (CommandsLane, "player/get_players"), (CommandsLane, "browse/get_music_sources")]
+          <> replicate 11 (CommandsLane, "browse/get_search_criteria")
+
+    -- The catalogue is what the device is, the live state what it does:
+    -- a new source list does not touch the volume or the play state.
+    it "leaves the live state alone while re-reading the catalogue" $ do
+      reply <- startUpReplies
+      st <- withTracker reply [bareEvent "sources_changed"] $ \state ->
+        awaitCatalogue state ((== 11) . length . (.sources))
+      st.live.volume `shouldBe` 10
+      st.live.playState `shouldBe` Stop
+
+    it "re-reads the catalogue on user_changed, with the account" $ do
+      reply <- startUpReplies
+      let signedInNow line
+            | commandPath line == "system/check_account" = messageReply "system/check_account" "signed_in&un=listener@example.com"
+            | otherwise = reply line
+      st <- withTracker signedInNow [eventLine "user_changed" "signed_in&un=listener@example.com"] $ \state ->
+        awaitCatalogue state ((== Just (Account "listener@example.com")) . (.account))
+      length st.catalogue.sources `shouldBe` 11
+
+    -- The re-read goes the way the start-up does: a device that signed
+    -- out is signed back in with the account from the parameters. The
+    -- daemon is told to be signed in; it stays so.
+    it "signs back in when the device says it signed out" $ do
+      reply <- startUpReplies
+      (st, commands) <- withTrackerSeen signedIn reply [eventLine "user_changed" "signed_out"] $ \state ->
+        awaitCatalogue state (isJust . (.account))
+      st.catalogue.account `shouldBe` Just (Account "listener@example.com")
+      map (commandPath . snd) commands `shouldContain` ["system/sign_in"]
+
+    -- A failed re-read is not a dead link. The device's refusal, or its
+    -- silence, must not reach the reconnect loop: it does not retry a
+    -- CommandError once connected, and the whole daemon would go down.
+    -- The tracker keeps the catalogue it had and goes on.
+    it "survives a catalogue re-read the device refuses, and keeps the old catalogue" $ do
+      reply <- startUpReplies
+      let refusing line
+            | commandPath line == "browse/get_music_sources" = failReply "browse/get_music_sources" "eid=12&text=System error"
+            | otherwise = reply line
+          events = [bareEvent "sources_changed", eventLine "player_volume_changed" "pid=-1245882071&level=3&mute=off"]
+      withTracker refusing events $ \state -> do
+        _ <- awaitState state ((== 3) . (.volume))
+        st <- readTVarIO state
+        st.catalogue.sources `shouldBe` []
+
+    it "survives a catalogue re-read the device never answers" $ do
+      reply <- startUpReplies
+      let silent line
+            | commandPath line == "browse/get_music_sources" = "" -- nothing goes back
+            | otherwise = reply line
+          events = [bareEvent "sources_changed", eventLine "player_volume_changed" "pid=-1245882071&level=3&mute=off"]
+      withTrackerWith params{commandTimeout = Seconds 0.1} silent events $ \state -> do
+        _ <- awaitState state ((== 3) . (.volume))
+        st <- readTVarIO state
+        st.catalogue.sources `shouldBe` []
+
+    -- The old catalogue may be the wrong one, as it was live: the log has
+    -- to say that the re-read failed, and why.
+    it "complains about a refused catalogue re-read, with the device's reason" $ do
+      reply <- startUpReplies
+      (spy, seen) <- capturing
+      let refusing line
+            | commandPath line == "browse/get_music_sources" = failReply "browse/get_music_sources" "eid=12&text=System error"
+            | otherwise = reply line
+          events = [bareEvent "sources_changed", eventLine "player_volume_changed" "pid=-1245882071&level=3&mute=off"]
+      withTrackerWith params{logger = spy} refusing events $ \state ->
+        void $ awaitState state ((== 3) . (.volume))
+      complaints <$> seen >>= (`shouldSatisfy` any ("System error" `isInfixOf`))
+
+    -- Whether these events come at all is what the live test has to show:
+    -- they are logged at Debug when they do.
+    it "logs sources_changed and user_changed at Debug" $ do
+      reply <- startUpReplies
+      (spy, seen) <- capturing
+      let events = [bareEvent "sources_changed", eventLine "user_changed" "signed_out"]
+      withTrackerWith params{logger = spy} reply events $ \state ->
+        void $ awaitCatalogue state ((== 11) . length . (.sources))
+      entries <- seen
+      entries `shouldSatisfy` said Debug "sources_changed"
+      entries `shouldSatisfy` said Debug "user_changed"

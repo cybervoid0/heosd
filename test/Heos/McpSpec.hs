@@ -5,7 +5,6 @@
 --   the server uses), and what each call does on the wire and says back.
 module Heos.McpSpec (spec) where
 
-import Control.Concurrent.STM (atomically, modifyTVar')
 import Control.Exception (throwIO)
 import Control.Monad ((>=>))
 import Data.Aeson (Value (..), toJSON)
@@ -18,13 +17,15 @@ import Data.List (isPrefixOf)
 import Data.Map qualified as Map
 import Data.Text (Text)
 import Data.Text qualified as T
-import Heos.Device (Catalogue (..), Device (..))
+import Heos.Device (Catalogue (..), Device)
 import Heos.Device qualified as D (LiveState (..))
 import Heos.Error (ConnectionError (..))
-import Heos.FakeDevice (commandPath, commandQuery, failReply, fixture, replyTo, scripted, withFakeDevice)
+import Heos.FakeDevice (commandPath, commandQuery, failReply, fixture, replyTo, scripted, withCatalogue, withFakeDevice, withLiveState)
 import Heos.Logger (Severity (..), capturing)
 import Heos.Mcp
-import Heos.Types (OnOff (..))
+import Heos.Operations (getSources)
+import Heos.Types (MediaId (..), MusicSource (..), OnOff (..), QueueId (..), SourceId (..))
+import Heos.Types qualified as H (Track (..))
 import MCP.Server (Content (..), ToolCallHandler, ToolDefinition (..), ToolListHandler, ToolResult (..), anonymousContext)
 import MCP.Server.Derive (deriveToolHandlerWithDescription)
 import Test.Hspec
@@ -53,7 +54,7 @@ withLive = withFakeDevice Nothing
 
 -- The device as the tracker leaves it after mute=on came in.
 mutedDevice :: Device -> IO Device
-mutedDevice d = d <$ atomically (modifyTVar' d.state (\s -> s{D.muted = On}))
+mutedDevice = withLiveState (\l -> l{D.muted = On})
 
 -- The commands the device saw, as (path, query without SEQUENCE).
 sent :: [ByteString] -> [(ByteString, ByteString)]
@@ -69,6 +70,17 @@ said r = T.concat [t | ContentText t <- r.toolResultContent]
 emptySearch :: ByteString
 emptySearch =
   "{\"heos\": {\"command\": \"browse/search\", \"result\": \"success\", \"message\": \"sid=10&search=zzz&scid=3&returned=0&count=0\"}, \"payload\": []}\r\n"
+
+-- The recorded queue of 75 tracks: three Thievery Corporation albums
+-- first, Nightmares on Wax last.
+queued :: IO (ByteString -> ByteString)
+queued = (\q -> scripted [("player/get_queue", q)]) <$> fixture "get_queue.json"
+
+-- The device as the tracker leaves it while the queue's track n plays.
+playingTrack :: Int -> Device -> IO Device
+playingTrack n = withLiveState (\l -> l{D.nowPlaying = Just track})
+ where
+  track = H.Track{trackType = "song", song = "", station = Nothing, album = "", artist = "", imageUrl = "", albumId = "", mid = MediaId "", qid = QueueId n, sid = SourceId 10}
 
 searching :: IO (ByteString -> ByteString)
 searching = (\results -> scripted [("browse/search", results)]) <$> fixture "search_ok_computer.json"
@@ -96,7 +108,7 @@ spec = describe "Heos.Mcp" $ do
     it "five tools, named in snake_case" $ do
       defs <- listed
       map (.toolDefinitionName) defs
-        `shouldMatchList` ["heos_status", "heos_play_music", "heos_search", "heos_transport", "heos_volume"]
+        `shouldMatchList` ["heos_status", "heos_queue", "heos_play_music", "heos_search", "heos_transport", "heos_volume"]
 
     -- A tool without a description is a guess for the agent: the derive
     -- falls back to the constructor's name.
@@ -164,6 +176,47 @@ spec = describe "Heos.Mcp" $ do
       said result `shouldBe` "Nothing is playing. Muted. Volume 15."
       cmds `shouldBe` []
 
+  -- Asked for by the agent in the live test: after "added to the queue"
+  -- it had no way to see the queue. The queue is not cached: each call
+  -- asks the device.
+  describe "heos_queue" $ do
+    it "says which track plays, then the next ten, and how many more" $ do
+      reply <- queued
+      (result, cmds) <- withLive reply (playingTrack 2 >=> call HeosQueue)
+      let lines' = T.lines (said result)
+      take 2 lines'
+        `shouldBe` [ "Track 2 of 75 is playing: Facing East by Thievery Corporation, from The Richest Man In Babylon."
+                   , "3. The Outernationalist by Thievery Corporation, from The Richest Man In Babylon"
+                   ]
+      map (T.takeWhile (/= '.')) (drop 1 lines') `shouldBe` map (T.pack . show) [3 .. 12 :: Int] <> ["And 63 more"]
+      sent cmds `shouldBe` [("player/get_queue", "pid=1")]
+
+    it "near the end, lists what is left and no more" $ do
+      reply <- queued
+      (result, _) <- withLive reply (playingTrack 74 >=> call HeosQueue)
+      T.lines (said result)
+        `shouldBe` [ "Track 74 of 75 is playing: Rise (Reprise) by Nightmares on Wax, from Smokers Delight."
+                   , "75. Gambia Via Vagator Beach by Nightmares on Wax, from Smokers Delight"
+                   ]
+
+    -- Nothing plays, or something outside the queue does (a radio
+    -- station): the queue is listed from its start.
+    it "with nothing from the queue playing, lists it from the start" $ do
+      reply <- queued
+      (result, _) <- withLive reply (call HeosQueue)
+      let lines' = T.lines (said result)
+      take 2 lines'
+        `shouldBe` [ "75 tracks in the queue, none of them playing."
+                   , "1. Heaven's Gonna Burn Your Eyes by Thievery Corporation, from The Richest Man In Babylon"
+                   ]
+      last lines' `shouldBe` "And 65 more."
+
+    it "says when the queue is empty" $ do
+      let empty = scripted [("player/get_queue", "{\"heos\": {\"command\": \"player/get_queue\", \"result\": \"success\", \"message\": \"pid=1\"}, \"payload\": []}\r\n")]
+      (result, _) <- withLive empty (call HeosQueue)
+      result.toolResultIsError `shouldBe` False
+      said result `shouldBe` "The queue is empty."
+
   describe "heos_play_music" $ do
     it "searches, replaces the queue with the best match and says what plays" $ do
       reply <- searching
@@ -203,10 +256,24 @@ spec = describe "Heos.Mcp" $ do
       map fst (sent cmds) `shouldBe` ["browse/search"]
 
     it "no source that can search is a tool error, and nothing is sent" $ do
-      let noCriteria d = d{catalogue = d.catalogue{criteria = Map.empty}}
-      (result, cmds) <- withLive replyTo (call (HeosPlayMusic "x" Nothing Nothing) . noCriteria)
+      let noCriteria = withCatalogue (\c -> c{criteria = Map.empty})
+      (result, cmds) <- withLive replyTo (noCriteria >=> call (HeosPlayMusic "x" Nothing Nothing))
       result.toolResultIsError `shouldBe` True
       cmds `shouldBe` []
+
+    -- The live failure, end to end: after a reconnect the catalogue had
+    -- no Tidal and every search was refused at once. Once the catalogue is
+    -- re-read the same device searches again, without a new connection.
+    it "searches again once the catalogue gets its source back" $ do
+      reply <- searching
+      (results, cmds) <- withLive reply $ \d -> do
+        full <- getSources d
+        offline <- withCatalogue (\c -> c{sources = [s | s <- c.sources, s.sid /= SourceId 10]}) d >>= call (HeosSearch "Ok Computer" Nothing)
+        online <- withCatalogue (\c -> c{sources = full}) d >>= call (HeosSearch "Ok Computer" Nothing)
+        pure (offline, online)
+      (fst results).toolResultIsError `shouldBe` True
+      (snd results).toolResultIsError `shouldBe` False
+      map fst (sent cmds) `shouldBe` ["browse/search"]
 
     it "a refusal comes back as a tool error in the device's words" $ do
       reply <- searching

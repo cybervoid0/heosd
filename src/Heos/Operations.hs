@@ -55,33 +55,33 @@ import Heos.Command.Avr (AvrCommand (..))
 import Heos.Command.Heos (Command (..))
 import Heos.Connection (HeosConnection (..), sendCommand)
 import Heos.Connection.Avr (sendAvrCommand)
-import Heos.Device (Catalogue (..), Device (..), LiveState (..), searchable)
+import Heos.Device (Catalogue (..), Device (..), DeviceState (..), LiveState (..), searchable)
 import Heos.Error (AvrError (..), CommandError (..))
 import Heos.Types
 
 -- * Catalogue
 
 -- | All players the device knows of, from the catalogue.
-getPlayers :: Device -> [Player]
-getPlayers dev = dev.catalogue.players
+getPlayers :: Device -> IO [Player]
+getPlayers = readState (.catalogue.players)
 
 -- | All music sources, from the catalogue.
-getSources :: Device -> [MusicSource]
-getSources dev = dev.catalogue.sources
+getSources :: Device -> IO [MusicSource]
+getSources = readState (.catalogue.sources)
 
 -- | Sources that can search for this kind: available, signed in, with a matching criterion.
-getSearchable :: Device -> SearchKind -> [SourceId]
-getSearchable dev kind = searchable kind dev.catalogue
+getSearchable :: Device -> SearchKind -> IO [SourceId]
+getSearchable dev kind = readState (\d -> searchable kind d.catalogue) dev
 
 -- * Playback
 
 -- | What is playing now, from the cache; Nothing when the player is idle.
 getNowPlaying :: Device -> IO (Maybe Track)
-getNowPlaying dev = readState dev (.nowPlaying)
+getNowPlaying = readState (.live.nowPlaying)
 
 -- | Play, pause or stop, from the cache.
 getPlayState :: Device -> IO PlayState
-getPlayState dev = readState dev (.playState)
+getPlayState = readState (.live.playState)
 
 -- | Set the player to play, pause or stop.
 setPlayState :: Device -> PlayState -> IO ()
@@ -120,11 +120,11 @@ prev dev = voidCall dev (PlayPrevious dev.heos.pid)
 
 -- | The volume level, 0 to 100, from the cache.
 getVolume :: Device -> IO Int
-getVolume dev = readState dev (.volume)
+getVolume = readState (.live.volume)
 
 -- | Whether the sound is muted, from the cache.
 getMute :: Device -> IO OnOff
-getMute dev = readState dev (.muted)
+getMute = readState (.live.muted)
 
 -- | Set the volume level, 0 to 100.
 setVolume :: Device -> Int -> IO ()
@@ -152,7 +152,8 @@ setMute dev state = voidCall dev (SetMute dev.heos.pid state)
 -- | Search one source with the criterion its catalogue entry gives for the kind.
 search :: Device -> SourceId -> SearchKind -> Text -> IO [Found]
 search dev sid kind query = do
-  criteria <- orProtocol ("unknown source " <> T.pack (show sid)) (Map.lookup sid dev.catalogue.criteria)
+  state <- readTVarIO dev.state
+  criteria <- orProtocol ("unknown source " <> T.pack (show sid)) (Map.lookup sid state.catalogue.criteria)
   scid <- orProtocol ("source has no " <> T.pack (show kind) <> " search") (criterionFor kind criteria)
   results <- call dev (Search sid query scid Nothing)
   pure . mapMaybe (toFound sid) $ results
@@ -161,9 +162,10 @@ search dev sid kind query = do
 
 -- | The first source that can search for this kind; Unreadable when none can.
 findSource :: Device -> SearchKind -> IO SourceId
-findSource dev kind = case getSearchable dev kind of
-  [] -> throwIO $ Unreadable "No searchable source"
-  (found : _) -> pure found
+findSource dev kind =
+  getSearchable dev kind >>= \case
+    [] -> throwIO $ Unreadable "No searchable source"
+    (found : _) -> pure found
 
 -- | Search without naming the source: findSource picks it.
 findMany :: Device -> SearchKind -> Text -> IO [Found]
@@ -229,8 +231,8 @@ ensureOn dev = forM_ dev.avr $ \_ ->
 -- * Helper functions
 
 -- | Read one field of the live state.
-readState :: Device -> (LiveState -> a) -> IO a
-readState device = (<$> readTVarIO device.state)
+readState :: (DeviceState -> a) -> Device -> IO a
+readState act device = act <$> readTVarIO device.state
 
 -- | Send a HEOS command for this device and wait for the reply.
 call :: Device -> Command a -> IO a

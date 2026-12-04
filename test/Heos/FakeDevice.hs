@@ -16,6 +16,8 @@ module Heos.FakeDevice (
   commandQuery,
   withFakeDevice,
   cachedState,
+  withCatalogue,
+  withLiveState,
 ) where
 
 import Control.Concurrent.Async (withAsync)
@@ -33,7 +35,7 @@ import Heos.Connection.Avr (AvrConnection)
 import Heos.Connection.Framing (emptyPending, feedChunk)
 import Heos.Connection.Heos (runConnection)
 import Heos.Connection.Types (ConnectionSockets (..), HeosConnection (..), HeosConnectionParams (..))
-import Heos.Device (Catalogue (..), Device (..), LiveState (..))
+import Heos.Device (Catalogue (..), Device (..), DeviceState (..), LiveState (..))
 import Heos.Envelope.Heos (decodePayload)
 import Heos.Time (Seconds (..))
 import Heos.Types (Envelope, OnOff (..), PlayState (..), PlayerId (..), SourceId (..))
@@ -132,13 +134,13 @@ withFakeDevice avr reply act =
     withPair $ \(ourCommands, devCommands) -> do
       seen <- newTVarIO []
       catalogue <- recordedCatalogue
-      state <- newTVarIO cachedState
+      state <- newTVarIO DeviceState{catalogue, live = cachedState}
       let record line = atomically (modifyTVar' seen (line :))
       withAsync (answering (const (pure ())) devEvents) $ \_ ->
         withAsync (answeringWith reply record devCommands) $ \_ -> do
           let sockets = ConnectionSockets (tupleToHostAddress (127, 0, 0, 1)) ourEvents ourCommands
           result <- runConnection params sockets $ \props ->
-            act Device{heos = HeosConnection{pid = PlayerId 1, sockets, props}, avr, catalogue, state}
+            act Device{heos = HeosConnection{pid = PlayerId 1, sockets, props}, avr, state}
           commands <- reverse <$> readTVarIO seen
           pure (result, commands)
  where
@@ -148,6 +150,15 @@ withFakeDevice avr reply act =
 -- | The live state as the tracker left it in 'withFakeDevice'.
 cachedState :: LiveState
 cachedState = LiveState{nowPlaying = Nothing, volume = 15, muted = Off, playState = Play}
+
+-- | The device after the tracker re-read the catalogue: the same device,
+--   its catalogue changed in place, as 'sources_changed' leaves it.
+withCatalogue :: (Catalogue -> Catalogue) -> Device -> IO Device
+withCatalogue f d = d <$ atomically (modifyTVar' d.state (\s -> s{catalogue = f s.catalogue}))
+
+-- | The device after an event changed its live state.
+withLiveState :: (LiveState -> LiveState) -> Device -> IO Device
+withLiveState f d = d <$ atomically (modifyTVar' d.state (\s -> s{live = f s.live}))
 
 -- What the device would have been found with: the recorded players and
 -- sources, Tidal's criteria for Tidal (sid 10), none for TuneIn (sid 3).
