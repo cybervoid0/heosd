@@ -41,6 +41,7 @@ import MCP.Server (ClientContext, Content (..), McpServerInfo (..), ToolResult, 
 --   arguments; a Maybe field is optional.
 data HeosTool
   = HeosStatus
+  | HeosQueue
   | HeosPlayMusic {query :: Text, kind :: Maybe Kind, mode :: Maybe Mode}
   | HeosSearch {query :: Text, kind :: Maybe Kind}
   | HeosTransport {action :: Transport}
@@ -71,7 +72,7 @@ serverInfo =
     , serverInstructions =
         "Plays music at home on a Marantz amplifier with HEOS. To play something, call heos_play_music \
         \with what the user asked for; search first only when the user wants to choose. heos_status \
-        \tells what is playing and how loud. Volume is 0 to 100: change it in small steps unless the \
+        \tells what is playing and how loud, heos_queue what comes next. Volume is 0 to 100: change it in small steps unless the \
         \user names a number."
     }
 
@@ -82,6 +83,7 @@ serverInfo =
 descriptions :: [(String, String)]
 descriptions =
   [ ("HeosStatus", "What is playing, whether it is paused or muted, and the volume. Answers at once. Right after music is started with the amplifier off, it says Stopped for up to 15 seconds while the amplifier wakes; that is not a failure.")
+  , ("HeosQueue", "What comes next: the track playing now, its place in the queue, and up to 10 tracks after it. For when the user asks what is next or whether something was added.")
   , ("HeosPlayMusic", "Find music and play it in one call; the best match is used. Prefer this to heos_search when the user just wants to hear something.")
   , ("HeosSearch", "Only find music, without playing it: up to 10 matches, one per line. For when the user wants to choose.")
   , ("HeosTransport", "Resume, pause, skip to the next track or go back to the previous one.")
@@ -113,6 +115,10 @@ run d = \case
       , mutedNote muteState
       , Just (volumeLine volume)
       ]
+  HeosQueue -> do
+    playing <- getNowPlaying d
+    queue <- showQueue d
+    pure . done $ queueText ((.qid) <$> playing) queue
   HeosPlayMusic{query, kind, mode} ->
     let placing = fromMaybe Replace mode
      in withSource d kind $ \sid sk -> do
@@ -153,9 +159,10 @@ run d = \case
 -- | Search where the kind can be searched: the first signed-in source that
 --   offers it. None is a tool error: the agent cannot fix it by retrying.
 withSource :: Device -> Maybe Kind -> (H.SourceId -> H.SearchKind -> IO ToolResult) -> IO ToolResult
-withSource dev kind act = case getSearchable dev sk of
-  [] -> pure $ toolError "No signed-in music service on the player can search for that."
-  sid : _ -> act sid sk
+withSource dev kind act =
+  getSearchable dev sk >>= \case
+    [] -> pure $ toolError "No signed-in music service on the player can search for that."
+    sid : _ -> act sid sk
  where
   sk = searchKind (fromMaybe Track kind)
 
@@ -207,11 +214,40 @@ describe f = f.name <> foldMap (" by " <>) f.artist <> foldMap (", from " <>) (m
 nowLine :: H.PlayState -> Maybe H.Track -> Text
 nowLine _ Nothing = "Nothing is playing."
 nowLine H.Stop _ = "Stopped."
-nowLine state (Just t) = verb <> t.song <> part " by " t.artist <> part ", from " t.album <> "."
+nowLine state (Just t) = verb <> trackLine t.song t.artist t.album <> "."
  where
   verb = if state == H.Pause then "Paused: " else "Playing: "
-  -- Radio stations leave artist and album empty.
+
+-- | "Song by Artist, from Album". Radio stations leave artist and album
+--   empty, and an empty part is left out.
+trackLine :: Text -> Text -> Text -> Text
+trackLine song artist album = song <> part " by " artist <> part ", from " album
+ where
   part prefix text = if T.null text then "" else prefix <> text
+
+-- | The queue from the track playing now on: its place, then what comes
+--   next, numbered as the device numbers it. What was played is left out,
+--   and so is everything past 'queueShown': a queue of whole albums runs
+--   to hundreds of tracks, and the agent pays for every line.
+queueText :: Maybe H.QueueId -> [H.QueueItem] -> Text
+queueText _ [] = "The queue is empty."
+queueText current items = T.intercalate "\n" (header : map numbered shown <> more)
+ where
+  total = length items
+  (header, upcoming) = case break (\i -> Just i.qid == current) items of
+    (_, now : rest) -> ("Track " <> number now <> " of " <> tshow total <> " is playing: " <> itemLine now <> ".", rest)
+    _ -> (tshow total <> " tracks in the queue, none of them playing.", items)
+  (shown, hidden) = splitAt queueShown upcoming
+  more = ["And " <> tshow (length hidden) <> " more." | not (null hidden)]
+  numbered i = number i <> ". " <> itemLine i
+  number i = let H.QueueId n = i.qid in tshow n
+  itemLine i = trackLine i.song i.artist i.album
+
+queueShown :: Int
+queueShown = 10
+
+tshow :: (Show a) => a -> Text
+tshow = T.pack . show
 
 volumeLine :: Int -> Text
 volumeLine v = "Volume " <> T.pack (show v) <> "."

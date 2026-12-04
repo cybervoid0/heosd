@@ -15,7 +15,7 @@ import Heos.Connection.Avr (AvrConnectionParams (..))
 import Heos.Connection.Heos (sendCommand)
 import Heos.Connection.Types (HeosConnectionParams (..))
 import Heos.Connection.Types qualified as HeosParams
-import Heos.Device (Device (..), LiveState (..), reconnecting, withSupervised)
+import Heos.Device (Device (..), DeviceState (..), LiveState (..), reconnecting, withSupervised)
 import Heos.Error (CommandError (..), ConnectionError (..), DiscoveryError (..))
 import Heos.FakeDevice (answeringWith, failReply, fixture, messageReply, playerInfoLine, playersLine)
 import Heos.FakeDevice qualified as Fake
@@ -258,7 +258,7 @@ reconnectingSpec = describe "reconnecting" $ do
   it "hands the action an initialized device" $
     withDevice $ \params srv -> do
       device <- async (serve srv)
-      volume <- bounded $ reconnecting params (pure loopback) (\dev -> (.volume) <$> readTVarIO dev.state)
+      volume <- bounded $ reconnecting params (pure loopback) (\dev -> (.live.volume) <$> readTVarIO dev.state)
       volume `shouldBe` 15
       wait device
 
@@ -655,7 +655,7 @@ supervisedSpec = describe "withSupervised" $ do
  where
   -- An address in the parameters: no SSDP search in a test.
   supervised = withHeos (\h -> h{address = Just loopback})
-  volumeOf dev = (.volume) <$> readTVarIO dev.state
+  volumeOf dev = (.live.volume) <$> readTVarIO dev.state
   unavailable = \case
     Left Unavailable -> True
     _ -> False

@@ -5,14 +5,15 @@
 --   ConnectionSpec's job. The telnet side is AvrSpec's.
 module Heos.OperationsSpec (spec) where
 
+import Control.Monad ((>=>))
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
 import Data.ByteString.Char8 qualified as BC
 import Data.Map qualified as Map
 import Data.Text qualified as T
-import Heos.Device (Catalogue (..), Device (..))
+import Heos.Device (Catalogue (..), Device)
 import Heos.Error (AvrError (..), CommandError (..))
-import Heos.FakeDevice (commandPath, commandQuery, failReply, fixture, replyTo, scripted, withFakeDevice)
+import Heos.FakeDevice (commandPath, commandQuery, failReply, fixture, replyTo, scripted, withCatalogue, withFakeDevice)
 import Heos.Operations
 import Heos.Types
 import Test.Hspec
@@ -125,7 +126,7 @@ spec = describe "Heos.Operations" $ do
       cmds `shouldBe` []
 
     it "getPlayers and getSources come from the catalogue, no command sent" $ do
-      ((ps, ss), cmds) <- withLive replyTo (\d -> pure (getPlayers d, getSources d))
+      ((ps, ss), cmds) <- withLive replyTo (\d -> (,) <$> getPlayers d <*> getSources d)
       map (.name) ps `shouldBe` ["Marantz MODEL 60n"]
       length ss `shouldBe` 11
       cmds `shouldBe` []
@@ -141,9 +142,23 @@ spec = describe "Heos.Operations" $ do
     -- the recorded catalogue only Tidal is available, signed in and lists
     -- the criteria; TuneIn listed none.
     it "getSearchable answers from the catalogue, without asking the device" $ do
-      (sids, cmds) <- withLive replyTo (\d -> pure (getSearchable d TrackKind, getSearchable d PlaylistKind))
+      (sids, cmds) <- withLive replyTo (\d -> (,) <$> getSearchable d TrackKind <*> getSearchable d PlaylistKind)
       sids `shouldBe` ([SourceId 10], [SourceId 10])
       cmds `shouldBe` []
+
+    -- What broke live: the link came back while the device's online
+    -- services were still starting, the catalogue had the five local
+    -- sources only, and the search kept saying "nothing can search" after
+    -- Tidal was back. The catalogue changes while the device lives, so the
+    -- answer is read from it on every call, not from start-up.
+    it "getSearchable follows a catalogue changed after start-up" $ do
+      let offline c = c{sources = [s | s <- c.sources, s.sid /= SourceId 10]}
+      (sids, _) <- withLive replyTo $ \d -> do
+        full <- getSources d
+        without <- withCatalogue offline d >>= (`getSearchable` TrackKind)
+        with <- withCatalogue (\c -> c{sources = full}) d >>= (`getSearchable` TrackKind)
+        pure (without, with)
+      sids `shouldBe` ([], [SourceId 10])
 
     -- The criteria are in the catalogue since start-up: the search goes
     -- straight to the device with the matching scid. A found song is played
@@ -184,8 +199,8 @@ spec = describe "Heos.Operations" $ do
       cmds `shouldBe` []
 
     it "findSource fails with Unreadable when no source can search" $ do
-      let noCriteria d = d{catalogue = d.catalogue{criteria = Map.empty}}
-      withLive replyTo (\d -> findSource (noCriteria d) TrackKind) `shouldThrow` isUnreadable
+      let noCriteria = withCatalogue (\c -> c{criteria = Map.empty})
+      withLive replyTo (noCriteria >=> (`findSource` TrackKind)) `shouldThrow` isUnreadable
 
     it "findMany searches the source findSource picks, with its scid" $ do
       results <- fixture "search_ok_computer.json"

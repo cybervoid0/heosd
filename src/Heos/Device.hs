@@ -2,18 +2,19 @@ module Heos.Device (
   Device (..),
   Catalogue (..),
   LiveState (..),
+  DeviceState (..),
   withDevice,
   searchable,
   reconnecting,
   initialize,
-  tracker,
+  eventTracker,
   withSupervised,
 ) where
 
 import Control.Arrow ((>>>))
 import Control.Concurrent (threadDelay)
 import Control.Concurrent.Async (race)
-import Control.Concurrent.STM (TChan, TVar, atomically, modifyTVar', newTVarIO, readTChan, readTVar, retry, writeTVar)
+import Control.Concurrent.STM (TChan, TVar, atomically, modifyTVar', newTVarIO, readTChan, readTVar, readTVarIO, retry, writeTVar)
 import Control.Exception (Exception (displayException), finally, handle, throwIO, try)
 import Control.Monad (forM, forever)
 import Control.Monad.Catch (Handler (..))
@@ -44,18 +45,30 @@ import Text.Read (readMaybe)
 data Device = Device
   { heos :: HeosConnection
   , avr :: Maybe AvrConnection
-  , catalogue :: Catalogue
-  , state :: TVar LiveState
+  , state :: TVar DeviceState
   }
 
--- | What the device is: read once at start-up, never changes while the
---   connection lives.
+-- | Everything known about the device, in one cell; 'eventTracker' keeps it current.
+data DeviceState = DeviceState
+  { catalogue :: Catalogue
+  , live :: LiveState
+  }
+
+-- | What the device is: read at start-up, re-read on sources_changed and user_changed.
 data Catalogue = Catalogue
   { player :: Player
   , players :: [Player]
   , sources :: [MusicSource]
   , criteria :: Map SourceId [SearchCriterion]
   , account :: Maybe Account
+  }
+
+-- | What the device is doing: read at start-up, updated from player events.
+data LiveState = LiveState
+  { nowPlaying :: Maybe Track
+  , volume :: Int
+  , muted :: OnOff -- separate from the volume: muted, the level is kept
+  , playState :: PlayState
   }
 
 searchable :: SearchKind -> Catalogue -> [SourceId]
@@ -66,14 +79,6 @@ searchable kind cat =
   , isJust s.serviceUsername
   , isJust (Map.lookup s.sid cat.criteria >>= criterionFor kind)
   ]
-
--- | What the device is doing: read at start-up, kept current by 'tracker'.
-data LiveState = LiveState
-  { nowPlaying :: Maybe Track
-  , volume :: Int
-  , muted :: OnOff -- separate from the volume: muted, the level is kept
-  , playState :: PlayState
-  }
 
 data Link = Down | Up Device
 
@@ -137,68 +142,78 @@ reconnecting params findAddr act = go
 
   deviceInit established conn = withAvr params.avr hostAddr $ \avrConn -> do
     chan <- subscribe conn
-    (catalogue, liveState) <- initialize conn
-    state <- newTVarIO liveState
-    let dev = Device{heos = conn, avr = avrConn, catalogue, state}
+    state <- initialize conn >>= newTVarIO
+    let dev = Device{heos = conn, avr = avrConn, state}
     initLog dev
     writeIORef established True
-    let concurrent = race (tracker chan state conn) (act dev) >>= either absurd pure
-    concurrent `finally` exitLog catalogue
+    let concurrent = race (eventTracker chan state conn) (act dev) >>= either absurd pure
+        finalLog = readTVarIO state >>= exitLog
+    concurrent `finally` finalLog
    where
     hostAddr = getAddr conn
-    exitLog (Catalogue{player}) = logAt Info ("Disconnected from " <> showAddr conn.props.params.port hostAddr <> ": " <> T.unpack player.model)
+    exitLog st = logAt Info ("Disconnected from " <> showAddr conn.props.params.port hostAddr <> ": " <> T.unpack st.catalogue.player.model)
     initLog dev = do
+      st <- readTVarIO dev.state
       let port = conn.props.params.port
           address = showAddr port hostAddr
-          player = dev.catalogue.player
+          player = st.catalogue.player
           playerInfo = T.unpack player.model <> ", firmware " <> T.unpack player.version
-          numSources = length dev.catalogue.sources
+          numSources = length st.catalogue.sources
           sourcesInfo = show numSources <> " source" <> (if numSources > 1 then "s" else "")
-          signedIn = maybe "not signed in" (\(Account acc) -> "signed in as " <> T.unpack acc) dev.catalogue.account
+          signedIn = maybe "not signed in" (\(Account acc) -> "signed in as " <> T.unpack acc) st.catalogue.account
       logAt Info $ "Connected to " <> address <> ": " <> playerInfo <> ", " <> sourcesInfo <> ", " <> signedIn
 
-tracker :: TChan HeosEvent -> TVar LiveState -> HeosConnection -> IO Void
-tracker chan state conn =
+eventTracker :: TChan HeosEvent -> TVar DeviceState -> HeosConnection -> IO Void
+eventTracker chan state conn =
   forever $
     atomically (readTChan chan) >>= \event@(HeosEvent name p) -> case name of
       "player_volume_changed" -> do
         noted event
-        readable "level" (lookupParam "level" p >>= readMaybe . T.unpack) $ \volume -> update $ \s -> s{volume}
-        readable "mute" (lookupParam "mute" p >>= parseOnOff) $ \muted -> update $ \s -> s{muted}
+        readable "level" (lookupParam "level" p >>= readMaybe . T.unpack) $ \volume -> update $ \s -> s{live = s.live{volume}}
+        readable "mute" (lookupParam "mute" p >>= parseOnOff) $ \muted -> update $ \s -> s{live = s.live{muted}}
       "player_state_changed" -> do
         noted event
-        readable "state" (lookupParam "state" p >>= parsePlayState) $ \playState -> update $ \s -> s{playState}
+        readable "state" (lookupParam "state" p >>= parsePlayState) $ \playState -> update $ \s -> s{live = s.live{playState}}
       "player_now_playing_changed" -> do
         noted event
-        handle skipBadReply $ do
+        handle (skipped "Now playing") $ do
           nowPlaying <- sendCommand conn (GetNowPlayingMedia conn.pid)
-          update $ \s -> s{nowPlaying}
-      _ -> pure ()
+          update $ \s -> s{live = s.live{nowPlaying}}
+      "player_now_playing_progress" -> pure ()
+      "user_changed" -> noted event >> refreshCatalogue
+      "sources_changed" -> noted event >> refreshCatalogue
+      _ -> noted event
  where
   logAt = conn.props.params.logger.logAt
   update = atomically . modifyTVar' state
-  -- Only the events the tracker acts on: the progress event comes every
-  -- second and would bury the rest.
+  -- Every event but progress: that one comes every second and would bury the rest.
   noted (HeosEvent name p) = logAt Debug ("Event " <> T.unpack name <> " " <> T.unpack (renderUrlParams p))
+
   -- A value the tracker cannot read is not a reason to guess: the state
   -- keeps the old one, and the log says why it did not change.
   readable :: String -> Maybe a -> (a -> IO ()) -> IO ()
   readable what value act = maybe (logAt Warn ("Event without a readable " <> what <> ", the state is kept")) act value
-  skipBadReply :: CommandError -> IO ()
-  skipBadReply e = logAt Warn ("Now playing: " <> displayException e)
 
-initialize :: HeosConnection -> IO (Catalogue, LiveState)
+  skipped :: String -> CommandError -> IO ()
+  skipped what e = logAt Warn (what <> ": " <> displayException e)
+
+  -- A failed re-read keeps the old catalogue; the link is not dropped for it.
+  refreshCatalogue =
+    handle (skipped "Catalogue") $
+      getCatalogue conn >>= \catalogue -> update $ \s -> s{catalogue}
+
+initialize :: HeosConnection -> IO DeviceState
 initialize conn = do
   _ <- subscribeCmd (RegisterForChangeEvents Off)
-  catalogue <- catalogueOf conn
-  liveState <- snapshot conn
+  catalogue <- getCatalogue conn
+  live <- getLiveState conn
   _ <- subscribeCmd (RegisterForChangeEvents On)
-  pure (catalogue, liveState)
+  pure $ DeviceState{catalogue, live}
  where
   subscribeCmd = sendOn conn.sockets.events conn.props
 
-catalogueOf :: HeosConnection -> IO Catalogue
-catalogueOf conn = do
+getCatalogue :: HeosConnection -> IO Catalogue
+getCatalogue conn = do
   account <- sendCommand conn AccountCheck >>= maybe (signIn conn) (pure . Just)
   players <- sendCommand conn GetPlayers
   player <- maybe (throwIO NoPlayers) pure $ find ((== conn.pid) . (.pid)) players
@@ -206,8 +221,8 @@ catalogueOf conn = do
   criteria <- Map.fromList <$> forM sources (\ms -> (ms.sid,) <$> sendCommand conn (GetSearchCriteria ms.sid))
   pure Catalogue{sources, players, criteria, account, player}
 
-snapshot :: HeosConnection -> IO LiveState
-snapshot conn = do
+getLiveState :: HeosConnection -> IO LiveState
+getLiveState conn = do
   nowPlaying <- query (GetNowPlayingMedia conn.pid)
   volume <- query (GetVolume conn.pid)
   muted <- query (GetMute conn.pid)
