@@ -30,6 +30,7 @@ module Heos.Operations (
   findSource,
   findMany,
   findOne,
+  searchable,
 
   -- * Queue
   enqueue,
@@ -48,14 +49,14 @@ import Control.Concurrent.STM (readTVarIO)
 import Control.Exception (catch, throwIO)
 import Control.Monad (forM_, void, when)
 import Data.Map qualified as Map
-import Data.Maybe (mapMaybe)
+import Data.Maybe (isJust, mapMaybe)
 import Data.Text (Text)
 import Data.Text qualified as T
 import Heos.Command.Avr (AvrCommand (..))
 import Heos.Command.Heos (Command (..))
 import Heos.Connection (HeosConnection (..), sendCommand)
 import Heos.Connection.Avr (sendAvrCommand)
-import Heos.Device (Catalogue (..), Device (..), DeviceState (..), LiveState (..), searchable)
+import Heos.Device (Catalogue (..), Device (..), DeviceState (..), LiveState (..))
 import Heos.Error (AvrError (..), CommandError (..))
 import Heos.Types
 
@@ -241,3 +242,12 @@ call device = sendCommand device.heos
 -- | Send a HEOS command and drop the reply.
 voidCall :: Device -> Command a -> IO ()
 voidCall = (void .) . call
+
+searchable :: SearchKind -> Catalogue -> [SourceId]
+searchable kind cat =
+  [ s.sid
+  | s <- cat.sources
+  , s.available
+  , isJust s.serviceUsername
+  , isJust (Map.lookup s.sid cat.criteria >>= criterionFor kind)
+  ]
