@@ -8,7 +8,6 @@ module Heos (
   module Heos.Time,
   module Heos.ToParam,
   module Heos.Types,
-  module Heos.Parameters,
   module Heos.Device,
   module Heos.Operations,
   lookupParam,
@@ -22,7 +21,6 @@ import Heos.Envelope.Avr
 import Heos.Envelope.Heos
 import Heos.Error
 import Heos.Operations
-import Heos.Parameters
 import Heos.Time
 import Heos.ToParam
 import Heos.Types

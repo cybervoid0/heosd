@@ -97,13 +97,15 @@ library
                       Heos.Envelope.Heos
                       Heos.Error
                       Heos.Device
+                      Heos.Device.Device
+                      Heos.Device.State
+                      Heos.Device.Parameters
                       Heos.Discovery
                       Heos.Http
                       Heos.Json
                       Heos.Logger
                       Heos.Mcp
                       Heos.Operations
-                      Heos.Parameters
                       Heos.Time
                       Heos.ToParam
                       Heos.Types
