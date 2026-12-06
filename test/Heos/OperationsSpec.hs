@@ -189,36 +189,21 @@ spec = describe "Heos.Operations" $ do
     it "fails with Unreadable, without searching, for a source the device does not list" $ do
       withLive replyTo (\d -> search d (SourceId 99) TrackKind "x") `shouldThrow` isUnreadable
 
-  -- Search without naming the source: the caller says what to look for,
-  -- the operations pick the source themselves. What the remote and the MCP
-  -- tools stand on.
-  describe "find" $ do
-    it "findSource picks the source from the catalogue, without asking the device" $ do
+  -- Picking the source for a search: the caller says what to look for,
+  -- the catalogue says where. The MCP tools and the remote both ask here.
+  describe "findSource" $ do
+    it "picks the source from the catalogue, without asking the device" $ do
       (sid, cmds) <- withLive replyTo (`findSource` TrackKind)
-      sid `shouldBe` SourceId 10
+      sid `shouldBe` Just (SourceId 10)
       cmds `shouldBe` []
 
-    it "findSource fails with Unreadable when no source can search" $ do
+    -- Nothing to search with is an ordinary answer, not a broken reply:
+    -- the caller says so in its own words.
+    it "gives nothing when no source can search" $ do
       let noCriteria = withCatalogue (\c -> c{criteria = Map.empty})
-      withLive replyTo (noCriteria >=> (`findSource` TrackKind)) `shouldThrow` isUnreadable
-
-    it "findMany searches the source findSource picks, with its scid" $ do
-      results <- fixture "search_ok_computer.json"
-      (found, cmds) <- withLive (scripted [("browse/search", results)]) (\d -> findMany d TrackKind "Ok Computer")
-      sent cmds `shouldBe` [("browse/search", "sid=10&search=Ok Computer&scid=3")]
-      length found `shouldBe` 50
-
-    it "findOne takes the first result, with one search" $ do
-      results <- fixture "search_ok_computer.json"
-      (found, cmds) <- withLive (scripted [("browse/search", results)]) (\d -> findOne d TrackKind "Ok Computer")
-      (found.name, found.artist) `shouldBe` ("ok computer", Just "Sef")
-      map fst (sent cmds) `shouldBe` ["browse/search"]
-
-    -- The device answered, there is simply nothing. Unreadable for now; the
-    -- MCP tools will want to say "nothing found" in words of their own.
-    it "findOne fails with Unreadable when the search finds nothing" $ do
-      let nothing = scripted [("browse/search", emptySearch)]
-      withLive nothing (\d -> findOne d TrackKind "zzz") `shouldThrow` isUnreadable
+      (sid, cmds) <- withLive replyTo (noCriteria >=> (`findSource` TrackKind))
+      sid `shouldBe` Nothing
+      cmds `shouldBe` []
 
   -- No telnet line: a power command fails with its own error, not with
   -- AvrNoReply, which would say the amplifier was asked and kept quiet.

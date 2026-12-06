@@ -13,6 +13,7 @@ import Heos.Connection (ConnectionProps (..), HeosConnection (..), sendCommand, 
 import Heos.Envelope.Heos (HeosEvent (..))
 import Heos.Error (CommandError (..), ConnectionError (..))
 import Heos.Logger
+import Heos.ToParam (fromParam)
 import Heos.Types
 import Heos.Url (lookupParam, renderUrlParams)
 import Text.Read (readMaybe)
@@ -87,10 +88,10 @@ eventTracker chan state conn =
       "player_volume_changed" -> do
         noted event
         readable "level" (lookupParam "level" p >>= readMaybe . T.unpack) $ \volume -> update $ \s -> s{live = s.live{volume}}
-        readable "mute" (lookupParam "mute" p >>= parseOnOff) $ \muted -> update $ \s -> s{live = s.live{muted}}
+        readable "mute" (lookupParam "mute" p >>= fromParam) $ \muted -> update $ \s -> s{live = s.live{muted}}
       "player_state_changed" -> do
         noted event
-        readable "state" (lookupParam "state" p >>= parsePlayState) $ \playState -> update $ \s -> s{live = s.live{playState}}
+        readable "state" (lookupParam "state" p >>= fromParam) $ \playState -> update $ \s -> s{live = s.live{playState}}
       "player_now_playing_changed" -> do
         noted event
         handle (skipped "Now playing") $ do

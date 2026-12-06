@@ -1,5 +1,6 @@
-module Heos.ToParam (ToParam (..), (.=), (.=?)) where
+module Heos.ToParam (ToParam (..), (.=), (.=?), fromParam) where
 
+import Data.List (find)
 import Data.Text (Text)
 import Data.Text qualified as T
 import Heos.Url (UrlPair, makePair)
@@ -24,3 +25,6 @@ k .= v = makePair k (toParam v)
 -- | An optional parameter: Nothing leaves it out of the command entirely.
 (.=?) :: (ToParam a) => Text -> Maybe a -> [UrlPair]
 k .=? v = maybe [] (\x -> [k .= x]) v
+
+fromParam :: (ToParam a, Bounded a, Enum a) => Text -> Maybe a
+fromParam t = find ((== t) . toParam) [minBound .. maxBound]

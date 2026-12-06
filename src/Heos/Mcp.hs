@@ -160,9 +160,9 @@ run d = \case
 --   offers it. None is a tool error: the agent cannot fix it by retrying.
 withSource :: Device -> Maybe Kind -> (H.SourceId -> H.SearchKind -> IO ToolResult) -> IO ToolResult
 withSource dev kind act =
-  getSearchable dev sk >>= \case
-    [] -> pure $ toolError "No signed-in music service on the player can search for that."
-    sid : _ -> act sid sk
+  findSource dev sk >>= \case
+    Nothing -> pure $ toolError "No signed-in music service on the player can search for that."
+    Just sid -> act sid sk
  where
   sk = searchKind (fromMaybe Track kind)
 

@@ -3,7 +3,6 @@
 module Heos.Types.System where
 
 import Data.Aeson (FromJSON)
-import Data.List (find)
 import Data.Text (Text)
 import Data.Text qualified as T
 import GHC.Generics (Generic)
@@ -21,10 +20,6 @@ instance ToParam OnOff where
   toParam status = case status of
     On -> "on"
     Off -> "off"
-
--- | The wire spelling back: "on" / "off", as in the message of get_mute.
-parseOnOff :: Text -> Maybe OnOff
-parseOnOff t = find ((== t) . toParam) [minBound .. maxBound]
 
 -- | What check_update answers, in its payload: {"update": "update_none"}.
 data UpdateState = UpdateNone | UpdateExist deriving (Show, Eq)

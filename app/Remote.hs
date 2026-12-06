@@ -1,6 +1,6 @@
 module Remote (remote) where
 
-import Control.Exception (Exception (displayException), Handler (Handler), catches)
+import Control.Exception (Exception (displayException), Handler (Handler), catches, throwIO)
 import Data.Maybe (fromMaybe)
 import Data.Text (Text)
 import Data.Text qualified as T
@@ -80,3 +80,17 @@ parseRow (track, artist, album) = T.intercalate " ‧ " . map joinPair $ table
 
 trim :: String -> Text
 trim = T.strip . T.pack
+
+-- | Search without naming the source: findSource picks it.
+findMany :: Device -> SearchKind -> Text -> IO [Found]
+findMany dev kind query =
+  findSource dev kind >>= \case
+    Just sourceId -> search dev sourceId kind query
+    Nothing -> pure []
+
+-- | The first result of findMany; Unreadable when nothing is found.
+findOne :: Device -> SearchKind -> Text -> IO Found
+findOne dev kind query =
+  findMany dev kind query >>= \case
+    [] -> throwIO (Unreadable "Search result is empty")
+    (track : _) -> pure track

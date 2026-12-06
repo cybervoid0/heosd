@@ -28,8 +28,6 @@ module Heos.Operations (
   -- * Search
   search,
   findSource,
-  findMany,
-  findOne,
   searchable,
 
   -- * Queue
@@ -49,7 +47,7 @@ import Control.Concurrent.STM (readTVarIO)
 import Control.Exception (catch, throwIO)
 import Control.Monad (forM_, void, when)
 import Data.Map qualified as Map
-import Data.Maybe (isJust, mapMaybe)
+import Data.Maybe (isJust, listToMaybe, mapMaybe)
 import Data.Text (Text)
 import Data.Text qualified as T
 import Heos.Command.Avr (AvrCommand (..))
@@ -162,24 +160,8 @@ search dev sid kind query = do
   orProtocol msg = maybe (throwIO (Unreadable msg)) pure
 
 -- | The first source that can search for this kind; Unreadable when none can.
-findSource :: Device -> SearchKind -> IO SourceId
-findSource dev kind =
-  getSearchable dev kind >>= \case
-    [] -> throwIO $ Unreadable "No searchable source"
-    (found : _) -> pure found
-
--- | Search without naming the source: findSource picks it.
-findMany :: Device -> SearchKind -> Text -> IO [Found]
-findMany dev kind query = do
-  sourceId <- findSource dev kind
-  search dev sourceId kind query
-
--- | The first result of findMany; Unreadable when nothing is found.
-findOne :: Device -> SearchKind -> Text -> IO Found
-findOne dev kind query =
-  findMany dev kind query >>= \case
-    [] -> throwIO (Unreadable "Search result is empty")
-    (track : _) -> pure track
+findSource :: Device -> SearchKind -> IO (Maybe SourceId)
+findSource dev kind = listToMaybe <$> getSearchable dev kind
 
 -- * Queue
 

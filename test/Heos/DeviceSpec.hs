@@ -59,6 +59,8 @@ data Lane = EventsLane | CommandsLane deriving (Show, Eq)
 
 -- The recorded replies to every start-up query. The same criteria for every
 -- source: the fixture is Tidal's, and the test only counts and keys them.
+-- The sign-in is answered the way the specification says (4.1.3): the flag
+-- and the name, not an echo of the request.
 startUpReplies :: IO (ByteString -> ByteString)
 startUpReplies = do
   player <- fixture "get_player_info.json"
@@ -69,6 +71,7 @@ startUpReplies = do
   pure $
     scripted
       [ ("system/check_account", messageReply "system/check_account" "signed_out")
+      , ("system/sign_in", messageReply "system/sign_in" "signed_in&un=listener@example.com")
       , ("player/get_player_info", player)
       , ("player/get_players", players)
       , ("browse/get_music_sources", sources)
