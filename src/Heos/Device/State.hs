@@ -9,7 +9,7 @@ import Data.Map.Strict qualified as Map
 import Data.Text qualified as T
 import Data.Void (Void)
 import Heos.Command.Heos (Command (..))
-import Heos.Connection (ConnectionProps (..), ConnectionSockets (..), HeosConnection (..), HeosConnectionParams (..), sendCommand, sendOn)
+import Heos.Connection (ConnectionProps (..), ConnectionSockets (..), HeosConnection (..), sendCommand, sendOn)
 import Heos.Envelope.Heos (HeosEvent (..))
 import Heos.Error (CommandError (..), ConnectionError (..))
 import Heos.Logger (Logger (..), Severity (..), logAt)

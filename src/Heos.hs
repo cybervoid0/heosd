@@ -10,6 +10,7 @@ module Heos (
   module Heos.Types,
   module Heos.Device,
   module Heos.Operations,
+  module Heos.Logger,
   lookupParam,
 ) where
 
@@ -20,6 +21,7 @@ import Heos.Device
 import Heos.Envelope.Avr
 import Heos.Envelope.Heos
 import Heos.Error
+import Heos.Logger
 import Heos.Operations
 import Heos.Time
 import Heos.ToParam

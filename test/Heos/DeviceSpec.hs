@@ -19,14 +19,29 @@ import Data.Maybe (isJust)
 import Data.Text (Text)
 import Data.Void (absurd)
 import Heos.Connection.Heos (runConnection, subscribe)
-import Heos.Connection.Types (ConnectionSockets (..), HeosConnection (..), HeosConnectionParams (..))
+import Heos.Connection.Types (ConnectionSockets (..), HeosConnection (..))
+import Heos.Device.Parameters (HeosConnectionParams (..))
 import Heos.Device (Catalogue (..), DeviceState (..), LiveState (..), eventTracker, initialize)
 import Heos.Error (CommandError (..))
 import Heos.FakeDevice (answeringWith, commandPath, commandQuery, failReply, fixture, messageReply, scripted)
 import Heos.Logger (Severity (..), capturing)
 import Heos.Operations (searchable)
 import Heos.Time (Seconds (..))
-import Heos.Types
+import Heos.Types (
+  Account (..),
+  Credentials (..),
+  MusicSource (..),
+  Network (..),
+  OnOff (..),
+  PlayState (..),
+  Player (..),
+  PlayerId (..),
+  SearchCriteriaId (..),
+  SearchCriterion (..),
+  SearchKind (..),
+  SourceId (..),
+  Track (..),
+ )
 import Network.Socket (Family (AF_UNIX), Socket, SocketType (Stream), close, socketPair, tupleToHostAddress)
 import Network.Socket.ByteString (sendAll)
 import System.Timeout (timeout)
@@ -232,7 +247,7 @@ spec = do
     it "asks about the connection's player" $ do
       reply <- startUpReplies
       (_, commands) <- withStartUp reply
-      filter (BS.isPrefixOf "pid=-1245882071" . commandQuery . snd) commands `shouldSatisfy` ((== 4) . length)
+      filter (BS.isPrefixOf "pid=-1245882071" . commandQuery . snd) commands `shouldSatisfy` (== 4) . length
 
     -- Source numbers are never hard-coded: the criteria are asked for every
     -- source the device lists, and kept under that source's sid.
@@ -360,7 +375,7 @@ spec = do
             | commandPath line == "system/sign_in" = failReply "system/sign_in" "eid=10&text=User not found"
             | otherwise = reply line
       _ <- withFakeWith signedIn{logger = spy} refusing (\conn _ -> initialize conn)
-      complaints <$> seen >>= (`shouldSatisfy` any ("User not found" `isInfixOf`))
+      seen >>= (`shouldSatisfy` any ("User not found" `isInfixOf`)) . complaints
 
     -- The sign-in command carries the password on the wire. Whatever the
     -- daemon logs about it, at any level, the password stays out.
@@ -373,8 +388,8 @@ spec = do
       _ <- withFakeWith signedIn{logger = spy} reply (\conn _ -> initialize conn)
       _ <- withFakeWith signedIn{logger = spy} refusing (\conn _ -> initialize conn)
       entries <- seen
-      entries `shouldSatisfy` (not . null)
-      map snd entries `shouldSatisfy` all (not . ("secret" `isInfixOf`))
+      entries `shouldSatisfy` not . null
+      map snd entries `shouldSatisfy` not . any ("secret" `isInfixOf`)
 
     it "has nothing to complain about when the start-up goes well" $ do
       reply <- startUpReplies
@@ -465,7 +480,7 @@ spec = do
       withTrackerWith params{logger = spy} reply events $ \state ->
         void $ awaitState state ((== 7) . (.volume))
       entries <- seen
-      map snd entries `shouldSatisfy` all (not . ("progress" `isInfixOf`))
+      map snd entries `shouldSatisfy` not . any ("progress" `isInfixOf`)
 
     -- A now-playing reply without payload is a bad reply, not a dead
     -- connection: the track stays as it was and the tracker survives.
@@ -534,7 +549,7 @@ spec = do
             ]
       withTrackerWith params{logger = spy} refusing events $ \state -> do
         _ <- awaitState state ((== 3) . (.volume))
-        complaints <$> seen >>= (`shouldSatisfy` any ("System error" `isInfixOf`))
+        seen >>= (`shouldSatisfy` any ("System error" `isInfixOf`)) . complaints
 
     -- A reply without a payload is not a failure: it decodes as "nothing
     -- plays", the state takes it, and there is nothing to report.
@@ -564,7 +579,7 @@ spec = do
             ]
       withTrackerWith params{commandTimeout = Seconds 0.1, logger = spy} mute events $ \state -> do
         _ <- awaitState state ((== 3) . (.volume))
-        complaints <$> seen >>= (`shouldSatisfy` (not . null))
+        seen >>= (`shouldSatisfy` (not . null)) . complaints
 
     it "complains about every failed query, not only the first" $ do
       reply <- startUpReplies
@@ -580,7 +595,7 @@ spec = do
             ]
       withTrackerWith params{logger = spy} refusing events $ \state -> do
         _ <- awaitState state ((== 3) . (.volume))
-        length . complaints <$> seen >>= (`shouldSatisfy` (>= 3))
+        seen >>= (`shouldSatisfy` (>= 3)) . length . complaints
 
     it "has nothing to complain about while the events are in order" $ do
       reply <- startUpReplies
@@ -699,7 +714,7 @@ spec = do
           events = [bareEvent "sources_changed", eventLine "player_volume_changed" "pid=-1245882071&level=3&mute=off"]
       withTrackerWith params{logger = spy} refusing events $ \state ->
         void $ awaitState state ((== 3) . (.volume))
-      complaints <$> seen >>= (`shouldSatisfy` any ("System error" `isInfixOf`))
+      seen >>= (`shouldSatisfy` any ("System error" `isInfixOf`)) . complaints
 
     -- Whether these events come at all is what the live test has to show:
     -- they are logged at Debug when they do.

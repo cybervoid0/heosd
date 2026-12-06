@@ -8,17 +8,21 @@ import Data.IP (toHostAddress)
 import Data.Maybe (fromMaybe)
 import Data.Text qualified as T
 import Data.Yaml (decodeFileEither, prettyPrintParseException)
-import Heos (DeviceParams (..), HeosConnectionParams (..), Seconds (Seconds), defaultParams, toMicros)
-import Heos.Connection.Avr qualified as Avr
-import Heos.Logger (Logger (..), Severity (..), newLogger)
+import Heos (
+  DeviceParams (..),
+  HeosConnectionParams (..),
+  Logger (..),
+  Seconds (Seconds),
+  Severity (..),
+  defaultParams,
+  newLogger,
+  toMicros,
+ )
 import MCP.Server (HttpConfig (..), defaultHttpConfig)
 import System.Directory (XdgDirectory (XdgConfig), doesFileExist, getXdgDirectory)
 import System.Exit (die)
 import System.FilePath ((</>))
 import System.IO (stderr)
-
-dp :: DeviceParams
-dp = defaultParams
 
 ds :: HttpConfig
 ds = defaultHttpConfig
@@ -50,14 +54,10 @@ fromConfig cfg logger =
           , retryPolicy = maybe dp.heos.retryPolicy getRetryPolicy (dev >>= (.retry))
           , account = cfg.account <|> dp.heos.account
           , address = ((dev >>= (.address)) <&> toHostAddress . (.ipv4)) <|> dp.heos.address
-          , logger
-          }
-    , avr =
-        dp.avr
-          { Avr.logger = logger
           }
     }
  where
+  dp = defaultParams logger
   dev = cfg.device
   getRetryPolicy (RetryConfig base cap) = (capDelay . toMicros) (Seconds cap) $ (exponentialBackoff . toMicros) (Seconds base)
 

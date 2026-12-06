@@ -11,11 +11,9 @@ import Data.List (isInfixOf, isPrefixOf)
 import Data.Maybe (isJust)
 import GHC.Clock (getMonotonicTime)
 import Heos.Command.Heos (Command (..))
-import Heos.Connection.Avr (AvrConnectionParams (..))
 import Heos.Connection.Heos (sendCommand)
-import Heos.Connection.Types (HeosConnectionParams (..))
-import Heos.Connection.Types qualified as HeosParams
-import Heos.Device (Device (..), DeviceParams (..), DeviceState (..), LiveState (..), reconnecting, withSupervised)
+import Heos.Device (Device (..), DeviceState (..), LiveState (..), reconnecting, withSupervised)
+import Heos.Device.Parameters (AvrConnectionParams (..), DeviceParams (..), HeosConnectionParams (..))
 import Heos.Error (CommandError (..), ConnectionError (..), DiscoveryError (..))
 import Heos.FakeDevice (answeringWith, failReply, fixture, messageReply, playerInfoLine, playersLine)
 import Heos.FakeDevice qualified as Fake
@@ -211,10 +209,11 @@ counting = do
   runs <- newTVarIO (0 :: Int)
   pure (atomically $ modifyTVar' runs (+ 1) >> readTVar runs, readTVarIO runs)
 
--- The parameters with the HEOS side logging to this logger. (The field
--- is named with its module: the telnet parameters have a `logger` too.)
+-- The parameters with the HEOS side logging to this logger. The telnet
+-- parameters have a `logger` too, so the update names a second field that
+-- only the HEOS side has: that is what tells GHC which record this is.
 loggingTo :: Logger -> DeviceParams -> DeviceParams
-loggingTo spy = withHeos (\h -> h{HeosParams.logger = spy})
+loggingTo spy = withHeos (\h -> h{logger = spy, heartbeatDelay = h.heartbeatDelay})
 
 -- What was logged at Warn or above. The tests do not tell a warning from
 -- an error; that line is the library's to draw.

@@ -11,10 +11,10 @@ import Data.Map.Strict qualified as Map
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Text.Encoding (encodeUtf8)
-import Heos.Envelope.Heos (HeosHeader (..), decodePayload, fromMessage, getAccount)
+import Heos.Envelope.Heos (Envelope (..), HeosHeader (..), decodePayload, fromMessage, getAccount)
 import Heos.Error (CommandError (..))
 import Heos.ToParam (ToParam (..), (.=), (.=?))
-import Heos.Types (Account (..), ContainerId, Credentials (..), Envelope (..), GroupId, MediaId, MusicSource, OnOff, PlayState, Player, PlayerId, QueueId, QueueItem, QueueMode, RepeatMode, SearchCriteriaId, SearchCriterion, SearchResult, SourceId, Track, UpdateState, parseOnOff, parsePlayState, parseRepeatMode, parseUpdateState)
+import Heos.Types (Account (..), ContainerId, Credentials (..), GroupId, MediaId, MusicSource, OnOff, PlayState, Player, PlayerId, QueueId, QueueItem, QueueMode, RepeatMode, SearchCriteriaId, SearchCriterion, SearchResult, SourceId, Track, UpdateState, parseOnOff, parsePlayState, parseRepeatMode, parseUpdateState)
 import Heos.Url (UrlPair (..), decodeQuery, lookupParam, renderCommandUrl)
 import Text.Read (readMaybe)
 
