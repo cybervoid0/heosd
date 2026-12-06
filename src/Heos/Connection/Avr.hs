@@ -1,4 +1,4 @@
-module Heos.Connection.Avr (sendAvrCommand, withAvr, AvrConnection (..), AvrConnectionParams (..), answerOf) where
+module Heos.Connection.Avr (sendAvrCommand, withAvr, AvrConnection (..), answerOf) where
 
 import Control.Concurrent (MVar, newMVar, withMVar)
 import Control.Concurrent.Async (race)
@@ -10,11 +10,12 @@ import Data.ByteString qualified as BS
 import Data.Void (Void, absurd)
 import Heos.Command.Avr (AvrCommand (..), renderAvrCommand)
 import Heos.Connection.Framing (Pending (..), emptyPending, feedChunk)
+import Heos.Device.Parameters (AvrConnectionParams (..))
 import Heos.Envelope.Avr (AvrResponse (..), decodeAvrLine)
 import Heos.Error (AvrError (..), ConnectionError (ConnectionLost, LineTooLong))
 import Heos.Logger (Logger (..), Severity (..), loggedDebug)
-import Heos.Time (Seconds, toMicros)
-import Network.Socket (Family (AF_INET), HostAddress, PortNumber, SockAddr (SockAddrInet), Socket, SocketType (Stream))
+import Heos.Time (toMicros)
+import Network.Socket (Family (AF_INET), HostAddress, SockAddr (SockAddrInet), Socket, SocketType (Stream))
 import Network.Socket qualified as S
 import Network.Socket.ByteString (recv, sendAll)
 import System.Timeout (timeout)
@@ -22,15 +23,6 @@ import System.Timeout (timeout)
 -- | What ends a line on the telnet wire.
 lineEnd :: ByteString
 lineEnd = "\r"
-
--- | What the telnet connection is opened with.
-data AvrConnectionParams = AvrConnectionParams
-  { port :: PortNumber
-  , requestTimeout :: Seconds
-  , maxLineLength :: Int
-  , chunkLength :: Int
-  , logger :: Logger
-  }
 
 -- | An open telnet line: the socket, the lines the reader hands out,
 --   whether the reader is still running, and a lock so that only one

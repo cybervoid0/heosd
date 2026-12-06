@@ -49,10 +49,10 @@ import Heos.Connection.Types (
   ConnectionSockets (..),
   EitherEnvelope,
   HeosConnection (..),
-  HeosConnectionParams (..),
   Waiting (..),
  )
 import Heos.Envelope.Heos (
+  Envelope (..),
   HeosEvent (..),
   HeosHeader (..),
   HeosResult (..),

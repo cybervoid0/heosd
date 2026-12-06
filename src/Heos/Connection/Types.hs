@@ -2,31 +2,14 @@ module Heos.Connection.Types where
 
 import Control.Concurrent (MVar)
 import Control.Concurrent.STM (TChan, TMVar, TVar)
-import Control.Retry (RetryPolicyM)
 import Data.Map (Map)
 import Data.Text (Text)
 import Heos.Envelope.Heos (Envelope, HeosEvent)
 import Heos.Error (ConnectionError)
-import Heos.Time (Seconds)
-import Heos.Types (Credentials, Logger, PlayerId)
-import Network.Socket (HostAddress, PortNumber, Socket)
+import Heos.Types (HeosConnectionParams, PlayerId)
+import Network.Socket (HostAddress, Socket)
 
 type EitherEnvelope = Either ConnectionError Envelope
-
--- | What a HEOS connection is opened with.
-data HeosConnectionParams = HeosConnectionParams
-  { commandTimeout :: Seconds
-  -- ^ how long a command may wait for its reply
-  , heartbeatDelay :: Seconds
-  -- ^ pause between heartbeats on each socket
-  , maxLineLength :: Int
-  -- ^ how many bytes the device may send without a "\r\n" before the link
-  , address :: Maybe HostAddress
-  , port :: PortNumber
-  , retryPolicy :: RetryPolicyM IO
-  , account :: Maybe Credentials
-  , logger :: Logger
-  }
 
 -- | The two TCP sockets to the device, as the vendor recommends: one
 --   carries notifications, the other carries commands, so a burst of
