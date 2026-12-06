@@ -1,4 +1,4 @@
-module Heos.Connection.Heos (readPid, withConnection, sendCommand, subscribe, sendOn, runConnection, findBox) where
+module Heos.Connection.Heos (readPid, withConnection, sendCommand, sendEventCommand, subscribe, runConnection, findBox) where
 
 import Control.Concurrent (newMVar, threadDelay, withMVar)
 import Control.Concurrent.Async (
@@ -61,7 +61,7 @@ import Heos.Envelope.Heos (
   findError,
  )
 import Heos.Error (CommandError (..), ConnectionError (..))
-import Heos.Logger (Logger (..), Severity (..), loggedDebug, loggedInfo)
+import Heos.Logger (HasLogger (loggerOf), Logger (..), Severity (..), loggedDebug, loggedInfo)
 import Heos.Time (toMicros)
 import Heos.Types
 import Heos.Url (decodeQuery, lookupParam)
@@ -151,10 +151,11 @@ reader sock props = go emptyPending `finally` failAll
     forM_ complete route
     when (pending'.size > props.params.maxLineLength) $ throwIO LineTooLong
     go pending'
-  logAt = props.params.logger.logAt
+
   -- одна полная строка: разобрать и доставить по назначению
   route bs = do
-    let eitherIncEnv = classifyEnvelope <$> eitherDecodeStrict bs
+    let logAt = (loggerOf props).logAt
+        eitherIncEnv = classifyEnvelope <$> eitherDecodeStrict bs
     case eitherIncEnv of
       Right (IncomingEvent event _) -> atomically . writeTChan props.events $ event
       Right (IncomingPending _) -> pure ()
@@ -215,10 +216,13 @@ sendOn sock props cmd = withMVar props.sendLock $ \_ -> do
       (Just Fail, mbMsg) -> throwIO (findError (fromMaybe "" mbMsg))
       _ -> decodeReply env cmd
 
+sendEventCommand :: HeosConnection -> Command a -> IO a
+sendEventCommand conn cmd = loggedInfo (loggerOf conn) (show cmd) $ sendOn conn.sockets.events conn.props cmd
+
 -- | 'sendOn' over the commands socket, for callers outside this module:
 --   a connection error comes back as a value, not as an exception.
 sendCommand :: HeosConnection -> Command a -> IO a
-sendCommand conn cmd = loggedInfo conn.props.params.logger (show cmd) $ sendOn conn.sockets.commands conn.props cmd
+sendCommand conn cmd = loggedInfo (loggerOf conn) (show cmd) $ sendOn conn.sockets.commands conn.props cmd
 
 -- | Keep one socket alive: a heart_beat every 'heartbeatDelay'. The device
 --   drops a socket that stays silent, so each socket gets its own. A beat
@@ -227,4 +231,4 @@ heartBeat :: Socket -> ConnectionProps -> IO Void
 heartBeat sock props =
   forever $
     threadDelay (toMicros props.params.heartbeatDelay)
-      >> loggedDebug props.params.logger (show HeartBeat) (sendOn sock props HeartBeat)
+      >> loggedDebug (loggerOf props) (show HeartBeat) (sendOn sock props HeartBeat)

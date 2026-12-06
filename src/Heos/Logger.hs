@@ -24,6 +24,9 @@ instance FromJSON Severity where
 newtype Logger = Logger {logAt :: Severity -> String -> IO ()}
   deriving newtype (Semigroup, Monoid)
 
+class HasLogger a where
+  loggerOf :: a -> Logger
+
 newLogger :: Handle -> Severity -> IO Logger
 newLogger h minSev = do
   lock <- newMVar ()

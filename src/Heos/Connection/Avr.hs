@@ -13,7 +13,7 @@ import Heos.Connection.Framing (Pending (..), emptyPending, feedChunk)
 import Heos.Device.Parameters (AvrConnectionParams (..))
 import Heos.Envelope.Avr (AvrResponse (..), decodeAvrLine)
 import Heos.Error (AvrError (..), ConnectionError (ConnectionLost, LineTooLong))
-import Heos.Logger (Logger (..), Severity (..), loggedDebug)
+import Heos.Logger (HasLogger (..), Logger (..), Severity (..), loggedDebug)
 import Heos.Time (toMicros)
 import Network.Socket (Family (AF_INET), HostAddress, SockAddr (SockAddrInet), Socket, SocketType (Stream))
 import Network.Socket qualified as S
@@ -35,6 +35,9 @@ data AvrConnection = AvrConnection
   , params :: AvrConnectionParams
   }
 
+instance HasLogger AvrConnection where
+  loggerOf conn = conn.params.logger
+
 -- | Connect a socket to the amplifier's telnet port and close it when
 --   the action ends. A refused connect is logged and gives 'Nothing'.
 withAvrSocket :: AvrConnectionParams -> HostAddress -> (Maybe Socket -> IO a) -> IO a
@@ -44,8 +47,9 @@ withAvrSocket params hostAddr act = bracket (S.socket AF_INET Stream S.defaultPr
     Right () -> logAvrConnected >> act (Just sock)
  where
   sockAddr = SockAddrInet params.port hostAddr
-  logAvrConnected = params.logger.logAt Info $ "AVR: connected to " <> show sockAddr
-  logAvrError e = params.logger.logAt Warn $ "AVR: cannot connect to " <> show sockAddr <> ": " <> displayException e
+  logAt = (loggerOf params).logAt
+  logAvrConnected = logAt Info $ "AVR: connected to " <> show sockAddr
+  logAvrError e = logAt Warn $ "AVR: cannot connect to " <> show sockAddr <> ": " <> displayException e
 
 -- | Open the telnet line and run the action over it, with the reader
 --   beside it. 'Nothing' when the port refuses. If the reader dies, the
