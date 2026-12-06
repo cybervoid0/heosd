@@ -9,10 +9,10 @@ import Data.Map.Strict qualified as Map
 import Data.Text qualified as T
 import Data.Void (Void)
 import Heos.Command.Heos (Command (..))
-import Heos.Connection (ConnectionProps (..), ConnectionSockets (..), HeosConnection (..), sendCommand, sendOn)
+import Heos.Connection (ConnectionProps (..), HeosConnection (..), sendCommand, sendEventCommand)
 import Heos.Envelope.Heos (HeosEvent (..))
 import Heos.Error (CommandError (..), ConnectionError (..))
-import Heos.Logger (Logger (..), Severity (..), logAt)
+import Heos.Logger
 import Heos.Types
 import Heos.Url (lookupParam, renderUrlParams)
 import Text.Read (readMaybe)
@@ -42,13 +42,11 @@ data LiveState = LiveState
 
 initialize :: HeosConnection -> IO DeviceState
 initialize conn = do
-  _ <- subscribeCmd (RegisterForChangeEvents Off)
+  _ <- sendEventCommand conn (RegisterForChangeEvents Off)
   catalogue <- getCatalogue conn
   live <- getLiveState conn
-  _ <- subscribeCmd (RegisterForChangeEvents On)
+  _ <- sendEventCommand conn (RegisterForChangeEvents On)
   pure $ DeviceState{catalogue, live}
- where
-  subscribeCmd = sendOn conn.sockets.events conn.props
 
 getCatalogue :: HeosConnection -> IO Catalogue
 getCatalogue conn = do
@@ -79,7 +77,7 @@ signIn conn = case account of
       Left (Refused eid msg) -> Nothing <$ logAt Warn ("Sign-in refused: " <> show (eid, msg) <> ", streaming is off")
       Left other -> throwIO other
  where
-  logAt = conn.props.params.logger.logAt
+  logAt = (loggerOf conn).logAt
   account = conn.props.params.account
 
 eventTracker :: TChan HeosEvent -> TVar DeviceState -> HeosConnection -> IO Void
@@ -103,7 +101,7 @@ eventTracker chan state conn =
       "sources_changed" -> noted event >> refreshCatalogue
       _ -> noted event
  where
-  logAt = conn.props.params.logger.logAt
+  logAt = (loggerOf conn).logAt
   update = atomically . modifyTVar' state
   -- Every event but progress: that one comes every second and would bury the rest.
   noted (HeosEvent name p) = logAt Debug ("Event " <> T.unpack name <> " " <> T.unpack (renderUrlParams p))

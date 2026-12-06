@@ -1,7 +1,7 @@
 module Heos.Device.Parameters where
 
 import Control.Retry (RetryPolicyM, capDelay, exponentialBackoff)
-import Heos.Logger (Logger)
+import Heos.Logger (HasLogger (..), Logger)
 import Heos.Time (Seconds (..), toMicros)
 import Heos.Types.System (Credentials)
 import Network.Socket (HostAddress, PortNumber)
@@ -21,6 +21,9 @@ data HeosConnectionParams = HeosConnectionParams
   , account :: Maybe Credentials
   }
 
+instance HasLogger HeosConnectionParams where
+  loggerOf params = params.logger
+
 -- | What the telnet connection is opened with.
 data AvrConnectionParams = AvrConnectionParams
   { port :: PortNumber
@@ -30,10 +33,15 @@ data AvrConnectionParams = AvrConnectionParams
   , chunkLength :: Int
   }
 
+instance HasLogger AvrConnectionParams where
+  loggerOf params = params.logger
+
 data DeviceParams = DeviceParams
   { heos :: HeosConnectionParams
   , avr :: AvrConnectionParams
   }
+instance HasLogger DeviceParams where
+  loggerOf params = loggerOf params.heos
 
 defaultParams :: Logger -> DeviceParams
 defaultParams logger =

@@ -4,9 +4,11 @@ import Control.Concurrent (MVar)
 import Control.Concurrent.STM (TChan, TMVar, TVar)
 import Data.Map (Map)
 import Data.Text (Text)
+import Heos.Device.Parameters (HeosConnectionParams (..))
 import Heos.Envelope.Heos (Envelope, HeosEvent)
 import Heos.Error (ConnectionError)
-import Heos.Types (HeosConnectionParams, PlayerId)
+import Heos.Logger (HasLogger (..))
+import Heos.Types.Player (PlayerId)
 import Network.Socket (HostAddress, Socket)
 
 type EitherEnvelope = Either ConnectionError Envelope
@@ -42,6 +44,9 @@ data ConnectionProps = ConnectionProps
   , params :: HeosConnectionParams
   }
 
+instance HasLogger ConnectionProps where
+  loggerOf props = loggerOf props.params
+
 -- | A live link to one HEOS device: the sockets and what they share.
 --   Handed to the user's action; abstract outside this module.
 data HeosConnection = HeosConnection
@@ -49,6 +54,9 @@ data HeosConnection = HeosConnection
   , sockets :: ConnectionSockets
   , props :: ConnectionProps
   }
+
+instance HasLogger HeosConnection where
+  loggerOf conn = loggerOf conn.props
 
 -- | The parameters this connection was opened with.
 connectionParams :: HeosConnection -> HeosConnectionParams

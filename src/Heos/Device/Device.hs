@@ -17,7 +17,7 @@ import Heos.Connection (AvrConnection, ConnectionProps (..), HeosConnection (..)
 import Heos.Device.State (Catalogue (..), DeviceState (..), eventTracker, initialize)
 import Heos.Discovery (discover)
 import Heos.Error (CommandError, ConnectionError (..), DiscoveryError)
-import Heos.Logger (Logger (..), Severity (..), logAt)
+import Heos.Logger
 import Heos.Time (toMicros)
 import Heos.Types
 import Network.Socket (HostAddress, PortNumber, SockAddr (..))
@@ -60,7 +60,7 @@ withDevice params = reconnecting params findAddr
     logHosts hosts host
     pure host
   logHosts hosts host = do
-    let logAt = params.heos.logger.logAt
+    let logAt = (loggerOf params).logAt
         numDevs = NE.length hosts
         port = params.heos.port
         addr = showAddr port host
@@ -71,7 +71,7 @@ withDevice params = reconnecting params findAddr
 reconnecting :: DeviceParams -> IO HostAddress -> (Device -> IO a) -> IO a
 reconnecting params findAddr act = go
  where
-  logAt = params.heos.logger.logAt
+  logAt = (loggerOf params).logAt
   reconErrLog e = logAt Warn ("Link dropped: " <> displayException e)
   go = do
     established <- newIORef False
