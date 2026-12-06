@@ -11,11 +11,11 @@ import Data.Map.Strict qualified as Map
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Text.Encoding (encodeUtf8)
-import Heos.Envelope.Heos (Envelope (..), HeosHeader (..), decodePayload, fromMessage, getAccount)
+import Heos.Envelope.Heos (Envelope (..), decodePayload, fromMessage, getAccount)
 import Heos.Error (CommandError (..))
-import Heos.ToParam (ToParam (..), (.=), (.=?))
-import Heos.Types (Account (..), ContainerId, Credentials (..), GroupId, MediaId, MusicSource, OnOff, PlayState, Player, PlayerId, QueueId, QueueItem, QueueMode, RepeatMode, SearchCriteriaId, SearchCriterion, SearchResult, SourceId, Track, UpdateState, parseOnOff, parsePlayState, parseRepeatMode, parseUpdateState)
-import Heos.Url (UrlPair (..), decodeQuery, lookupParam, renderCommandUrl)
+import Heos.ToParam (ToParam (..), fromParam, (.=), (.=?))
+import Heos.Types (Account (..), ContainerId, Credentials (..), GroupId, MediaId, MusicSource, OnOff, PlayState, Player, PlayerId, QueueId, QueueItem, QueueMode, RepeatMode, SearchCriteriaId, SearchCriterion, SearchResult, SourceId, Track, UpdateState, parseUpdateState)
+import Heos.Url (UrlPair (..), renderCommandUrl)
 import Text.Read (readMaybe)
 
 -- Two parameters, not one value, so no ToParam: see AccountSignIn in commandParts.
@@ -127,7 +127,7 @@ decodeReply env = \case
   -- 4.1 system
   RegisterForChangeEvents{} -> pure ()
   AccountCheck -> pure . getAccount $ env
-  AccountSignIn{} -> pure signedInAs
+  AccountSignIn{} -> pure . getAccount $ env
   AccountSignOut -> pure ()
   HeartBeat -> pure ()
   Reboot -> pure ()
@@ -135,7 +135,7 @@ decodeReply env = \case
   -- 4.2 player
   GetPlayers -> decodePayload env
   GetPlayerInfo{} -> decodePayload env
-  GetPlayState{} -> fromMessage "state" parsePlayState env
+  GetPlayState{} -> fromMessage "state" fromParam env
   SetPlayState{} -> pure ()
   -- the payload describes a track only while one is loaded: anything else is "nothing plays"
   GetNowPlayingMedia{} -> pure (env.payload >>= parseMaybe parseJSON)
@@ -143,10 +143,10 @@ decodeReply env = \case
   SetVolume{} -> pure ()
   VolumeUp{} -> pure ()
   VolumeDown{} -> pure ()
-  GetMute{} -> fromMessage "state" parseOnOff env
+  GetMute{} -> fromMessage "state" fromParam env
   SetMute{} -> pure ()
   ToggleMute{} -> pure ()
-  GetPlayMode{} -> (,) <$> fromMessage "repeat" parseRepeatMode env <*> fromMessage "shuffle" parseOnOff env
+  GetPlayMode{} -> (,) <$> fromMessage "repeat" fromParam env <*> fromMessage "shuffle" fromParam env
   SetPlayMode{} -> pure ()
   GetQueue{} -> decodePayload env
   PlayQueueItem{} -> pure ()
@@ -170,7 +170,7 @@ decodeReply env = \case
   SetGroupVolume{} -> pure ()
   GroupVolumeUp{} -> pure ()
   GroupVolumeDown{} -> pure ()
-  GetGroupMute{} -> fromMessage "state" parseOnOff env
+  GetGroupMute{} -> fromMessage "state" fromParam env
   SetGroupMute{} -> pure ()
   ToggleGroupMute{} -> pure ()
   -- 4.4 browse
@@ -191,8 +191,6 @@ decodeReply env = \case
   RetrieveMetadata{} -> pure ()
   SetServiceOption{} -> pure ()
  where
-  -- "signed_in&un=user@example.com" -> Just "user@example.com"; "signed_out" -> Nothing
-  signedInAs = env.heos.message >>= fmap Account . lookupParam "un" . decodeQuery
   readText :: (Read a) => Text -> Maybe a
   readText = readMaybe . T.unpack
   inPayload :: Text -> Maybe a -> IO a

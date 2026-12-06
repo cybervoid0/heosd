@@ -6,7 +6,6 @@ module Heos.Envelope.Heos (
 
   -- * Classified envelope
   IncomingEnvelope (..),
-  HeosOutcome (..),
   findError,
   HeosEvent (..),
   classifyEnvelope,
@@ -63,8 +62,6 @@ data Envelope = Envelope
 
 instance FromJSON Envelope
 
-data HeosOutcome = Succeeded | Failed CommandError deriving (Show, Eq)
-
 data HeosEvent = HeosEvent
   { name :: Text
   , params :: [UrlParam]
@@ -74,7 +71,7 @@ data HeosEvent = HeosEvent
 data IncomingEnvelope
   = IncomingEvent HeosEvent Envelope
   | IncomingPending Envelope
-  | IncomingResponse HeosOutcome Envelope
+  | IncomingResponse Envelope
   deriving (Show, Eq)
 
 classifyEnvelope :: Envelope -> IncomingEnvelope
@@ -83,13 +80,10 @@ classifyEnvelope env
   -- возвращает то что осталось
   | Just name <- T.stripPrefix "event/" env.heos.command = IncomingEvent (HeosEvent name (maybe [] decodeQuery env.heos.message)) env
   | isPending = IncomingPending env
-  | otherwise = IncomingResponse outcome env
+  | otherwise = IncomingResponse env
  where
   isPending = UrlFlag "command under process" `elem` decodeQuery msg
   msg = fromMaybe "" env.heos.message
-  outcome = case env.heos.result of
-    Just Fail -> Failed $ findError msg
-    _ -> Succeeded
 
 -- the payload of a reply, decoded into whatever the operation returns
 decodePayload :: (FromJSON a) => Envelope -> IO a

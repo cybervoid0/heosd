@@ -32,7 +32,7 @@ import Control.Exception (
   handle,
   throwIO,
  )
-import Control.Monad (forM_, forever, unless, when)
+import Control.Monad (forM_, forever, unless)
 import Data.Aeson (eitherDecodeStrict)
 import Data.ByteString qualified as BS
 import Data.Foldable (asum)
@@ -43,7 +43,7 @@ import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Void (Void, absurd)
 import Heos.Command.Heos (Command (..), commandParts, decodeReply, renderCommand)
-import Heos.Connection.Framing (Pending (..), emptyPending, feedChunk)
+import Heos.Connection.Framing (readLines)
 import Heos.Connection.Types (
   ConnectionProps (..),
   ConnectionSockets (..),
@@ -66,7 +66,7 @@ import Heos.Time (toMicros)
 import Heos.Types
 import Heos.Url (decodeQuery, lookupParam)
 import Network.Socket (Family (..), HostAddress, SockAddr (..), Socket, SocketType (..), close, connect, defaultProtocol, socket)
-import Network.Socket.ByteString (recv, sendAll)
+import Network.Socket.ByteString (sendAll)
 import System.Timeout (timeout)
 import Text.Read (readMaybe)
 
@@ -141,17 +141,10 @@ runConnection params (ConnectionSockets _ eSock cSock) act = do
 --   it too. A line longer than 'maxLineLength' is 'LineTooLong', so the
 --   buffer stays bounded.
 reader :: Socket -> ConnectionProps -> IO Void
-reader sock props = go emptyPending `finally` failAll
+reader sock props = readLines lineEnd chunkLen maxLen sock route `finally` failAll
  where
-  go pending = do
-    chunk <- recv sock 4096
-    -- пустой `recv` — это конец потока; бросить исключение, а не продолжать
-    when (BS.null chunk) $ throwIO ConnectionLost
-    let (complete, pending') = feedChunk lineEnd pending chunk
-    forM_ complete route
-    when (pending'.size > props.params.maxLineLength) $ throwIO LineTooLong
-    go pending'
-
+  maxLen = props.params.maxLineLength
+  chunkLen = 4096
   -- одна полная строка: разобрать и доставить по назначению
   route bs = do
     let logAt = (loggerOf props).logAt
@@ -159,7 +152,7 @@ reader sock props = go emptyPending `finally` failAll
     case eitherIncEnv of
       Right (IncomingEvent event _) -> atomically . writeTChan props.events $ event
       Right (IncomingPending _) -> pure ()
-      Right (IncomingResponse _ env) -> do
+      Right (IncomingResponse env) -> do
         delivered <- atomically $ do
           waiting <- readTVar props.waiting
           let HeosHeader{command, message} = env.heos

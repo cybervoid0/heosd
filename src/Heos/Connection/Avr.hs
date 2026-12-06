@@ -4,20 +4,18 @@ import Control.Concurrent (MVar, newMVar, withMVar)
 import Control.Concurrent.Async (race)
 import Control.Concurrent.STM (TChan, TVar, atomically, check, dupTChan, newBroadcastTChanIO, newTVarIO, orElse, readTChan, readTVar, writeTChan, writeTVar)
 import Control.Exception (Exception (displayException), IOException, bracket, finally, handle, throwIO, try)
-import Control.Monad (forM_, when)
 import Data.ByteString (ByteString)
-import Data.ByteString qualified as BS
 import Data.Void (Void, absurd)
 import Heos.Command.Avr (AvrCommand (..), renderAvrCommand)
-import Heos.Connection.Framing (Pending (..), emptyPending, feedChunk)
+import Heos.Connection.Framing (readLines)
 import Heos.Device.Parameters (AvrConnectionParams (..))
 import Heos.Envelope.Avr (AvrResponse (..), decodeAvrLine)
-import Heos.Error (AvrError (..), ConnectionError (ConnectionLost, LineTooLong))
+import Heos.Error (AvrError (..), ConnectionError (ConnectionLost))
 import Heos.Logger (HasLogger (..), Logger (..), Severity (..), loggedDebug)
 import Heos.Time (toMicros)
 import Network.Socket (Family (AF_INET), HostAddress, SockAddr (SockAddrInet), Socket, SocketType (Stream))
 import Network.Socket qualified as S
-import Network.Socket.ByteString (recv, sendAll)
+import Network.Socket.ByteString (sendAll)
 import System.Timeout (timeout)
 
 -- | What ends a line on the telnet wire.
@@ -71,15 +69,9 @@ withAvr params hostAddr act = withAvrSocket params hostAddr $ \case
 avrReader :: AvrConnection -> IO Void
 avrReader conn = withErrHandle `finally` failAll
  where
-  withErrHandle = handle @IOException (const $ throwIO ConnectionLost) $ go emptyPending
-  go pending = do
-    chunk <- recv conn.socket conn.params.chunkLength
-    when (BS.null chunk) $ throwIO ConnectionLost
-    let (complete, pending') = feedChunk lineEnd pending chunk
-    when (pending'.size > conn.params.maxLineLength) $ throwIO LineTooLong
-    forM_ complete route
-    go pending'
-  route bs = do
+  chunkLen = conn.params.chunkLength
+  maxLen = conn.params.maxLineLength
+  withErrHandle = handle @IOException (const $ throwIO ConnectionLost) $ readLines lineEnd chunkLen maxLen conn.socket $ \bs -> do
     let avrResp = decodeAvrLine bs
     atomically $ writeTChan conn.linesChannel avrResp
   failAll = atomically $ writeTVar conn.alive False

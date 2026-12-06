@@ -3,7 +3,6 @@
 module Heos.Types.Player where
 
 import Data.Aeson (FromJSON (parseJSON), withObject, withText, (.:), (.:?))
-import Data.List (find)
 import Data.Text (Text)
 import Data.Text qualified as T
 import GHC.Generics (Generic)
@@ -46,8 +45,6 @@ instance ToParam PlayState where
     Play -> "play"
     Pause -> "pause"
     Stop -> "stop"
-parsePlayState :: Text -> Maybe PlayState
-parsePlayState t = find ((== t) . toParam) [minBound .. maxBound]
 
 data RepeatMode = RepeatAll | RepeatOne | RepeatOff deriving (Show, Eq, Enum, Bounded)
 instance ToParam RepeatMode where
@@ -55,8 +52,6 @@ instance ToParam RepeatMode where
     RepeatAll -> "on_all"
     RepeatOne -> "on_one"
     RepeatOff -> "off"
-parseRepeatMode :: Text -> Maybe RepeatMode
-parseRepeatMode t = find ((== t) . toParam) [minBound .. maxBound]
 
 newtype QueueId = QueueId Int
   deriving (Show, Eq)
