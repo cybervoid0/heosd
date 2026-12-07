@@ -212,8 +212,7 @@ sendOn sock props cmd = withMVar props.sendLock $ \_ -> do
 sendEventCommand :: HeosConnection -> Command a -> IO a
 sendEventCommand conn cmd = loggedInfo (loggerOf conn) (show cmd) $ sendOn conn.sockets.events conn.props cmd
 
--- | 'sendOn' over the commands socket, for callers outside this module:
---   a connection error comes back as a value, not as an exception.
+-- | Send a command via established HEOS connection
 sendCommand :: HeosConnection -> Command a -> IO a
 sendCommand conn cmd = loggedInfo (loggerOf conn) (show cmd) $ sendOn conn.sockets.commands conn.props cmd
 

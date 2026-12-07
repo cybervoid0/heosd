@@ -59,7 +59,7 @@ spec = describe "Heos.Operations" $ do
     -- Mute is a switch of its own on the device, not volume 0: the level
     -- survives it, and the device toggles it in one command.
     it "mute becomes player/toggle_mute, and does not set the volume" $ do
-      (_, cmds) <- withLive replyTo mute
+      (_, cmds) <- withLive replyTo toggleMute
       sent cmds `shouldBe` [("player/toggle_mute", "pid=1")]
 
     it "clearQueue becomes player/clear_queue for the configured player" $ do
