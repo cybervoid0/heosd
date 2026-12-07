@@ -13,7 +13,9 @@ import Data.IORef (newIORef, readIORef, writeIORef)
 import Data.List.NonEmpty qualified as NE
 import Data.Text qualified as T
 import Data.Void (absurd)
-import Heos.Connection (AvrConnection, ConnectionProps (..), ConnectionSockets (..), HeosConnection (..), subscribe, withAvr, withConnection)
+import Heos.Connection.Avr (AvrConnection, withAvr)
+import Heos.Connection.Heos (subscribe, withConnection)
+import Heos.Connection.Types (ConnectionProps (..), ConnectionSockets (..), HeosConnection (..))
 import Heos.Device.State (Catalogue (..), DeviceState (..), eventTracker, initialize)
 import Heos.Discovery (discover)
 import Heos.Error (CommandError, ConnectionError (..), DiscoveryError)

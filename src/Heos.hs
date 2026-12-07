@@ -1,7 +1,6 @@
 module Heos (
   module Heos.Command.Heos,
   module Heos.Command.Avr,
-  module Heos.Connection,
   module Heos.Envelope.Heos,
   module Heos.Envelope.Avr,
   module Heos.Error,
@@ -16,7 +15,6 @@ module Heos (
 
 import Heos.Command.Avr
 import Heos.Command.Heos
-import Heos.Connection
 import Heos.Device
 import Heos.Envelope.Avr
 import Heos.Envelope.Heos
