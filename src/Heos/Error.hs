@@ -36,9 +36,9 @@ instance Exception ConnectionError where
 
 data CommandError
   = -- | eid / text
-    Refused (Maybe Int) (Maybe Text) -- было HeosError: result=fail
-  | Unreadable Text -- было ProtocolError: ответ не разобрался
-  | NoReply -- было CommandTimeout
+    Refused (Maybe Int) (Maybe Text)
+  | Unreadable Text -- couldn't parse the reply
+  | NoReply -- command has timed out
   deriving (Show, Eq)
 instance Exception CommandError where
   displayException (Refused eid text) = "Heos device refused: " <> maybe "" T.unpack text <> maybe "" ((" eid=" <>) . show) eid

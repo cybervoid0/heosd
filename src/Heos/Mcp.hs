@@ -121,19 +121,19 @@ run d = \case
     pure . done $ queueText ((.qid) <$> playing) queue
   HeosPlayMusic{query, kind, mode} ->
     let placing = fromMaybe Replace mode
-     in withSource d kind $ \sid sk -> do
+     in withSource d kind $ \sid scid -> do
           -- Wake the amplifier before the search, not after: its relays
           -- take seconds, and the search runs meanwhile. Only when the
           -- music is to start now; queued music can wait.
           when (placing == Replace) (ensureOn d)
-          search d sid sk query >>= \case
+          search d sid scid query >>= \case
             [] -> pure . toolError $ nothingFound query
             best : _ -> do
               verb <- start d placing best.target
               pure . done $ verb <> describe best
   HeosSearch{query, kind} ->
-    withSource d kind $ \sid sk ->
-      search d sid sk query >>= \case
+    withSource d kind $ \sid scid ->
+      search d sid scid query >>= \case
         [] -> pure . done $ nothingFound query
         found -> pure . done . T.intercalate "\n" . map describe . take 10 $ found
   HeosTransport{action} ->
@@ -158,11 +158,11 @@ run d = \case
 
 -- | Search where the kind can be searched: the first signed-in source that
 --   offers it. None is a tool error: the agent cannot fix it by retrying.
-withSource :: Device -> Maybe Kind -> (H.SourceId -> H.SearchKind -> IO ToolResult) -> IO ToolResult
+withSource :: Device -> Maybe Kind -> (H.SourceId -> H.SearchCriteriaId -> IO ToolResult) -> IO ToolResult
 withSource dev kind act =
-  findSource dev sk >>= \case
+  whereToSearch dev sk >>= \case
     Nothing -> pure $ toolError "No signed-in music service on the player can search for that."
-    Just sid -> act sid sk
+    Just (sid, scid) -> act sid scid
  where
   sk = searchKind (fromMaybe Track kind)
 

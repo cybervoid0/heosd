@@ -2,7 +2,6 @@ module Heos.Operations (
   -- * Catalogue
   getPlayers,
   getSources,
-  getSearchable,
 
   -- * Playback
   getNowPlaying,
@@ -27,7 +26,7 @@ module Heos.Operations (
 
   -- * Search
   search,
-  findSource,
+  whereToSearch,
   searchable,
 
   -- * Queue
@@ -49,13 +48,12 @@ import Control.Monad (forM_, void, when)
 import Data.Map qualified as Map
 import Data.Maybe (isJust, listToMaybe, mapMaybe)
 import Data.Text (Text)
-import Data.Text qualified as T
 import Heos.Command.Avr (AvrCommand (..))
 import Heos.Command.Heos (Command (..))
 import Heos.Connection (HeosConnection (..), sendCommand)
 import Heos.Connection.Avr (sendAvrCommand)
 import Heos.Device (Catalogue (..), Device (..), DeviceState (..), LiveState (..))
-import Heos.Error (AvrError (..), CommandError (..))
+import Heos.Error (AvrError (..))
 import Heos.Types
 
 -- * Catalogue
@@ -67,10 +65,6 @@ getPlayers = readState (.catalogue.players)
 -- | All music sources, from the catalogue.
 getSources :: Device -> IO [MusicSource]
 getSources = readState (.catalogue.sources)
-
--- | Sources that can search for this kind: available, signed in, with a matching criterion.
-getSearchable :: Device -> SearchKind -> IO [SourceId]
-getSearchable dev kind = readState (\d -> searchable kind d.catalogue) dev
 
 -- * Playback
 
@@ -149,19 +143,17 @@ setMute dev state = voidCall dev (SetMute dev.heos.pid state)
 -- * Search
 
 -- | Search one source with the criterion its catalogue entry gives for the kind.
-search :: Device -> SourceId -> SearchKind -> Text -> IO [Found]
-search dev sid kind query = do
-  state <- readTVarIO dev.state
-  criteria <- orProtocol ("unknown source " <> T.pack (show sid)) (Map.lookup sid state.catalogue.criteria)
-  scid <- orProtocol ("source has no " <> T.pack (show kind) <> " search") (criterionFor kind criteria)
+search :: Device -> SourceId -> SearchCriteriaId -> Text -> IO [Found]
+search dev sid scid query = do
   results <- call dev (Search sid query scid Nothing)
   pure . mapMaybe (toFound sid) $ results
- where
-  orProtocol msg = maybe (throwIO (Unreadable msg)) pure
 
--- | The first source that can search for this kind; Unreadable when none can.
-findSource :: Device -> SearchKind -> IO (Maybe SourceId)
-findSource dev kind = listToMaybe <$> getSearchable dev kind
+-- | Принимает вид поиска (артист, альбом, трек) и возвращает, где и как
+--   искать: id первого доступного источника и id этого вида поиска на нём.
+--   Номера у источников свои: "Artist" на Tidal одно число, на Deezer другое.
+--   Nothing, если ни один источник так искать не умеет.
+whereToSearch :: Device -> SearchKind -> IO (Maybe (SourceId, SearchCriteriaId))
+whereToSearch dev kind = readState (listToMaybe . searchable kind . (.catalogue)) dev
 
 -- * Queue
 
@@ -225,11 +217,13 @@ call device = sendCommand device.heos
 voidCall :: Device -> Command a -> IO ()
 voidCall = (void .) . call
 
-searchable :: SearchKind -> Catalogue -> [SourceId]
+-- | Все источники, где сейчас можно искать этот вид, вместе с номером
+--   поиска на каждом: для треков на Tidal это (10, 3).
+searchable :: SearchKind -> Catalogue -> [(SourceId, SearchCriteriaId)]
 searchable kind cat =
-  [ s.sid
+  [ (s.sid, scid)
   | s <- cat.sources
   , s.available
   , isJust s.serviceUsername
-  , isJust (Map.lookup s.sid cat.criteria >>= criterionFor kind)
+  , Just scid <- [Map.lookup s.sid cat.criteria >>= criterionFor kind]
   ]

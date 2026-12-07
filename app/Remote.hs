@@ -84,9 +84,9 @@ trim = T.strip . T.pack
 -- | Search without naming the source: findSource picks it.
 findMany :: Device -> SearchKind -> Text -> IO [Found]
 findMany dev kind query =
-  findSource dev kind >>= \case
-    Just sourceId -> search dev sourceId kind query
-    Nothing -> pure []
+  whereToSearch dev kind >>= \case
+    Just (sourceId, scid) -> search dev sourceId scid query
+    Nothing -> pure mempty
 
 -- | The first result of findMany; Unreadable when nothing is found.
 findOne :: Device -> SearchKind -> Text -> IO Found

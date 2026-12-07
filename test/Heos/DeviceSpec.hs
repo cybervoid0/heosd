@@ -206,8 +206,8 @@ spec = do
   describe "searchable" $ do
     let tidal = source "Tidal" 10 True (Just "listener@example.com")
 
-    it "lists a source that is available, signed in and searchable by the kind" $
-      searchable TrackKind (catalogueWith [tidal] [(SourceId 10, trackAndAlbum)]) `shouldBe` [SourceId 10]
+    it "lists a source that is available, signed in and searchable by the kind, with its number for the kind" $
+      searchable TrackKind (catalogueWith [tidal] [(SourceId 10, trackAndAlbum)]) `shouldBe` [(SourceId 10, SearchCriteriaId 3)]
 
     it "leaves out a source that is not available" $
       searchable TrackKind (catalogueWith [source "Deezer" 5 False (Just "x")] [(SourceId 5, trackAndAlbum)]) `shouldBe` []
@@ -224,7 +224,15 @@ spec = do
     it "keeps the device's order when several qualify" $ do
       let qobuz = source "Qobuz" 30 True (Just "someone")
           both = [(SourceId 10, trackAndAlbum), (SourceId 30, trackAndAlbum)]
-      searchable AlbumKind (catalogueWith [qobuz, tidal] both) `shouldBe` [SourceId 30, SourceId 10]
+      map fst (searchable AlbumKind (catalogueWith [qobuz, tidal] both)) `shouldBe` [SourceId 30, SourceId 10]
+
+    -- The numbers are each source's own: "Album" is 2 on one service and
+    -- may be 7 on another, so the number travels with its source.
+    it "gives each source the number that source listed" $ do
+      let qobuz = source "Qobuz" 30 True (Just "someone")
+          own = [(SourceId 10, trackAndAlbum), (SourceId 30, [criterion "Album" 7])]
+      searchable AlbumKind (catalogueWith [tidal, qobuz] own)
+        `shouldBe` [(SourceId 10, SearchCriteriaId 2), (SourceId 30, SearchCriteriaId 7)]
 
   describe "initialize" $ do
     -- The order the vendor prescribes: events off first, so the state
@@ -647,7 +655,7 @@ spec = do
       reply <- startUpReplies
       (st, commands) <- withTrackerSeen params reply [bareEvent "sources_changed"] $ \state ->
         awaitCatalogue state ((== 11) . length . (.sources))
-      searchable TrackKind st.catalogue `shouldBe` [SourceId 10]
+      searchable TrackKind st.catalogue `shouldBe` [(SourceId 10, SearchCriteriaId 3)]
       map (fmap commandPath) commands
         `shouldBe` [(CommandsLane, "system/check_account"), (CommandsLane, "player/get_players"), (CommandsLane, "browse/get_music_sources")]
           <> replicate 11 (CommandsLane, "browse/get_search_criteria")

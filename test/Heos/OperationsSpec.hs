@@ -29,13 +29,17 @@ sent = map (\l -> (commandPath l, dropSeq (commandQuery l)))
  where
   dropSeq q = BS.intercalate "&" [p | p <- BC.split '&' q, not ("SEQUENCE=" `BS.isPrefixOf` p)]
 
--- A search that went through and found nothing: success, an empty payload.
-emptySearch :: ByteString
-emptySearch =
-  "{\"heos\": {\"command\": \"browse/search\", \"result\": \"success\", \"message\": \"sid=10&search=zzz&scid=3&returned=0&count=0\"}, \"payload\": []}\r\n"
-
 isUnreadable :: CommandError -> Bool
 isUnreadable = \case Unreadable _ -> True; _ -> False
+
+-- Tidal on the recorded device, and its own numbers for two kinds of
+-- search, as the search_criteria fixture lists them.
+tidal :: SourceId
+tidal = SourceId 10
+
+tracks, playlists :: SearchCriteriaId
+tracks = SearchCriteriaId 3
+playlists = SearchCriteriaId 6
 
 spec :: Spec
 spec = describe "Heos.Operations" $ do
@@ -135,15 +139,15 @@ spec = describe "Heos.Operations" $ do
     -- A reply the handler cannot make sense of is Unreadable, not a
     -- silent default: here the device answered the search without results.
     it "a reply without payload where one is expected is Unreadable" $
-      withLive replyTo (\d -> search d (SourceId 10) TrackKind "x") `shouldThrow` isUnreadable
+      withLive replyTo (\d -> search d tidal tracks "x") `shouldThrow` isUnreadable
 
   describe "search" $ do
-    -- Which sources can take the search is known since start-up too: from
-    -- the recorded catalogue only Tidal is available, signed in and lists
-    -- the criteria; TuneIn listed none.
-    it "getSearchable answers from the catalogue, without asking the device" $ do
-      (sids, cmds) <- withLive replyTo (\d -> (,) <$> getSearchable d TrackKind <*> getSearchable d PlaylistKind)
-      sids `shouldBe` ([SourceId 10], [SourceId 10])
+    -- Where a search can go is known since start-up: in the recorded
+    -- catalogue only Tidal is available, signed in and lists the criteria
+    -- (TuneIn listed none). Each kind gets Tidal's own number for it.
+    it "whereToSearch gives each kind its own number on the source" $ do
+      (places, cmds) <- withLive replyTo (\d -> (,) <$> whereToSearch d TrackKind <*> whereToSearch d PlaylistKind)
+      places `shouldBe` (Just (tidal, tracks), Just (tidal, playlists))
       cmds `shouldBe` []
 
     -- What broke live: the link came back while the device's online
@@ -151,58 +155,56 @@ spec = describe "Heos.Operations" $ do
     -- sources only, and the search kept saying "nothing can search" after
     -- Tidal was back. The catalogue changes while the device lives, so the
     -- answer is read from it on every call, not from start-up.
-    it "getSearchable follows a catalogue changed after start-up" $ do
+    it "whereToSearch follows a catalogue changed after start-up" $ do
       let offline c = c{sources = [s | s <- c.sources, s.sid /= SourceId 10]}
-      (sids, _) <- withLive replyTo $ \d -> do
+      (places, _) <- withLive replyTo $ \d -> do
         full <- getSources d
-        without <- withCatalogue offline d >>= (`getSearchable` TrackKind)
-        with <- withCatalogue (\c -> c{sources = full}) d >>= (`getSearchable` TrackKind)
+        without <- withCatalogue offline d >>= (`whereToSearch` TrackKind)
+        with <- withCatalogue (\c -> c{sources = full}) d >>= (`whereToSearch` TrackKind)
         pure (without, with)
-      sids `shouldBe` ([], [SourceId 10])
+      places `shouldBe` (Nothing, Just (tidal, tracks))
 
-    -- The criteria are in the catalogue since start-up: the search goes
-    -- straight to the device with the matching scid. A found song is played
+    -- The search goes straight to the device with the source and the
+    -- number it is given, nothing looked up on the way. A found song is played
     -- out of its album container (LIBALBUM-<album_id> on Tidal): the
     -- SEARCHED_TRACKS- container the spec describes the MODEL 60n rejects.
-    it "searches with the scid from the catalogue and returns playable tracks" $ do
+    it "searches the source with the number it is given and returns playable tracks" $ do
       results <- fixture "search_ok_computer.json"
       (found, cmds) <-
         withLive
           (scripted [("browse/search", results)])
-          (\d -> search d (SourceId 10) TrackKind "Ok Computer")
+          (\d -> search d tidal tracks "Ok Computer")
       sent cmds `shouldBe` [("browse/search", "sid=10&search=Ok Computer&scid=3")]
       length found `shouldBe` 50
       map (.target) found
         `shouldSatisfy` all (\case PlayTrack (SourceId 10) (ContainerId cid) _ -> "LIBALBUM-" `T.isPrefixOf` cid; _ -> False)
 
-    it "picks the scid the device gave for the kind, not a fixed number" $ do
+    -- The two halves together, the way the MCP tools use them: the kind
+    -- becomes the number the device listed for it (6 for playlists on
+    -- Tidal), not a fixed one.
+    it "a search by kind goes out with the number whereToSearch found" $ do
       results <- fixture "search_ok_computer.json"
       (_, cmds) <-
         withLive
           (scripted [("browse/search", results)])
-          (\d -> search d (SourceId 10) PlaylistKind "chill")
+          (\d -> whereToSearch d PlaylistKind >>= traverse (\(sid, scid) -> search d sid scid "chill"))
       map snd (sent cmds) `shouldBe` ["sid=10&search=chill&scid=6"]
 
-    it "fails with Unreadable, without searching, when the source has no such criterion" $ do
-      withLive replyTo (\d -> search d (SourceId 3) TrackKind "x") `shouldThrow` isUnreadable
-
-    it "fails with Unreadable, without searching, for a source the device does not list" $ do
-      withLive replyTo (\d -> search d (SourceId 99) TrackKind "x") `shouldThrow` isUnreadable
-
-  -- Picking the source for a search: the caller says what to look for,
-  -- the catalogue says where. The MCP tools and the remote both ask here.
-  describe "findSource" $ do
-    it "picks the source from the catalogue, without asking the device" $ do
-      (sid, cmds) <- withLive replyTo (`findSource` TrackKind)
-      sid `shouldBe` Just (SourceId 10)
+  -- Where to search: the caller says what to look for (a track), the
+  -- catalogue says where and how: the first source that can, and that
+  -- source's own number for the kind. For tracks on Tidal: 10 and 3.
+  describe "whereToSearch" $ do
+    it "picks the source and its number from the catalogue, without asking the device" $ do
+      (place, cmds) <- withLive replyTo (`whereToSearch` TrackKind)
+      place `shouldBe` Just (tidal, tracks)
       cmds `shouldBe` []
 
     -- Nothing to search with is an ordinary answer, not a broken reply:
     -- the caller says so in its own words.
     it "gives nothing when no source can search" $ do
       let noCriteria = withCatalogue (\c -> c{criteria = Map.empty})
-      (sid, cmds) <- withLive replyTo (noCriteria >=> (`findSource` TrackKind))
-      sid `shouldBe` Nothing
+      (place, cmds) <- withLive replyTo (noCriteria >=> (`whereToSearch` TrackKind))
+      place `shouldBe` Nothing
       cmds `shouldBe` []
 
   -- No telnet line: a power command fails with its own error, not with
