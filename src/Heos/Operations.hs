@@ -21,7 +21,7 @@ module Heos.Operations (
   setVolume,
   volumeUp,
   volumeDown,
-  mute,
+  toggleMute,
   setMute,
 
   -- * Search
@@ -133,8 +133,8 @@ volumeDown :: Device -> Int -> IO ()
 volumeDown dev vol = voidCall dev (VolumeDown dev.heos.pid vol)
 
 -- | Toggle mute: muted becomes unmuted and back. The level is kept.
-mute :: Device -> IO ()
-mute dev = voidCall dev (ToggleMute dev.heos.pid)
+toggleMute :: Device -> IO ()
+toggleMute dev = voidCall dev (ToggleMute dev.heos.pid)
 
 -- | Mute or unmute outright, whatever the state was: On silences, Off brings
 --   the sound back. The level is kept.

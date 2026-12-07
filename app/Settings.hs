@@ -24,9 +24,6 @@ import System.Exit (die)
 import System.FilePath ((</>))
 import System.IO (stderr)
 
-ds :: HttpConfig
-ds = defaultHttpConfig
-
 data AppSettings = AppSettings
   { deviceParams :: DeviceParams
   , httpConfig :: HttpConfig
@@ -46,18 +43,19 @@ loadConfig fp = do
 
 fromConfig :: Config -> Logger -> DeviceParams
 fromConfig cfg logger =
-  dp
+  devParams
     { heos =
-        dp.heos
-          { commandTimeout = maybe dp.heos.commandTimeout Seconds (dev >>= (.commandTimeout))
-          , heartbeatDelay = maybe dp.heos.heartbeatDelay Seconds (dev >>= (.heartbeatDelay))
-          , retryPolicy = maybe dp.heos.retryPolicy getRetryPolicy (dev >>= (.retry))
-          , account = cfg.account <|> dp.heos.account
-          , address = ((dev >>= (.address)) <&> toHostAddress . (.ipv4)) <|> dp.heos.address
+        devParams.heos
+          { commandTimeout = maybe devParams.heos.commandTimeout Seconds (dev >>= (.commandTimeout))
+          , heartbeatDelay = maybe devParams.heos.heartbeatDelay Seconds (dev >>= (.heartbeatDelay))
+          , retryPolicy = maybe devParams.heos.retryPolicy getRetryPolicy (dev >>= (.retry))
+          , account = cfg.account <|> devParams.heos.account
+          , address = ((dev >>= (.address)) <&> toHostAddress . (.ipv4)) <|> devParams.heos.address
           }
+    , avr = devParams.avr
     }
  where
-  dp = defaultParams logger
+  devParams = defaultParams logger
   dev = cfg.device
   getRetryPolicy (RetryConfig base cap) = (capDelay . toMicros) (Seconds cap) $ (exponentialBackoff . toMicros) (Seconds base)
 
@@ -65,8 +63,8 @@ serverConfig :: Config -> HttpConfig
 serverConfig cfg =
   let srv = cfg.server
    in defaultHttpConfig
-        { httpPort = fromMaybe ds.httpPort (srv >>= (.port))
-        , httpHost = maybe ds.httpHost T.unpack (srv >>= (.host))
+        { httpPort = fromMaybe defaultHttpConfig.httpPort (srv >>= (.port))
+        , httpHost = maybe defaultHttpConfig.httpHost T.unpack (srv >>= (.host))
         }
 
 loadSettings :: IO AppSettings

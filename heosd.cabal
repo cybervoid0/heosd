@@ -100,7 +100,6 @@ library
                       Heos.Device.State
                       Heos.Device.Parameters
                       Heos.Discovery
-                      Heos.Http
                       Heos.Json
                       Heos.Logger
                       Heos.Mcp
@@ -126,12 +125,10 @@ library
                   , stm
                   , aeson
                   , async
-                  , scotty
                   , mcp-server
                   , retry
                   , containers
                   , exceptions
-                  , deepseq
                   , time
                   
         
@@ -157,7 +154,6 @@ executable heosd
     build-depends:    heosd
                     , stm
                     , async
-                    , deepseq
                     , text
                     , aeson
                     , yaml
