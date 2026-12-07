@@ -1,6 +1,12 @@
 -- | The system side of the protocol (spec 4.1): the account, and the on/off
 --   switch that events, mute and the amplifier's power all share.
-module Heos.Types.System where
+module Heos.Types.System (
+  Account (..),
+  Credentials (..),
+  OnOff (..),
+  UpdateState,
+  parseUpdateState,
+) where
 
 import Data.Aeson (FromJSON)
 import Data.Text (Text)

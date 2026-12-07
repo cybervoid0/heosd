@@ -1,4 +1,7 @@
-module Heos.Command.Avr where
+module Heos.Command.Avr (
+  AvrCommand (..),
+  renderAvrCommand,
+) where
 
 import Data.ByteString (ByteString)
 import Data.Text (Text)

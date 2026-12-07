@@ -1,4 +1,15 @@
-module Heos.Logger where
+module Heos.Logger (
+  HasLogger (..),
+  Logger (..),
+  Severity (..),
+  capturing,
+  loggedInfo,
+  loggedDebug,
+  logged,
+  newLogger,
+  scoped,
+  timed,
+) where
 
 import Control.Concurrent (newMVar, withMVar)
 import Control.Exception (Exception (displayException), SomeException, throwIO, try)

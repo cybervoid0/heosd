@@ -1,4 +1,23 @@
-module Heos.Url where
+module Heos.Url (
+  KeyFailure (..),
+  UrlPair (..),
+  UrlParam (..),
+  UrlResponse (..),
+  decodeCommandUrl,
+  decodeQuery,
+  decodeValue,
+  lookupFlag,
+  lookupParam,
+  makeKey,
+  makeParamKey,
+  makePair,
+  renderCommandUrl,
+  renderProblem,
+  renderQuery,
+  renderUrlParams,
+  renderValue,
+  splitPair,
+) where
 
 import Control.Monad (unless, when)
 import Data.Char (isAlphaNum)

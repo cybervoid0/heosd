@@ -1,4 +1,9 @@
-module Heos.Device.Parameters where
+module Heos.Device.Parameters (
+  AvrConnectionParams (..),
+  DeviceParams (..),
+  HeosConnectionParams (..),
+  defaultParams,
+) where
 
 import Control.Retry (RetryPolicyM, capDelay, exponentialBackoff)
 import Heos.Logger (HasLogger (..), Logger)

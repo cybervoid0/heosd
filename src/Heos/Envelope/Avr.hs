@@ -1,4 +1,7 @@
-module Heos.Envelope.Avr where
+module Heos.Envelope.Avr (
+  AvrResponse (..),
+  decodeAvrLine,
+) where
 
 import Data.ByteString (ByteString)
 import Heos.Types (OnOff (..))

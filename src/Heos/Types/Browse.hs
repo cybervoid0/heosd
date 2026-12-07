@@ -1,7 +1,21 @@
 -- | The browse side of the protocol (spec 4.4): music sources, what can be
 --   searched in them, what a search returns, and what of that can be played
 --   or queued.
-module Heos.Types.Browse where
+module Heos.Types.Browse (
+  ContainerId (..),
+  Found (..),
+  MediaId (..),
+  MusicSource (..),
+  Playable (..),
+  QueueMode (..),
+  SearchCriteriaId (..),
+  SearchCriterion (..),
+  SearchKind (..),
+  SearchResult (..),
+  SourceId (..),
+  criterionFor,
+  toFound,
+) where
 
 import Control.Monad (guard)
 import Data.Aeson (FromJSON (parseJSON), withObject, (.:), (.:?))
