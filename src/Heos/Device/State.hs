@@ -1,4 +1,10 @@
-module Heos.Device.State where
+module Heos.Device.State (
+  Catalogue (..),
+  DeviceState (..),
+  LiveState (..),
+  eventTracker,
+  initialize,
+) where
 
 import Control.Concurrent.STM (TChan, TVar, atomically, modifyTVar', readTChan)
 import Control.Exception (Exception (displayException), handle, throwIO, try)

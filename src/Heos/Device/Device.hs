@@ -1,4 +1,8 @@
-module Heos.Device.Device where
+module Heos.Device.Device (
+  Device (..),
+  withSupervised,
+  reconnecting,
+) where
 
 import Control.Arrow ((>>>))
 import Control.Concurrent (threadDelay)
