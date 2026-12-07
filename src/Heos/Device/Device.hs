@@ -13,7 +13,7 @@ import Data.IORef (newIORef, readIORef, writeIORef)
 import Data.List.NonEmpty qualified as NE
 import Data.Text qualified as T
 import Data.Void (absurd)
-import Heos.Connection (AvrConnection, ConnectionProps (..), HeosConnection (..), getAddr, subscribe, withAvr, withConnection)
+import Heos.Connection (AvrConnection, ConnectionProps (..), ConnectionSockets (..), HeosConnection (..), subscribe, withAvr, withConnection)
 import Heos.Device.State (Catalogue (..), DeviceState (..), eventTracker, initialize)
 import Heos.Discovery (discover)
 import Heos.Error (CommandError, ConnectionError (..), DiscoveryError)
@@ -99,7 +99,7 @@ reconnecting params findAddr act = go
         finalLog = readTVarIO state >>= exitLog
     concurrent `finally` finalLog
    where
-    hostAddr = getAddr conn
+    hostAddr = conn.sockets.address
     exitLog st = logAt Info ("Disconnected from " <> showAddr conn.props.params.port hostAddr <> ": " <> T.unpack st.catalogue.player.model)
     initLog dev = do
       st <- readTVarIO dev.state

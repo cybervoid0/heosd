@@ -1,6 +1,15 @@
 {-# LANGUAGE StandaloneDeriving #-}
 
-module Heos.Command.Heos where
+module Heos.Command.Heos (
+  Command (..),
+  InputName (..),
+  QuickSelectId (..),
+  Range (..),
+  ServiceOption (..),
+  commandParts,
+  decodeReply,
+  renderCommand,
+) where
 
 import Control.Exception (throwIO)
 import Data.Aeson (parseJSON)
@@ -15,7 +24,7 @@ import Heos.Envelope.Heos (Envelope (..), decodePayload, fromMessage, getAccount
 import Heos.Error (CommandError (..))
 import Heos.ToParam (ToParam (..), fromParam, (.=), (.=?))
 import Heos.Types (Account (..), ContainerId, Credentials (..), GroupId, MediaId, MusicSource, OnOff, PlayState, Player, PlayerId, QueueId, QueueItem, QueueMode, RepeatMode, SearchCriteriaId, SearchCriterion, SearchResult, SourceId, Track, UpdateState, parseUpdateState)
-import Heos.Url (UrlPair (..), renderCommandUrl)
+import Heos.Url (UrlPair, renderCommandUrl)
 import Text.Read (readMaybe)
 
 -- Two parameters, not one value, so no ToParam: see AccountSignIn in commandParts.

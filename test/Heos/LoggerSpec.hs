@@ -12,7 +12,7 @@ import Data.Char (isDigit)
 import Data.Either (isLeft)
 import Data.IORef (modifyIORef', newIORef, readIORef)
 import Data.List (isInfixOf, sort)
-import Heos.Logger (Logger (..), Severity (..), capturing, logged, newLogger, scoped, timed)
+import Heos.Logger (Logger (..), Severity (..), capturing, logged, loggedDebug, loggedInfo, newLogger, scoped, timed)
 import System.Directory (getTemporaryDirectory, removeFile)
 import System.IO (Handle, hClose, openTempFile)
 import Test.Hspec
@@ -231,12 +231,12 @@ spec = do
   describe "logged" $ do
     it "returns what the action returns" $ do
       (spy, _) <- capturing
-      logged Info spy "get_volume" (pure (15 :: Int)) `shouldReturn` 15
+      loggedInfo spy "get_volume" (pure (15 :: Int)) `shouldReturn` 15
 
     it "runs the action exactly once" $ do
       (spy, _) <- capturing
       runs <- newIORef (0 :: Int)
-      logged Info spy "get_volume" (modifyIORef' runs (+ 1))
+      loggedInfo spy "get_volume" (modifyIORef' runs (+ 1))
       readIORef runs `shouldReturn` 1
 
     it "notes an action that went well once, at the level it was given, by its name" $
@@ -249,34 +249,34 @@ spec = do
 
     it "complains about a failure at Warn, whatever level it was given" $ do
       (spy, seen) <- capturing
-      logged Debug spy "set_volume" (throwIO (ErrorCall "no")) `shouldThrow` anyErrorCall
+      loggedDebug spy "set_volume" (throwIO (ErrorCall "no")) `shouldThrow` anyErrorCall
       map fst <$> seen `shouldReturn` [Warn]
 
     it "complains once about an action that failed, with its name and the reason" $ do
       (spy, seen) <- capturing
-      logged Info spy "set_volume" (throwIO (ErrorCall "level out of range")) `shouldThrow` anyErrorCall
+      loggedInfo spy "set_volume" (throwIO (ErrorCall "level out of range")) `shouldThrow` anyErrorCall
       entries <- seen
       length entries `shouldBe` 1
       entries `shouldSatisfy` all (\(sev, msg) -> sev >= Warn && "set_volume" `isInfixOf` msg && "level out of range" `isInfixOf` msg)
 
     it "hands the caller the very exception the action threw" $ do
       (spy, _) <- capturing
-      logged Info spy "set_volume" (throwIO (ErrorCall "level out of range")) `shouldThrow` errorCall "level out of range"
-      logged Info spy "read" (ioError (userError "boom")) `shouldThrow` anyIOException
+      loggedInfo spy "set_volume" (throwIO (ErrorCall "level out of range")) `shouldThrow` errorCall "level out of range"
+      loggedInfo spy "read" (ioError (userError "boom")) `shouldThrow` anyIOException
 
     it "runs the action once even when it fails" $ do
       (spy, _) <- capturing
       runs <- newIORef (0 :: Int)
-      logged Info spy "x" (modifyIORef' runs (+ 1) >> throwIO (ErrorCall "no")) `shouldThrow` anyErrorCall
+      loggedInfo spy "x" (modifyIORef' runs (+ 1) >> throwIO (ErrorCall "no")) `shouldThrow` anyErrorCall
       readIORef runs `shouldReturn` 1
 
     it "gives the same result and the same exception with the silent logger" $ do
-      logged Info mempty "get_volume" (pure (15 :: Int)) `shouldReturn` 15
-      logged Info mempty "set_volume" (throwIO (ErrorCall "no")) `shouldThrow` errorCall "no"
+      loggedInfo mempty "get_volume" (pure (15 :: Int)) `shouldReturn` 15
+      loggedInfo mempty "set_volume" (throwIO (ErrorCall "no")) `shouldThrow` errorCall "no"
 
     it "says how long a slow action took, in the line about it" $ do
       (spy, seen) <- capturing
-      logged Info spy "slow" (threadDelay 60000)
+      loggedInfo spy "slow" (threadDelay 60000)
       [(_, msg)] <- seen
       -- some number of at least two digits: 60 ms or more
       [w | w <- words msg, all isDigit w, length w >= 2] `shouldSatisfy` (not . null)

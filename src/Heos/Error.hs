@@ -1,4 +1,9 @@
-module Heos.Error where
+module Heos.Error (
+  AvrError (..),
+  ConnectionError (..),
+  CommandError (..),
+  DiscoveryError (..),
+) where
 
 import Control.Exception (Exception (..), IOException, SomeException)
 import Data.List.NonEmpty (NonEmpty)

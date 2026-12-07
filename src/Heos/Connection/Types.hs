@@ -1,4 +1,10 @@
-module Heos.Connection.Types where
+module Heos.Connection.Types (
+  ConnectionProps (..),
+  ConnectionSockets (..),
+  EitherEnvelope,
+  HeosConnection (..),
+  Waiting (..),
+) where
 
 import Control.Concurrent (MVar)
 import Control.Concurrent.STM (TChan, TMVar, TVar)
@@ -21,9 +27,6 @@ data ConnectionSockets = ConnectionSockets
   , events :: Socket
   , commands :: Socket
   }
-
-getAddr :: HeosConnection -> HostAddress
-getAddr conn = conn.sockets.address
 
 data Waiting = Waiting
   { path :: Text
@@ -57,7 +60,3 @@ data HeosConnection = HeosConnection
 
 instance HasLogger HeosConnection where
   loggerOf conn = loggerOf conn.props
-
--- | The parameters this connection was opened with.
-connectionParams :: HeosConnection -> HeosConnectionParams
-connectionParams conn = conn.props.params

@@ -1,6 +1,16 @@
 -- | The player side of the protocol (spec 4.2, groups 4.3): the player
 --   itself, how it plays, and what it plays.
-module Heos.Types.Player where
+module Heos.Types.Player (
+  GroupId (..),
+  Network (..),
+  Player (..),
+  PlayerId (..),
+  PlayState (..),
+  QueueId (..),
+  QueueItem (..),
+  RepeatMode (..),
+  Track (..),
+) where
 
 import Data.Aeson (FromJSON (parseJSON), withObject, withText, (.:), (.:?))
 import Data.Text (Text)
