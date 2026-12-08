@@ -13,6 +13,7 @@ import Data.Text qualified as T
 import Data.Yaml (FromJSON (..))
 import GHC.Generics (Generic)
 import Heos.Logger (Severity)
+import Heos.Time (Seconds)
 import Heos.Types.System (Credentials)
 import Text.Read (readMaybe)
 
@@ -50,9 +51,9 @@ instance FromJSON ServerConfig
 data DeviceConfig = DeviceConfig
   { address :: Maybe Address
   -- ^ skip discovery and connect here
-  , commandTimeout :: Maybe Double
+  , commandTimeout :: Maybe Seconds
   -- ^ seconds
-  , heartbeatDelay :: Maybe Double
+  , heartbeatDelay :: Maybe Seconds
   -- ^ seconds
   , retry :: Maybe RetryConfig
   , avr :: Maybe Bool

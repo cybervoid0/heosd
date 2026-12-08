@@ -16,9 +16,9 @@ module Heos.Envelope.Heos (
   getAccount,
 ) where
 
-import Control.Exception (throwIO)
 import Control.Monad (guard)
 import Data.Aeson.Types (FromJSON (..), Options (..), Value, defaultOptions, genericParseJSON, parseEither)
+import Data.Bifunctor (Bifunctor (first))
 import Data.Char (toLower)
 import Data.Maybe (fromMaybe)
 import Data.Text (Text)
@@ -86,16 +86,17 @@ classifyEnvelope env
   msg = fromMaybe "" env.heos.message
 
 -- the payload of a reply, decoded into whatever the operation returns
-decodePayload :: (FromJSON a) => Envelope -> IO a
+decodePayload :: (FromJSON a) => Envelope -> Either CommandError a
 decodePayload env = case env.payload of
-  Nothing -> throwIO (Unreadable "reply without payload")
-  Just v -> either (throwIO . Unreadable . T.pack) pure (parseEither parseJSON v)
+  Nothing -> Left (Unreadable "reply without payload")
+  Just v -> first (Unreadable . T.pack) (parseEither parseJSON v)
 
 -- a value from the reply's message: "pid=…&key=15" -> 15
-fromMessage :: Text -> (Text -> Maybe a) -> Envelope -> IO a
-fromMessage key parse env = maybe unreadable pure $ env.heos.message >>= lookupParam key . decodeQuery >>= parse
+fromMessage :: Text -> (Text -> Maybe a) -> Envelope -> Either CommandError a
+fromMessage key parse env = maybe (Left unreadable) Right res
  where
-  unreadable = throwIO (Unreadable ("no " <> key <> " in " <> T.pack (show env.heos.message)))
+  res = env.heos.message >>= lookupParam key . decodeQuery >>= parse
+  unreadable = Unreadable ("no " <> key <> " in " <> T.pack (show env.heos.message))
 
 getAccount :: Envelope -> Maybe Account
 getAccount env = Account <$> (env.heos.message >>= (go . decodeQuery))

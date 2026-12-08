@@ -46,8 +46,8 @@ fromConfig cfg logger =
   devParams
     { heos =
         devParams.heos
-          { commandTimeout = maybe devParams.heos.commandTimeout Seconds (dev >>= (.commandTimeout))
-          , heartbeatDelay = maybe devParams.heos.heartbeatDelay Seconds (dev >>= (.heartbeatDelay))
+          { commandTimeout = fromMaybe devParams.heos.commandTimeout (dev >>= (.commandTimeout))
+          , heartbeatDelay = fromMaybe devParams.heos.heartbeatDelay (dev >>= (.heartbeatDelay))
           , retryPolicy = maybe devParams.heos.retryPolicy getRetryPolicy (dev >>= (.retry))
           , account = cfg.account <|> devParams.heos.account
           , address = ((dev >>= (.address)) <&> toHostAddress . (.ipv4)) <|> devParams.heos.address
@@ -65,6 +65,9 @@ serverConfig cfg =
    in defaultHttpConfig
         { httpPort = fromMaybe defaultHttpConfig.httpPort (srv >>= (.port))
         , httpHost = maybe defaultHttpConfig.httpHost T.unpack (srv >>= (.host))
+        , -- Запрос с заголовком Origin (его шлёт браузер) получает 403; без него
+          -- (Claude Code, curl) проходит. Так страница в браузере не достучится до демона.
+          httpAllowedOrigins = Just []
         }
 
 loadSettings :: IO AppSettings

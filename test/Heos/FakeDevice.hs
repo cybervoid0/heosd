@@ -32,7 +32,7 @@ module Heos.FakeDevice (
 
 import Control.Concurrent.Async (withAsync)
 import Control.Concurrent.STM (atomically, modifyTVar', newTVarIO, readTVarIO)
-import Control.Exception (bracket)
+import Control.Exception (bracket, throwIO)
 import Control.Monad (forM_, unless, void)
 import Control.Retry (constantDelay)
 import Data.Aeson (FromJSON, eitherDecodeFileStrict)
@@ -200,10 +200,9 @@ recordedCatalogue = do
 
 -- The payload of a recorded reply, decoded.
 recorded :: (FromJSON a) => FilePath -> IO a
-recorded file =
-  eitherDecodeFileStrict @Envelope ("test/fixtures/responses" </> file)
-    >>= either fail pure
-    >>= decodePayload
+recorded file = do
+  env <- eitherDecodeFileStrict @Envelope ("test/fixtures/responses" </> file) >>= either fail pure
+  either throwIO pure (decodePayload env)
 
 -- | 'withFakeDevice' without a telnet line: for everything that talks to
 --   the HEOS side only.

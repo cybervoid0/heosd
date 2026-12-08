@@ -208,7 +208,7 @@ sendOn sock props cmd = withMVar props.sendLock $ \_ -> do
 
     case (env.heos.result, env.heos.message) of
       (Just Fail, mbMsg) -> throwIO (findError (fromMaybe "" mbMsg))
-      _ -> decodeReply env cmd
+      _ -> either throwIO pure $ decodeReply env cmd
 
 sendEventCommand :: HeosConnection -> Command a -> IO a
 sendEventCommand conn cmd = loggedInfo (loggerOf conn) (show cmd) $ sendOn conn.sockets.events conn.props cmd
