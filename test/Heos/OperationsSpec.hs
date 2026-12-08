@@ -6,28 +6,14 @@
 module Heos.OperationsSpec (spec) where
 
 import Control.Monad ((>=>))
-import Data.ByteString (ByteString)
-import Data.ByteString qualified as BS
-import Data.ByteString.Char8 qualified as BC
 import Data.Map qualified as Map
 import Data.Text qualified as T
-import Heos.Device (Catalogue (..), Device)
+import Heos.Device (Catalogue (..))
 import Heos.Error (AvrError (..), CommandError (..))
-import Heos.FakeDevice (commandPath, commandQuery, failReply, fixture, replyTo, scripted, withCatalogue, withFakeDevice)
+import Heos.FakeDevice (failReply, fixture, replyTo, scripted, sent, withCatalogue, withLive)
 import Heos.Operations
 import Heos.Types
 import Test.Hspec
-
--- Run the operations over a device whose HEOS side answers with `reply`.
--- No telnet line: the HEOS operations never touch it.
-withLive :: (ByteString -> ByteString) -> (Device -> IO a) -> IO (a, [ByteString])
-withLive = withFakeDevice Nothing
-
--- The commands the device saw, as (path, query without SEQUENCE).
-sent :: [ByteString] -> [(ByteString, ByteString)]
-sent = map (\l -> (commandPath l, dropSeq (commandQuery l)))
- where
-  dropSeq q = BS.intercalate "&" [p | p <- BC.split '&' q, not ("SEQUENCE=" `BS.isPrefixOf` p)]
 
 isUnreadable :: CommandError -> Bool
 isUnreadable = \case Unreadable _ -> True; _ -> False

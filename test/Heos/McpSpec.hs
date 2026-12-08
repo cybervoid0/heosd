@@ -12,7 +12,6 @@ import Data.Aeson.Key qualified as Key
 import Data.Aeson.KeyMap qualified as KM
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
-import Data.ByteString.Char8 qualified as BC
 import Data.List (isPrefixOf)
 import Data.Map qualified as Map
 import Data.Text (Text)
@@ -20,7 +19,8 @@ import Data.Text qualified as T
 import Heos.Device (Catalogue (..), Device)
 import Heos.Device qualified as D (LiveState (..))
 import Heos.Error (ConnectionError (..))
-import Heos.FakeDevice (commandPath, commandQuery, failReply, fixture, replyTo, scripted, withCatalogue, withFakeDevice, withLiveState)
+import Heos.FakeAmp (replyingWith, statefulAmp, withAmp)
+import Heos.FakeDevice (commandPath, emptySearch, failReply, fixture, replyTo, scripted, sent, withCatalogue, withFakeDevice, withLive, withLiveState)
 import Heos.Logger (Severity (..), capturing)
 import Heos.Mcp
 import Heos.Operations (getSources)
@@ -49,27 +49,17 @@ callJson dev name args =
 call :: HeosTool -> Device -> IO ToolResult
 call tool dev = handleTool mempty (pure dev) anonymousContext tool
 
-withLive :: (ByteString -> ByteString) -> (Device -> IO a) -> IO (a, [ByteString])
-withLive = withFakeDevice Nothing
-
 -- The device as the tracker leaves it after mute=on came in.
 mutedDevice :: Device -> IO Device
 mutedDevice = withLiveState (\l -> l{D.muted = On})
-
--- The commands the device saw, as (path, query without SEQUENCE).
-sent :: [ByteString] -> [(ByteString, ByteString)]
-sent = map (\l -> (commandPath l, dropSeq (commandQuery l)))
- where
-  dropSeq q = BS.intercalate "&" [p | p <- BC.split '&' q, not ("SEQUENCE=" `BS.isPrefixOf` p)]
 
 -- What the tool said back, all text blocks together.
 said :: ToolResult -> Text
 said r = T.concat [t | ContentText t <- r.toolResultContent]
 
--- A search that went through and found nothing.
-emptySearch :: ByteString
-emptySearch =
-  "{\"heos\": {\"command\": \"browse/search\", \"result\": \"success\", \"message\": \"sid=10&search=zzz&scid=3&returned=0&count=0\"}, \"payload\": []}\r\n"
+-- A HEOS side that answers the search with these results.
+searchReplying :: ByteString -> ByteString -> ByteString
+searchReplying results = scripted [("browse/search", results)]
 
 -- The recorded queue of 75 tracks: three Thievery Corporation albums
 -- first, Nightmares on Wax last.
@@ -350,6 +340,37 @@ spec = describe "Heos.Mcp" $ do
       (result, cmds) <- withLive replyTo (call (HeosVolume Nothing Nothing (Just False)))
       said result `shouldBe` "Sound on. Volume 15."
       sent cmds `shouldBe` [("player/set_mute", "pid=1&state=off")]
+
+  -- heos_play_music wakes the amplifier before it searches: the relays take
+  -- some fifteen seconds, the search two of them, and so the search runs
+  -- while the amplifier wakes. The play itself asks once more and finds it on.
+  describe "heos_play_music wakes the amplifier before the search" $ do
+    it "switches it on, then searches and plays" $ do
+      amp <- statefulAmp Off
+      found <- searchReplying <$> fixture "search_ok_computer.json"
+      ((result, cmds), lines') <- withAmp (replyingWith amp) $ \conn ->
+        withFakeDevice (Just conn) found (call (HeosPlayMusic "Ok Computer" Nothing Nothing))
+      result.toolResultIsError `shouldBe` False
+      lines' `shouldBe` ["PW?", "PWON", "PW?"]
+      map commandPath cmds `shouldBe` ["browse/search", "browse/add_to_queue"]
+
+    -- The price of waking first: when nothing is found, the amplifier is on
+    -- for nothing. Fifteen seconds now against an amplifier left on.
+    it "has switched it on even when the search finds nothing" $ do
+      amp <- statefulAmp Off
+      let nothing = searchReplying emptySearch
+      ((result, _), lines') <- withAmp (replyingWith amp) $ \conn ->
+        withFakeDevice (Just conn) nothing (call (HeosPlayMusic "zzz" Nothing Nothing))
+      result.toolResultIsError `shouldBe` True
+      lines' `shouldBe` ["PW?", "PWON"]
+
+    -- Music put in the queue does not play yet: no reason to wake anything.
+    it "leaves it alone when the music only goes to the queue" $ do
+      amp <- statefulAmp Off
+      found <- searchReplying <$> fixture "search_ok_computer.json"
+      (_, lines') <- withAmp (replyingWith amp) $ \conn ->
+        withFakeDevice (Just conn) found (call (HeosPlayMusic "Ok Computer" Nothing (Just Append)))
+      lines' `shouldBe` []
 
   describe "failures" $ do
     it "no device yet is a tool error that says to try again" $ do

@@ -198,7 +198,9 @@ test-suite heosd-test
                       Heos.AvrSpec
                       Heos.McpSpec
                       Heos.LoggerSpec
+                      Heos.FramingSpec
                       Heos.FakeDevice
+                      Heos.FakeAmp
 
     build-tool-depends: hspec-discover:hspec-discover
 

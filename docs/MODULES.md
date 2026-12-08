@@ -209,15 +209,16 @@ HEOS-соединение это два сокета, как советует п
 | спек | что проверяет |
 | -- | -- |
 | `UrlSpec`, `CommandSpec`, `EnvelopeSpec`, `PayloadSpec` | протокол: строки, команды, разбор ответов и записанных ответов аппарата |
-| `ConnectionSpec` | HEOS-соединение: читатель, отправка, `findBox`, разрезание на строки |
+| `FramingSpec` | разрезание потока байт на строки: `splitLines`, `feedChunk` |
+| `ConnectionSpec` | HEOS-соединение: читатель, отправка, `findBox` |
 | `AvrSpec` | telnet-линия и питание |
 | `DeviceSpec` | старт, вход в аккаунт, `eventTracker`, `searchable` |
 | `ReconnectSpec` | `reconnecting`: обрывы и повторы |
 | `OperationsSpec` | операции: что уходит на провод и что читается из состояния |
-| `McpSpec` | инструменты: ответы и ошибки словами |
+| `McpSpec` | инструменты: ответы и ошибки словами, включение усилителя перед поиском |
 | `DiscoverySpec`, `LoggerSpec` | поиск в сети, журнал |
 
-`FakeDevice` это помощник, а не спек: поддельный аппарат на паре сокетов.
+`FakeDevice` и `FakeAmp` это помощники, а не спеки. `FakeDevice` — поддельный аппарат на паре сокетов и всё общее для спеков (`withLive`, `sent`, `complaints`, `bounded`, `freePort`). `FakeAmp` — поддельный усилитель на telnet-линии (`withAmp`, `statefulAmp`).
 Библиотека говорит с ним через настоящее соединение. Записанные ответы
 живого аппарата лежат в `test/fixtures/`.
 

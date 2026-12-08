@@ -23,7 +23,7 @@ import Heos.Connection.Types (ConnectionSockets (..), HeosConnection (..))
 import Heos.Device.Parameters (HeosConnectionParams (..))
 import Heos.Device (Catalogue (..), DeviceState (..), LiveState (..), eventTracker, initialize)
 import Heos.Error (CommandError (..))
-import Heos.FakeDevice (answeringWith, commandPath, commandQuery, failReply, fixture, messageReply, scripted)
+import Heos.FakeDevice (answeringWith, commandPath, commandQuery, complaints, dropSeq, eventLine, failReply, fixture, messageReply, scripted)
 import Heos.Logger (Severity (..), capturing)
 import Heos.Operations (searchable)
 import Heos.Time (Seconds (..))
@@ -115,15 +115,6 @@ withStartUp reply = withFake reply (\conn _ -> initialize conn)
 signedIn :: HeosConnectionParams
 signedIn = HeosConnectionParams{commandTimeout = Seconds 1, heartbeatDelay = Seconds 3600, maxLineLength = 64 * 1024, port = 1255, retryPolicy = constantDelay 10000, account = Just Credentials{login = "listener@example.com", password = "secret"}, address = Nothing, logger = mempty}
 
--- The query without its SEQUENCE number.
-dropSeq :: ByteString -> ByteString
-dropSeq q = BS.intercalate "&" [p | p <- BC.split '&' q, not ("SEQUENCE=" `BS.isPrefixOf` p)]
-
--- Wire format of an event: one JSON object per line, "\r\n" at the end.
-eventLine :: ByteString -> ByteString -> ByteString
-eventLine name msg =
-  "{\"heos\": {\"command\": \"event/" <> name <> "\", \"message\": \"" <> msg <> "\"}}\r\n"
-
 -- The tracker's state before any event: a known live state, and an empty
 -- catalogue, so a re-read one is told apart from it.
 initial :: DeviceState
@@ -192,11 +183,6 @@ trackAndAlbum = [criterion "Track" 3, criterion "Album" 2]
 -- severity that mentions the text.
 said :: Severity -> String -> [(Severity, String)] -> Bool
 said sev text = any (\(s, msg) -> s == sev && text `isInfixOf` msg)
-
--- The complaints: what was logged at Warn or above. The tests here do not
--- tell a warning from an error; that line is the library's to draw.
-complaints :: [(Severity, String)] -> [String]
-complaints entries = [msg | (sev, msg) <- entries, sev >= Warn]
 
 spec :: Spec
 spec = do

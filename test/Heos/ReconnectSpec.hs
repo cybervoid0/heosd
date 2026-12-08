@@ -15,7 +15,7 @@ import Heos.Connection.Heos (sendCommand)
 import Heos.Device (Device (..), DeviceState (..), LiveState (..), reconnecting, withSupervised)
 import Heos.Device.Parameters (AvrConnectionParams (..), DeviceParams (..), HeosConnectionParams (..))
 import Heos.Error (CommandError (..), ConnectionError (..), DiscoveryError (..))
-import Heos.FakeDevice (answeringWith, failReply, fixture, messageReply, playerInfoLine, playersLine)
+import Heos.FakeDevice (answeringWith, bounded, complaints, failReply, fixture, freePort, holding, loopback, messageReply, playerInfoLine, playersLine)
 import Heos.FakeDevice qualified as Fake
 import Heos.Logger (Logger, Severity (..), capturing)
 
@@ -38,11 +38,8 @@ import Network.Socket (
   listen,
   setSocketOption,
   socket,
-  tupleToHostAddress,
  )
-import Network.Socket.ByteString (recv)
 import System.IO.Error (eofErrorType, isEOFError, mkIOError)
-import System.Timeout (timeout)
 import Test.Hspec
 
 -- These tests go through real TCP on the loopback interface, because the
@@ -53,9 +50,6 @@ import Test.Hspec
 -- Since stage 23 moved into Device, every connection also runs the
 -- start-up sequence and opens the telnet line, so the fake device here
 -- answers the start-up queries and a fake amplifier accepts telnet.
-
-loopback :: HostAddress
-loopback = tupleToHostAddress (127, 0, 0, 1)
 
 -- A listening socket on the given port (0: picked by the OS). Plays the
 -- receiver: the test accepts connections on it, answers, closes them,
@@ -89,20 +83,10 @@ withAmpThat handler k = withDeviceOn defaultPort $ \port srv -> do
         forkIO (void (try @IOException (handler n sock)) `finally` close sock)
   withAsync (forever serveOne) $ \_ -> k port
 
--- Hold the telnet socket until the daemon hangs up.
-holding :: Socket -> IO ()
-holding sock = void (recv sock 1024)
-
 -- A HEOS device on a port picked by the OS, with the amplifier beside it.
 -- Hands the parameters to reach both and the listening socket.
 withDevice :: (DeviceParams -> Socket -> IO a) -> IO a
 withDevice k = withAmp $ \amp -> withDeviceOn defaultPort $ \port srv -> k (paramsFor port amp) srv
-
--- A port nobody listens on: picked by the OS and released again, so a
--- connect to it is refused at once. (A bound socket that does not listen
--- would not do: macOS drops the connect instead of refusing it.)
-freePort :: IO PortNumber
-freePort = withDeviceOn defaultPort (\port _ -> pure port)
 
 -- Parameters for a device on these ports. The tests check that the next
 -- attempt happens, not how long it waits, hence the 10 ms policy.
@@ -187,10 +171,6 @@ serveWith reply = serveLanes reply reply
 serveLanes :: (ByteString -> ByteString) -> (ByteString -> ByteString) -> Socket -> IO ()
 serveLanes replyEvents replyCommands srv = withBoth srv (answerLanes replyEvents replyCommands)
 
--- A reconnect loop that never finds its way out would hang the suite.
-bounded :: IO a -> IO a
-bounded io = timeout 5000000 io >>= maybe (fail "timed out after 5 s") pure
-
 -- An address source that answers from a script, one answer per call, and
 -- keeps answering the last one. Left is a search that found nothing. Also
 -- reports how many times it was asked.
@@ -214,11 +194,6 @@ counting = do
 -- only the HEOS side has: that is what tells GHC which record this is.
 loggingTo :: Logger -> DeviceParams -> DeviceParams
 loggingTo spy = withHeos (\h -> h{logger = spy, heartbeatDelay = h.heartbeatDelay})
-
--- What was logged at Warn or above. The tests do not tell a warning from
--- an error; that line is the library's to draw.
-complaints :: [(Severity, String)] -> [String]
-complaints entries = [msg | (sev, msg) <- entries, sev >= Warn]
 
 -- What was logged at Info or above: what the daemon reports at the
 -- default level, HEOS commands included.

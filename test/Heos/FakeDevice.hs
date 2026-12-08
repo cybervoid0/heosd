@@ -18,12 +18,22 @@ module Heos.FakeDevice (
   cachedState,
   withCatalogue,
   withLiveState,
+  withLive,
+  sent,
+  dropSeq,
+  emptySearch,
+  eventLine,
+  complaints,
+  loopback,
+  freePort,
+  bounded,
+  holding,
 ) where
 
 import Control.Concurrent.Async (withAsync)
 import Control.Concurrent.STM (atomically, modifyTVar', newTVarIO, readTVarIO)
 import Control.Exception (bracket)
-import Control.Monad (forM_, unless)
+import Control.Monad (forM_, unless, void)
 import Control.Retry (constantDelay)
 import Data.Aeson (FromJSON, eitherDecodeFileStrict)
 import Data.ByteString (ByteString)
@@ -38,11 +48,28 @@ import Heos.Connection.Types (ConnectionSockets (..), HeosConnection (..))
 import Heos.Device (Catalogue (..), Device (..), DeviceState (..), LiveState (..))
 import Heos.Device.Parameters (HeosConnectionParams (..))
 import Heos.Envelope.Heos (Envelope, decodePayload)
+import Heos.Logger (Severity (..))
 import Heos.Time (Seconds (..))
 import Heos.Types (OnOff (..), PlayState (..), PlayerId (..), SourceId (..))
-import Network.Socket (Family (AF_UNIX), Socket, SocketType (Stream), close, socketPair, tupleToHostAddress)
+import Network.Socket (
+  Family (AF_INET, AF_UNIX),
+  HostAddress,
+  PortNumber,
+  SockAddr (SockAddrInet),
+  Socket,
+  SocketType (Stream),
+  bind,
+  close,
+  defaultPort,
+  defaultProtocol,
+  getSocketName,
+  socket,
+  socketPair,
+  tupleToHostAddress,
+ )
 import Network.Socket.ByteString (recv, sendAll)
 import System.FilePath ((</>))
+import System.Timeout (timeout)
 
 lineEnd :: ByteString
 lineEnd = "\r\n"
@@ -139,7 +166,7 @@ withFakeDevice avr reply act =
       let record line = atomically (modifyTVar' seen (line :))
       withAsync (answering (const (pure ())) devEvents) $ \_ ->
         withAsync (answeringWith reply record devCommands) $ \_ -> do
-          let sockets = ConnectionSockets (tupleToHostAddress (127, 0, 0, 1)) ourEvents ourCommands
+          let sockets = ConnectionSockets loopback ourEvents ourCommands
           result <- runConnection params sockets $ \props ->
             act Device{heos = HeosConnection{pid = PlayerId 1, sockets, props}, avr, state}
           commands <- reverse <$> readTVarIO seen
@@ -177,3 +204,55 @@ recorded file =
   eitherDecodeFileStrict @Envelope ("test/fixtures/responses" </> file)
     >>= either fail pure
     >>= decodePayload
+
+-- | 'withFakeDevice' without a telnet line: for everything that talks to
+--   the HEOS side only.
+withLive :: (ByteString -> ByteString) -> (Device -> IO a) -> IO (a, [ByteString])
+withLive = withFakeDevice Nothing
+
+-- | The commands the device saw, as (path, query without SEQUENCE):
+--   "heos://player/set_volume?pid=1&level=7&SEQUENCE=3" becomes
+--   ("player/set_volume", "pid=1&level=7").
+sent :: [ByteString] -> [(ByteString, ByteString)]
+sent = map (\l -> (commandPath l, dropSeq (commandQuery l)))
+
+-- | "pid=1&level=7&SEQUENCE=3" -> "pid=1&level=7"
+dropSeq :: ByteString -> ByteString
+dropSeq q = BS.intercalate "&" [p | p <- BC.split '&' q, not ("SEQUENCE=" `BS.isPrefixOf` p)]
+
+-- | A search that went through and found nothing.
+emptySearch :: ByteString
+emptySearch =
+  "{\"heos\": {\"command\": \"browse/search\", \"result\": \"success\", \"message\": \"sid=10&search=zzz&scid=3&returned=0&count=0\"}, \"payload\": []}\r\n"
+
+-- | An event as the device sends it: one JSON object per line, "\r\n" at
+--   the end. @eventLine "player_volume_changed" "pid=1&level=20"@.
+eventLine :: ByteString -> ByteString -> ByteString
+eventLine name msg =
+  "{\"heos\": {\"command\": \"event/" <> name <> "\", \"message\": \"" <> msg <> "\"}}\r\n"
+
+-- | What was logged at Warn or above. The tests do not tell a warning from
+--   an error; that line is the library's to draw.
+complaints :: [(Severity, String)] -> [String]
+complaints entries = [msg | (sev, msg) <- entries, sev >= Warn]
+
+loopback :: HostAddress
+loopback = tupleToHostAddress (127, 0, 0, 1)
+
+-- | A port nobody listens on: picked by the OS and released again, so a
+--   connect to it is refused at once.
+freePort :: IO PortNumber
+freePort = bracket (socket AF_INET Stream defaultProtocol) close $ \srv -> do
+  bind srv (SockAddrInet defaultPort loopback)
+  getSocketName srv >>= \case
+    SockAddrInet port _ -> pure port
+    other -> fail ("not an IPv4 address: " <> show other)
+
+-- | A test that waits for something that never comes would hang the suite;
+--   fail it after five seconds instead.
+bounded :: IO a -> IO a
+bounded io = timeout 5000000 io >>= maybe (fail "timed out after 5 s") pure
+
+-- | Hold the socket until the other side hangs up.
+holding :: Socket -> IO ()
+holding sock = void (recv sock 1024)

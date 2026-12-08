@@ -9,6 +9,7 @@ import Data.List.NonEmpty (NonEmpty (..), toList)
 import Data.Word (Word8)
 import GHC.Clock (getMonotonicTime)
 import Heos.Discovery
+import Heos.FakeDevice (loopback)
 import Network.Socket (
   Family (AF_INET),
   HostAddress,
@@ -165,6 +166,3 @@ withUdp k = bracket (socket AF_INET Datagram defaultProtocol) close $ \sock -> d
   case address of
     SockAddrInet port _ -> k sock port
     other -> fail ("not an IPv4 address: " <> show other)
-
-loopback :: HostAddress
-loopback = tupleToHostAddress (127, 0, 0, 1)
