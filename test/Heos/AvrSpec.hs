@@ -2,48 +2,23 @@ module Heos.AvrSpec (spec) where
 
 import Control.Concurrent (newEmptyMVar, putMVar, readMVar, threadDelay)
 import Control.Concurrent.Async (concurrently, wait, withAsync)
-import Control.Concurrent.STM (TVar, atomically, modifyTVar', newTVarIO, readTVarIO, stateTVar, writeTVar)
-import Control.Exception (bracket, try)
-import Control.Monad (forM_, forever, unless, void)
-import Data.ByteString (ByteString)
-import Data.ByteString qualified as BS
+import Control.Concurrent.STM (atomically, newTVarIO, stateTVar)
+import Control.Exception (try)
+import Control.Monad (forever, void)
 import Data.ByteString.Char8 qualified as BC
 import Data.List (isInfixOf, isPrefixOf)
 import Data.Maybe (isJust)
 import Heos.Command.Avr (AvrCommand (..), renderAvrCommand)
-import Heos.Connection.Avr (AvrConnection, sendAvrCommand, withAvr)
+import Heos.Connection.Avr (sendAvrCommand, withAvr)
 import Heos.Device.Parameters (AvrConnectionParams (..))
 import Heos.Error (AvrError (..), ConnectionError (..))
 import Heos.Envelope.Avr (AvrResponse (..), decodeAvrLine)
-import Heos.Device (Device)
-import Heos.FakeDevice (commandPath, fixture, replyTo, scripted, withFakeDevice)
-import Heos.Mcp (HeosTool (..), Mode (..), handleTool)
+import Heos.FakeAmp (Script, ampParams, poweredAmp, replying, replyingWith, statefulAmp, withAmp, withAmpLoggingTo)
+import Heos.FakeDevice (bounded, commandPath, complaints, freePort, holding, loopback, replyTo, withFakeDevice)
 import Heos.Operations (getPower, play, playAll, turnOff)
 import Heos.Logger (Logger, Severity (..), capturing)
-import Heos.Time (Seconds (..))
 import Heos.Types (ContainerId (..), OnOff (..), Playable (..), SourceId (..))
-import MCP.Server (ToolResult (..), anonymousContext)
-import Network.Socket (
-  Family (AF_INET),
-  HostAddress,
-  PortNumber,
-  SockAddr (SockAddrInet),
-  Socket,
-  SocketOption (ReuseAddr),
-  SocketType (Stream),
-  accept,
-  bind,
-  close,
-  defaultPort,
-  defaultProtocol,
-  getSocketName,
-  listen,
-  setSocketOption,
-  socket,
-  tupleToHostAddress,
- )
 import Network.Socket.ByteString (recv, sendAll)
-import System.Timeout (timeout)
 import Test.Hspec
 
 -- The telnet side of the amplifier: ASCII lines ending in "\r", no
@@ -51,92 +26,6 @@ import Test.Hspec
 -- replies. These tests run a fake amplifier on the loopback interface and
 -- talk to it through 'withAvr', so the port comes from the OS and the
 -- timeout from the test.
-
-loopback :: HostAddress
-loopback = tupleToHostAddress (127, 0, 0, 1)
-
--- Short enough to fail a test rather than hang it; the device answers at
--- once when it answers at all.
-paramsFor :: PortNumber -> AvrConnectionParams
-paramsFor port = AvrConnectionParams{port, requestTimeout = Seconds 0.2, maxLineLength = 1024, chunkLength = 256, logger = mempty}
-
--- What the amplifier does with its end of the socket once the daemon has
--- connected. Gets the log to record what the daemon sent.
-type Script = TVar [ByteString] -> Socket -> IO ()
-
--- Answer each command line with what the function returns; an empty
--- answer is silence. Runs until the daemon hangs up.
-replyingWith :: (ByteString -> IO ByteString) -> Script
-replyingWith reply seen sock = go ""
- where
-  go rest = do
-    chunk <- recv sock 1024
-    unless (BS.null chunk) $ do
-      let pieces = BC.split '\r' (rest <> chunk)
-      forM_ (init pieces) $ \line -> do
-        atomically $ modifyTVar' seen (line :)
-        answer <- reply line
-        unless (BS.null answer) $ sendAll sock answer
-      go (last pieces)
-
-replying :: (ByteString -> ByteString) -> Script
-replying reply = replyingWith (pure . reply)
-
--- The amplifier as the daemon finds it when the power state is `pw`:
--- answers the question and echoes a change of state. Stateless: the
--- question is always answered with `pw`.
-poweredAmp :: OnOff -> ByteString -> ByteString
-poweredAmp pw = \case
-  "PW?" -> statusLine pw
-  "PWON" -> statusLine On
-  "PWSTANDBY" -> statusLine Off
-  _ -> ""
-
-statusLine :: OnOff -> ByteString
-statusLine On = "PWON\r"
-statusLine Off = "PWSTANDBY\r"
-
--- The same amplifier, but it remembers the state it was switched to.
-statefulAmp :: OnOff -> IO (ByteString -> IO ByteString)
-statefulAmp initial = do
-  power <- newTVarIO initial
-  pure $ \case
-    "PW?" -> statusLine <$> readTVarIO power
-    "PWON" -> statusLine On <$ atomically (writeTVar power On)
-    "PWSTANDBY" -> statusLine Off <$ atomically (writeTVar power Off)
-    _ -> pure ""
-
--- An amplifier on the loopback interface, port picked by the OS. Runs the
--- script on the accepted socket and the action over 'withAvr' to it.
--- Returns the action's result and the lines the amplifier received.
-withAmp :: Script -> (AvrConnection -> IO a) -> IO (a, [ByteString])
-withAmp = withAmpLoggingTo mempty
-
--- 'withAmp' with the connection writing its log to this logger.
-withAmpLoggingTo :: Logger -> Script -> (AvrConnection -> IO a) -> IO (a, [ByteString])
-withAmpLoggingTo spy script act = bracket (socket AF_INET Stream defaultProtocol) close $ \srv -> do
-  setSocketOption srv ReuseAddr 1
-  bind srv (SockAddrInet defaultPort loopback)
-  listen srv 1
-  port <- portOf <$> getSocketName srv
-  seen <- newTVarIO []
-  withAsync (bracket (fst <$> accept srv) close (script seen)) $ \amp -> do
-    result <- withAvr (paramsFor port){logger = spy} loopback (maybe (fail "the telnet line did not open") act)
-    wait amp
-    sent <- reverse <$> readTVarIO seen
-    pure (result, sent)
- where
-  portOf (SockAddrInet port _) = port
-  portOf other = error ("not an IPv4 address: " <> show other)
-
--- A port nobody listens on: picked by the OS and released again, so a
--- connect to it is refused at once.
-freePort :: IO PortNumber
-freePort = bracket (socket AF_INET Stream defaultProtocol) close $ \srv -> do
-  bind srv (SockAddrInet defaultPort loopback)
-  getSocketName srv >>= \case
-    SockAddrInet port _ -> pure port
-    other -> fail ("not an IPv4 address: " <> show other)
 
 -- The daemon's shape: one thread holds the line open (the supervisor's),
 -- commands come from another (the server's). Opens the line to the
@@ -156,33 +45,6 @@ commandFromOutside spy script cmd = do
 -- Keep the line until something from outside ends it.
 holdForever :: IO ()
 holdForever = forever (threadDelay maxBound)
-
--- A reader that misses the hang-up would hold the line for good; fail the
--- test instead of hanging the suite.
-bounded :: IO a -> IO a
-bounded io = timeout 2000000 io >>= maybe (fail "timed out after 2 s") pure
-
--- Hold the socket until the daemon hangs up.
-holding :: Socket -> IO ()
-holding sock = void (recv sock 1024)
-
--- What was logged at Warn or above. The tests do not tell a warning from
--- an error; that line is the library's to draw.
-complaints :: [(Severity, String)] -> [String]
-complaints entries = [msg | (sev, msg) <- entries, sev >= Warn]
-
--- One tool call over the device, the way the server makes it.
-playMusic :: HeosTool -> Device -> IO ToolResult
-playMusic tool dev = handleTool mempty (pure dev) anonymousContext tool
-
--- A HEOS side that answers the search with these results.
-searchReplying :: ByteString -> ByteString -> ByteString
-searchReplying results = scripted [("browse/search", results)]
-
--- A search that went through and found nothing.
-emptySearch :: ByteString
-emptySearch =
-  "{\"heos\": {\"command\": \"browse/search\", \"result\": \"success\", \"message\": \"sid=10&search=zzz&scid=3&returned=0&count=0\"}, \"payload\": []}\r\n"
 
 spec :: Spec
 spec = do
@@ -283,7 +145,7 @@ spec = do
     it "hands over no connection, and complains with the address, when the telnet port is closed" $ do
       (spy, seen) <- capturing
       port <- freePort
-      opened <- withAvr (paramsFor port){logger = spy} loopback (pure . isJust)
+      opened <- withAvr (ampParams port){logger = spy} loopback (pure . isJust)
       opened `shouldBe` False
       said <- complaints <$> seen
       said `shouldSatisfy` any (\msg -> "127.0.0.1" `isInfixOf` msg && show port `isInfixOf` msg)
@@ -375,37 +237,6 @@ spec = do
         withFakeDevice (Just conn) replyTo play
       sent `shouldBe` ["PW?"]
       map commandPath cmds `shouldBe` ["player/set_play_state"]
-
-  -- heos_play_music wakes the amplifier before it searches: the relays take
-  -- some fifteen seconds, the search two of them, and so the search runs
-  -- while the amplifier wakes. The play itself asks once more and finds it on.
-  describe "heos_play_music wakes the amplifier before the search" $ do
-    it "switches it on, then searches and plays" $ do
-      amp <- statefulAmp Off
-      found <- searchReplying <$> fixture "search_ok_computer.json"
-      ((result, cmds), sent) <- withAmp (replyingWith amp) $ \conn ->
-        withFakeDevice (Just conn) found (playMusic (HeosPlayMusic "Ok Computer" Nothing Nothing))
-      result.toolResultIsError `shouldBe` False
-      sent `shouldBe` ["PW?", "PWON", "PW?"]
-      map commandPath cmds `shouldBe` ["browse/search", "browse/add_to_queue"]
-
-    -- The price of waking first: when nothing is found, the amplifier is on
-    -- for nothing. Fifteen seconds now against an amplifier left on.
-    it "has switched it on even when the search finds nothing" $ do
-      amp <- statefulAmp Off
-      let nothing = searchReplying emptySearch
-      ((result, _), sent) <- withAmp (replyingWith amp) $ \conn ->
-        withFakeDevice (Just conn) nothing (playMusic (HeosPlayMusic "zzz" Nothing Nothing))
-      result.toolResultIsError `shouldBe` True
-      sent `shouldBe` ["PW?", "PWON"]
-
-    -- Music put in the queue does not play yet: no reason to wake anything.
-    it "leaves it alone when the music only goes to the queue" $ do
-      amp <- statefulAmp Off
-      found <- searchReplying <$> fixture "search_ok_computer.json"
-      (_, sent) <- withAmp (replyingWith amp) $ \conn ->
-        withFakeDevice (Just conn) found (playMusic (HeosPlayMusic "Ok Computer" Nothing (Just Append)))
-      sent `shouldBe` []
  where
   noisy = \case
     "PW?" -> "MV45\rSITUNER\rPWON\r"
