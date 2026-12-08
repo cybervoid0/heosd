@@ -64,8 +64,8 @@ instance FromJSON DeviceConfig
 
 -- | Exponential backoff between connection attempts, in seconds.
 data RetryConfig = RetryConfig
-  { base :: Double
-  , cap :: Double
+  { base :: Seconds
+  , cap :: Seconds
   }
   deriving (Show, Eq, Generic)
 

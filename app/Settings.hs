@@ -12,7 +12,6 @@ import Heos (
   DeviceParams (..),
   HeosConnectionParams (..),
   Logger (..),
-  Seconds (Seconds),
   Severity (..),
   defaultParams,
   newLogger,
@@ -59,7 +58,7 @@ fromConfig cfg logger =
   avrEnabled = fromMaybe True (cfg.device >>= (.avr))
   devParams = defaultParams logger
   dev = cfg.device
-  getRetryPolicy (RetryConfig base cap) = (capDelay . toMicros) (Seconds cap) $ (exponentialBackoff . toMicros) (Seconds base)
+  getRetryPolicy (RetryConfig base cap) = (capDelay . toMicros) cap $ (exponentialBackoff . toMicros) base
 
 serverConfig :: Config -> HttpConfig
 serverConfig cfg =
