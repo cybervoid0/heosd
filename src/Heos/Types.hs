@@ -7,13 +7,8 @@ module Heos.Types (
   module Heos.Types.System,
   module Heos.Types.Player,
   module Heos.Types.Browse,
-  module Heos.Device.Parameters,
-  trueFalse,
-  yesNo,
 ) where
 
-import Heos.Device.Parameters
-import Heos.Json (trueFalse, yesNo)
 import Heos.Types.Browse
 import Heos.Types.Player
 import Heos.Types.System

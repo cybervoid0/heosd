@@ -350,13 +350,13 @@
 
   <div class="wrap">
     <h1>Архитектура heosd</h1>
-    <p class="lede">Как heosd устроен сейчас: от команды в терминале до усилителя и обратно, и что происходит, когда
-      связь рвётся. Подписи слева — части роадмапа.</p>
+    <p class="lede">Как heosd устроен сейчас: от просьбы агента до усилителя и обратно, и что происходит, когда
+      связь рвётся. Подписи слева — части роадмапа. Список модулей по слоям — в <code>docs/MODULES.md</code>.</p>
 
     <figure>
       <div class="scroll">
         <svg class="arch" viewBox="0 0 1000 1080" role="img"
-          aria-label="Слоистая схема heosd. Пульт в терминале, а позже MCP-клиенты, получают устройство через супервизор. Супервизор держит ячейку Down или Up Device и переподключается сам. Операции из Heos.Operations — обычные функции над Device: чтение из каталога и кэша без сети, команды через соединение, питание по телнету. Heos.Device держит одну связь: поиск адреса, повтор с backoff, start-up и tracker событий. Соединение открывает два сокета на порт 1255, у каждого свой reader и heartbeat; питание идёт по телнету на порт 23. Протокол — чистый код без IO.">
+          aria-label="Слоистая схема heosd. MCP-клиенты приходят по HTTP в сервер, сервер получает устройство через супервизор. Консольный пульт написан, но сейчас не запускается. Супервизор держит ячейку Down или Up Device и переподключается сам. Операции из Heos.Operations — обычные функции над Device: чтение из состояния без сети, команды через соединение, питание по телнету. Heos.Device держит одну связь: поиск адреса, повтор с backoff, start-up и eventTracker. Соединение открывает два сокета на порт 1255, у каждого свой reader и heartbeat; питание идёт по телнету на порт 23. Протокол — код, которому не нужна сеть.">
           <defs>
             <marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7"
               orient="auto-start-reverse">
@@ -373,11 +373,11 @@
           <rect x="744" y="40" width="22" height="13" rx="3" class="box" />
           <text x="776" y="51" class="t-sub">код с IO</text>
           <rect x="744" y="60" width="22" height="13" rx="3" class="pure-box" />
-          <text x="776" y="71" class="t-sub">чистый код, без IO</text>
+          <text x="776" y="71" class="t-sub">протокол: сеть не нужна</text>
           <rect x="744" y="80" width="22" height="13" rx="3" class="todo-box" />
-          <text x="776" y="91" class="t-sub">ещё не написано</text>
+          <text x="776" y="91" class="t-sub">написано, но отключено</text>
           <line x1="744" y1="106" x2="766" y2="106" class="edge dash" />
-          <text x="776" y="110" class="t-sub">путь, которого ещё нет</text>
+          <text x="776" y="110" class="t-sub">путь, который отключён</text>
 
           <!-- подписи частей -->
           <text x="24" y="50" class="t-part">СНАРУЖИ</text>
@@ -391,29 +391,29 @@
 
           <!-- снаружи -->
           <rect x="150" y="20" width="250" height="52" rx="6" class="box" />
-          <text x="164" y="42" class="t-name">Ты в терминале</text>
-          <text x="164" y="60" class="t-sub">пульт: on, &gt;, pt Ok Computer…</text>
+          <text x="164" y="42" class="t-name">Hermes, Claude Desktop</text>
+          <text x="164" y="60" class="t-sub">любой MCP-клиент</text>
           <rect x="420" y="20" width="280" height="52" rx="6" class="todo-box" />
-          <text x="434" y="42" class="t-name todo">Hermes, Claude Desktop</text>
-          <text x="434" y="60" class="t-sub">любой MCP-клиент · этап 35</text>
+          <text x="434" y="42" class="t-name todo">Ты в терминале</text>
+          <text x="434" y="60" class="t-sub">пульт: on, &gt;, pt Ok Computer…</text>
 
           <line x1="275" y1="72" x2="275" y2="117" class="edge" marker-end="url(#ah)" />
-          <text x="283" y="99" class="t-edge">строка</text>
+          <text x="283" y="99" class="t-edge">MCP · HTTP</text>
           <line x1="560" y1="72" x2="560" y2="117" class="edge dash" marker-end="url(#ah)" />
-          <text x="568" y="99" class="t-edge">MCP · HTTP</text>
+          <text x="568" y="99" class="t-edge">строка</text>
 
           <!-- часть 6 -->
           <rect x="150" y="120" width="250" height="56" rx="6" class="box" />
-          <text x="164" y="142" class="t-mod">app/Remote</text>
-          <text x="164" y="161" class="t-sub">строка → сценарий · печатает ошибки</text>
+          <text x="164" y="142" class="t-mod">app/Server · Heos.Mcp</text>
+          <text x="164" y="161" class="t-sub">инструмент → операции · ответ словами</text>
           <rect x="420" y="120" width="280" height="56" rx="6" class="todo-box" />
-          <text x="434" y="142" class="t-mod todo">Heos.Mcp · Http</text>
-          <text x="434" y="161" class="t-sub">заготовки: инструменты MCP</text>
+          <text x="434" y="142" class="t-mod todo">app/Remote</text>
+          <text x="434" y="161" class="t-sub">стенд: строка → операции · не в Main</text>
 
           <!-- настройки и лог -->
           <rect x="730" y="128" width="250" height="48" rx="6" class="box" />
           <text x="744" y="148" class="t-mod">app/Settings</text>
-          <text x="744" y="166" class="t-sub">config.yaml → DeviceParams</text>
+          <text x="744" y="166" class="t-sub">config.yaml → параметры и адрес HTTP</text>
           <line x1="855" y1="176" x2="855" y2="217" class="edge" marker-end="url(#ah)" />
           <text x="863" y="202" class="t-edge">создаёт</text>
           <polyline points="730,160 715,160 715,250 703,250" class="edge" marker-end="url(#ah)" />
@@ -422,10 +422,10 @@
           <rect x="730" y="220" width="250" height="72" rx="6" class="box" />
           <text x="744" y="242" class="t-mod">Heos.Logger</text>
           <text x="744" y="261" class="t-sub">едет в параметрах каждого слоя</text>
-          <text x="744" y="279" class="t-sub">Info команды, Debug heartbeat, Warn сбои</text>
+          <text x="744" y="279" class="t-sub">Info команды · Warn сбои</text>
 
           <line x1="275" y1="176" x2="275" y2="217" class="edge" marker-end="url(#ah)" />
-          <text x="283" y="202" class="t-edge">getDevice перед каждой командой</text>
+          <text x="283" y="202" class="t-edge">getDevice перед каждым вызовом</text>
           <line x1="560" y1="176" x2="560" y2="217" class="edge dash" marker-end="url(#ah)" />
 
           <!-- супервизор -->
@@ -457,7 +457,7 @@
           <text x="164" y="486" class="t-sub">→ sendCommand</text>
           <rect x="380" y="430" width="145" height="66" rx="6" class="box" />
           <text x="394" y="452" class="t-mod">чтение</text>
-          <text x="394" y="470" class="t-sub">каталог и кэш</text>
+          <text x="394" y="470" class="t-sub">из состояния</text>
           <text x="394" y="486" class="t-sub">без сети</text>
           <rect x="535" y="430" width="165" height="66" rx="6" class="box" />
           <text x="549" y="452" class="t-mod">питание</text>
@@ -465,11 +465,11 @@
           <text x="549" y="486" class="t-sub">Nothing — ошибка</text>
 
           <line x1="257" y1="496" x2="257" y2="537" class="edge" marker-end="url(#ah)" />
-          <text x="265" y="522" class="t-edge">кэш и линия из Device</text>
+          <text x="265" y="522" class="t-edge">состояние и линии из Device</text>
 
           <!-- одна связь -->
           <rect x="150" y="540" width="380" height="175" rx="8" class="group-io" />
-          <text x="164" y="563" class="t-mod">Heos.Device</text>
+          <text x="164" y="563" class="t-mod">Heos.Device · Device и State</text>
           <text x="164" y="580" class="t-sub">одна связь: от подключения до обрыва</text>
           <rect x="165" y="595" width="170" height="50" rx="5" class="box" />
           <text x="179" y="616" class="t-name">reconnecting</text>
@@ -481,8 +481,8 @@
           <text x="179" y="676" class="t-name">findAddr</text>
           <text x="179" y="693" class="t-sub">конфиг или Discovery</text>
           <rect x="350" y="655" width="170" height="50" rx="5" class="box" />
-          <text x="364" y="676" class="t-name">tracker</text>
-          <text x="364" y="693" class="t-sub">события → кэш</text>
+          <text x="364" y="676" class="t-name">eventTracker</text>
+          <text x="364" y="693" class="t-sub">события → состояние</text>
 
           <line x1="250" y1="715" x2="250" y2="747" class="edge" marker-end="url(#ah)" />
           <text x="258" y="738" class="t-edge">команды</text>
@@ -518,7 +518,7 @@
           <!-- протокол: часть 1 -->
           <rect x="730" y="430" width="250" height="400" rx="8" class="pure-group" />
           <text x="744" y="454" class="t-pure-h">Протокол</text>
-          <text x="744" y="471" class="t-sub">часть 1 · чистый код, без IO</text>
+          <text x="744" y="471" class="t-sub">часть 1 · строки ⇄ типы, без сети</text>
 
           <rect x="744" y="486" width="222" height="58" rx="5" class="pure-box" />
           <text x="758" y="508" class="t-mod">Heos.Url</text>
@@ -534,7 +534,7 @@
 
           <rect x="744" y="690" width="222" height="58" rx="5" class="pure-box" />
           <text x="758" y="712" class="t-mod">Connection.Framing</text>
-          <text x="758" y="730" class="t-sub">строки из потока байтов</text>
+          <text x="758" y="730" class="t-sub">строки из потока · readLines</text>
 
           <rect x="744" y="758" width="222" height="58" rx="5" class="pure-box" />
           <text x="758" y="780" class="t-mod">Heos.Types</text>
@@ -563,33 +563,37 @@
           <text x="686" y="1053" class="t-sub" text-anchor="end">в домашней сети, по Wi-Fi</text>
         </svg>
       </div>
-      <figcaption>Команда идёт сверху вниз. Сервер (сейчас пульт, потом MCP) запускается один раз и живёт всю
-        программу. Связь с усилителем — сменная деталь: её держит супервизор, а сервер видит её только через
-        <code>getDevice</code>. Бирюзовое — чистый код без IO, проверяется без сети. Пунктир — путь, которого ещё нет.
-        В тестах подменяется только аппарат: <code>FakeDevice</code> отвечает на другом конце пары сокетов, а всё выше
-        работает по-настоящему.</figcaption>
+      <figcaption>Просьба идёт сверху вниз. Сервер MCP запускается один раз и живёт всю программу. Связь с усилителем —
+        сменная деталь: её держит супервизор, а сервер видит её только через <code>getDevice</code>. Бирюзовое —
+        протокол: ему не нужна сеть, он проверяется на записанных ответах. Пунктир — консольный пульт: он написан и
+        собирается, но <code>Main</code> его сейчас не запускает. В тестах подменяется только аппарат:
+        <code>FakeDevice</code> отвечает на другом конце пары сокетов, а всё выше работает по-настоящему.</figcaption>
     </figure>
 
-    <h2>Путь одной команды</h2>
+    <h2>Путь одной просьбы</h2>
     <ol class="trace">
-      <li><span>Ты набираешь в пульте <code>pt Ok Computer</code>.</span></li>
-      <li><span>Пульт вызывает <code>getDevice</code>. В ячейке <code>Up dev</code>, и устройство приходит сразу. Если
-          там <code>Down</code>, пульт ждёт до 5 секунд, а не дождавшись, получает <code>Unavailable</code> и печатает
-          «No connection to the amplifier…».</span></li>
-      <li><span>Пульт зовёт операции из <code>Heos.Operations</code> с этим <code>dev</code>:
-          <code>getSearchable</code> берёт из каталога источники с поиском по трекам, <code>search</code> ищет в
-          первом.</span></li>
-      <li><span><code>search</code> находит в каталоге критерий поиска, собирает <code>Command</code>
-          <code>Search</code> и вызывает <code>sendCommand</code>.</span></li>
-      <li><span><code>sendCommand</code> берёт следующий номер, кладёт коробочку в карту ожидающих и под замком
+      <li><span>Агент вызывает инструмент <code>heos_play_music</code> с запросом «Ok Computer» и видом
+          <code>track</code>.</span></li>
+      <li><span><code>handleTool</code> вызывает <code>getDevice</code>. В ячейке <code>Up dev</code>, и устройство
+          приходит сразу. Если там <code>Down</code>, вызов ждёт до 5 секунд, а не дождавшись, получает
+          <code>Unavailable</code>, и агент читает «The player is not reachable right now; heosd is
+          reconnecting…».</span></li>
+      <li><span><code>whereToSearch</code> смотрит в состояние и отвечает, где и как искать треки: источник 10 (Tidal)
+          и его номер поиска по трекам, 3. Аппарат при этом не спрашивают. Если искать негде, агент получает ошибку
+          инструмента, и на провод ничего не уходит.</span></li>
+      <li><span><code>ensureOn</code> по телнету включает усилитель, если он выключен: реле щёлкают несколько секунд,
+          поиск идёт тем временем.</span></li>
+      <li><span><code>search</code> собирает <code>Command</code> <code>Search</code> и вызывает
+          <code>sendCommand</code>. Тот берёт следующий номер, кладёт коробочку в карту ожидающих и под замком
           отправляет строку в сокет команд:
           <code class="wire">heos://browse/search?sid=10&amp;search=Ok Computer&amp;scid=3&amp;SEQUENCE=7</code></span>
       </li>
-      <li><span><code>reader</code> режет поток на строки. Pending с «command under process» выбрасывает, ответ с
-          <code>SEQUENCE=7</code> кладёт в коробочку номер 7, и <code>sendCommand</code> возвращает его. Нет ответа за 5
-          секунд — <code>NoReply</code>.</span></li>
-      <li><span>Пульт печатает находку и вызывает <code>playItem</code>: <code>AddTrackToQueue</code> идёт тем же путём.
-          На уровне Info каждая команда оставляет в логе строку с временем выполнения.</span></li>
+      <li><span><code>reader</code> режет поток на строки. «Command under process» выбрасывает, ответ с
+          <code>SEQUENCE=7</code> кладёт в коробочку номер 7, и <code>sendCommand</code> возвращает его. Отказ аппарата
+          становится <code>Refused</code>, нет ответа за 5 секунд — <code>NoReply</code>.</span></li>
+      <li><span>Первая находка уходит в <code>playItem</code>: <code>AddTrackToQueue</code> идёт тем же путём. Агент
+          получает «Playing Ok Computer by …». Каждый вызов инструмента и каждая команда оставляют в логе строку на
+          уровне Info с временем выполнения.</span></li>
     </ol>
 
     <h2>Когда связь рвётся</h2>
@@ -602,10 +606,10 @@
       </li>
       <li><span><code>reconnecting</code> пишет «Link dropped: …» и начинает новый круг с первой задержки: ищет адрес,
           подключается, при неудаче пишет «Reconnect: …» и ждёт по backoff: 1 с, 2 с, 4 с… до минуты.</span></li>
-      <li><span>Пока в ячейке <code>Down</code>, пульт на каждую команду ждёт до 5 секунд и печатает, что связи нет. Сам
-          пульт не перезапускается.</span></li>
+      <li><span>Пока в ячейке <code>Down</code>, каждый вызов инструмента ждёт до 5 секунд и отвечает агенту, что связи
+          нет и стоит повторить. Сам сервер не перезапускается.</span></li>
       <li><span>Подключились: start-up заново (проверка аккаунта, вход только если устройство разлогинено, каталог, снимок состояния, подписка на события), в логе
-          «Connected to …», в ячейке <code>Up</code> с новым <code>Device</code>. Следующая команда пульта уходит уже по
+          «Connected to …», в ячейке <code>Up</code> с новым <code>Device</code>. Следующий вызов уходит уже по
           нему.</span></li>
       <li><span>Если порт 23 отказал, <code>withAvr</code> пишет «AVR: cannot connect to …» и отдаёт
           <code>Nothing</code>. HEOS работает, а команды питания отвечают <code>AvrUnavailable</code>.</span></li>
@@ -613,10 +617,11 @@
 
     <h2>Кто работает одновременно</h2>
     <ul class="plain">
-      <li><strong>Сервер</strong> — пульт: читает строки и выполняет команды.</li>
+      <li><strong>Сервер</strong> MCP: принимает вызовы инструментов по HTTP и выполняет операции.</li>
       <li><strong>Супервизор</strong>: пока связь жива, спит; при обрыве переподключается.</li>
-      <li><strong>tracker</strong>: ждёт события и обновляет кэш: громкость и состояние берёт прямо из события, за треком
-        идёт командой <code>GetNowPlayingMedia</code>.</li>
+      <li><strong>eventTracker</strong>: ждёт события и обновляет состояние. Громкость и play/pause берёт прямо из
+        события, за треком идёт командой <code>GetNowPlayingMedia</code>, а на <code>sources_changed</code> и
+        <code>user_changed</code> перечитывает каталог целиком.</li>
       <li><strong>reader</strong> и <strong>heartbeat</strong>, по паре на каждый из двух сокетов. Упал любой — упала
         вся связь.</li>
       <li><strong>reader телнета</strong>: один на порт 23, раздаёт строки усилителя ждущей команде. Обрыв порта 23 —
@@ -626,9 +631,10 @@
     <h2>Три границы</h2>
     <div class="bounds">
       <div class="bound pure">
-        <h3>Протокол без IO</h3>
+        <h3>Протокол без сети</h3>
         <p>Всё в бирюзовой рамке только превращает строки в типы и обратно. Сеть ему не нужна, поэтому тесты гоняются на
-          фикстурах за доли секунды.</p>
+          записанных ответах за доли секунды. IO в нём два: исключение при неразборчивом ответе и общий цикл чтения
+          сокета <code>readLines</code>.</p>
       </div>
       <div class="bound">
         <h3>Ячейка</h3>
@@ -642,10 +648,13 @@
       </div>
     </div>
 
-    <h2>Что ещё не написано</h2>
+    <h2>Что дальше</h2>
     <ul class="plain">
-      <li>Этап 35: MCP по HTTP, сервер над тем же <code>getDevice</code>. Обработчики будут в <code>App</code>
-        (<code>ReaderT Env IO</code>, заготовка в <code>app/App.hs</code>).</li>
+      <li>Этап 35b, просьбы агента: потолок громкости, играть найденное по идентификатору вместо повторного поиска,
+        отвечать «играет» только когда заиграло, менять очередь, таймер сна.</li>
+      <li>Этапы 35a и 35c: перемотка по UPnP и история прослушивания.</li>
+      <li>Часть 7: корректное завершение, ручка здоровья, переезд на домашний сервер. Подробности — в
+        <code>docs/ROADMAP.md</code>.</li>
     </ul>
   </div>
 

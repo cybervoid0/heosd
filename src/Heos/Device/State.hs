@@ -17,6 +17,7 @@ import Data.Void (Void)
 import Heos.Command.Heos (Command (..))
 import Heos.Connection.Heos (sendCommand, sendEventCommand)
 import Heos.Connection.Types (ConnectionProps (..), HeosConnection (..))
+import Heos.Device.Parameters (HeosConnectionParams (..))
 import Heos.Envelope.Heos (HeosEvent (..))
 import Heos.Error (CommandError (..), ConnectionError (..))
 import Heos.Logger
