@@ -91,7 +91,7 @@ withDevice k = withAmp $ \amp -> withDeviceOn defaultPort $ \port srv -> k (para
 -- Parameters for a device on these ports. The tests check that the next
 -- attempt happens, not how long it waits, hence the 10 ms policy.
 paramsFor :: PortNumber -> PortNumber -> DeviceParams
-paramsFor port amp = DeviceParams{heos = heosParamsFor port, avr = AvrConnectionParams{port = amp, requestTimeout = Seconds 0.2, maxLineLength = 1024, chunkLength = 256, logger = mempty}}
+paramsFor port amp = DeviceParams{heos = heosParamsFor port, avr = Just AvrConnectionParams{port = amp, requestTimeout = Seconds 0.2, maxLineLength = 1024, chunkLength = 256, logger = mempty}}
 
 -- Change the HEOS side of the parameters. (A record update on `heos` is
 -- ambiguous: Device has a field of that name too.)
@@ -285,6 +285,17 @@ reconnectingSpec = describe "reconnecting" $ do
       telnet <- bounded $ reconnecting (paramsFor port amp) (pure loopback) $ \dev -> start >> pure (isJust dev.avr)
       telnet `shouldBe` False
       runs >>= (`shouldBe` 1)
+      wait device
+
+  -- "avr: false" in the config: the parameters carry no telnet side at
+  -- all, so there is no port to call. The link comes up on HEOS alone,
+  -- with no amplifier in the device.
+  it "comes up without the telnet line when it is switched off" $
+    withDeviceOn defaultPort $ \port srv -> do
+      device <- async (serve srv)
+      let off = DeviceParams{heos = heosParamsFor port, avr = Nothing}
+      telnet <- bounded $ reconnecting off (pure loopback) $ \dev -> pure (isJust dev.avr)
+      telnet `shouldBe` False
       wait device
 
   -- A device that accepts the connection but leaves a start-up query

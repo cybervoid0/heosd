@@ -145,10 +145,17 @@ spec = do
     it "hands over no connection, and complains with the address, when the telnet port is closed" $ do
       (spy, seen) <- capturing
       port <- freePort
-      opened <- withAvr (ampParams port){logger = spy} loopback (pure . isJust)
+      opened <- withAvr (Just (ampParams port){logger = spy}) loopback (pure . isJust)
       opened `shouldBe` False
       said <- complaints <$> seen
       said `shouldSatisfy` any (\msg -> "127.0.0.1" `isInfixOf` msg && show port `isInfixOf` msg)
+
+    -- Switched off in the config ("avr: false"): no parameters, so no
+    -- connection is tried and nothing is said about it. Not a failure,
+    -- hence no complaint.
+    it "hands over no connection when the telnet line is switched off" $ do
+      opened <- withAvr Nothing loopback (pure . isJust)
+      opened `shouldBe` False
 
     -- The amplifier holds the line: had it hung up, the reader could see
     -- that before the action ended, and the test would hang on a race.

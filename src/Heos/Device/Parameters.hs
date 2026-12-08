@@ -43,7 +43,7 @@ instance HasLogger AvrConnectionParams where
 
 data DeviceParams = DeviceParams
   { heos :: HeosConnectionParams
-  , avr :: AvrConnectionParams
+  , avr :: Maybe AvrConnectionParams
   }
 instance HasLogger DeviceParams where
   loggerOf params = loggerOf params.heos
@@ -63,11 +63,12 @@ defaultParams logger =
           , logger
           }
     , avr =
-        AvrConnectionParams
-          { port = 23
-          , requestTimeout = Seconds 1
-          , logger
-          , maxLineLength = 1024
-          , chunkLength = 256
-          }
+        Just
+          AvrConnectionParams
+            { port = 23
+            , requestTimeout = Seconds 1
+            , logger
+            , maxLineLength = 1024
+            , chunkLength = 256
+            }
     }
