@@ -112,11 +112,10 @@ withAmpLoggingTo spy script act = bracket (socket AF_INET Stream defaultProtocol
   port <- portOf <$> getSocketName srv
   seen <- newTVarIO []
   withAsync (bracket (fst <$> accept srv) close (script seen)) $ \amp -> do
-    result <- withAvr (ampParams port){logger = spy} loopback (maybe (fail "the telnet line did not open") act)
+    result <- withAvr (Just (ampParams port){logger = spy}) loopback (maybe (fail "the telnet line did not open") act)
     wait amp
     sent <- reverse <$> readTVarIO seen
     pure (result, sent)
  where
   portOf (SockAddrInet port _) = port
   portOf other = error ("not an IPv4 address: " <> show other)
-

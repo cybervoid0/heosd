@@ -52,9 +52,11 @@ fromConfig cfg logger =
           , account = cfg.account <|> devParams.heos.account
           , address = ((dev >>= (.address)) <&> toHostAddress . (.ipv4)) <|> devParams.heos.address
           }
-    , avr = devParams.avr
+    , avr = if avrEnabled then devParams.avr else Nothing
     }
  where
+  -- AVR is disabled only if it was explicitly marked as False in config
+  avrEnabled = fromMaybe True (cfg.device >>= (.avr))
   devParams = defaultParams logger
   dev = cfg.device
   getRetryPolicy (RetryConfig base cap) = (capDelay . toMicros) (Seconds cap) $ (exponentialBackoff . toMicros) (Seconds base)

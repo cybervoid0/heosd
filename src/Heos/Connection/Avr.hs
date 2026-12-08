@@ -52,8 +52,9 @@ withAvrSocket params hostAddr act = bracket (S.socket AF_INET Stream S.defaultPr
 -- | Open the telnet line and run the action over it, with the reader
 --   beside it. 'Nothing' when the port refuses. If the reader dies, the
 --   action is cancelled and its error comes out of here.
-withAvr :: AvrConnectionParams -> HostAddress -> (Maybe AvrConnection -> IO a) -> IO a
-withAvr params hostAddr act = withAvrSocket params hostAddr $ \case
+withAvr :: Maybe AvrConnectionParams -> HostAddress -> (Maybe AvrConnection -> IO a) -> IO a
+withAvr Nothing _ act = act Nothing
+withAvr (Just params) hostAddr act = withAvrSocket params hostAddr $ \case
   Nothing -> act Nothing
   Just socket -> do
     linesChannel <- newBroadcastTChanIO
