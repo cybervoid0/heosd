@@ -11,7 +11,6 @@ module Heos.Command.Heos (
   renderCommand,
 ) where
 
-import Control.Exception (throwIO)
 import Data.Aeson (parseJSON)
 import Data.Aeson.Types (parseMaybe)
 import Data.ByteString (ByteString)
@@ -131,7 +130,7 @@ deriving stock instance Show (Command a)
 --   constructor says what comes back; this is where it comes from: the
 --   payload, a key of the message, or nothing at all. A reply that does not
 --   fit is a 'Unreadable'.
-decodeReply :: Envelope -> Command a -> IO a
+decodeReply :: Envelope -> Command a -> Either CommandError a
 decodeReply env = \case
   -- 4.1 system
   RegisterForChangeEvents{} -> pure ()
@@ -202,8 +201,7 @@ decodeReply env = \case
  where
   readText :: (Read a) => Text -> Maybe a
   readText = readMaybe . T.unpack
-  inPayload :: Text -> Maybe a -> IO a
-  inPayload key = maybe (throwIO (Unreadable ("no " <> key <> " in payload"))) pure
+  inPayload key = maybe (Left . Unreadable $ "no " <> key <> " in payload") Right
 
 -- Convert all existing HEOS commands with arguments to an intermediate data representation for further rendering
 commandParts :: Command a -> (Text, [UrlPair])
