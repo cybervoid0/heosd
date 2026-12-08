@@ -130,7 +130,7 @@ deriving stock instance Show (Command a)
 -- | What to take out of the reply, by command. The type of each
 --   constructor says what comes back; this is where it comes from: the
 --   payload, a key of the message, or nothing at all. A reply that does not
---   fit is a 'ProtocolError'.
+--   fit is a 'Unreadable'.
 decodeReply :: Envelope -> Command a -> IO a
 decodeReply env = \case
   -- 4.1 system

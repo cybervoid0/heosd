@@ -51,6 +51,7 @@ import Heos.Connection.Types (
   HeosConnection (..),
   Waiting (..),
  )
+import Heos.Device.Parameters (HeosConnectionParams (..))
 import Heos.Envelope.Heos (
   Envelope (..),
   HeosEvent (..),
