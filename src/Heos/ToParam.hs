@@ -26,5 +26,8 @@ k .= v = makePair k (toParam v)
 (.=?) :: (ToParam a) => Text -> Maybe a -> [UrlPair]
 k .=? v = maybe [] (\x -> [k .= x]) v
 
+-- | Обратное к 'toParam': принимает текст с провода и возвращает значение,
+--   которое так записывается. Перебирает все значения типа от minBound до
+--   maxBound: "pause" даёт Just Pause, "off" даёт Just Off, "abc" даёт Nothing.
 fromParam :: (ToParam a, Bounded a, Enum a) => Text -> Maybe a
 fromParam t = find ((== t) . toParam) [minBound .. maxBound]
