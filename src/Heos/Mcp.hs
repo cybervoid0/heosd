@@ -29,7 +29,7 @@ import Data.Bool (bool)
 import Data.Maybe (catMaybes, fromMaybe)
 import Data.Text (Text)
 import Data.Text qualified as T
-import Heos.Device (Device (..))
+import Heos.Device (Device (..), LiveState (..))
 import Heos.Error (AvrError (..), CommandError (..), ConnectionError (..))
 import Heos.Logger (Logger, loggedInfo)
 import Heos.Operations
@@ -106,13 +106,10 @@ handleTool logger getDevice _ tool =
 run :: Device -> HeosTool -> IO ToolResult
 run d = \case
   HeosStatus -> do
-    playing <- getNowPlaying d
-    state <- getPlayState d
-    volume <- getVolume d
-    muteState <- getMute d
+    LiveState{nowPlaying, volume, muted, playState} <- snapshot d
     pure . done . T.unwords . catMaybes $
-      [ Just (nowLine state playing)
-      , mutedNote muteState
+      [ Just (nowLine playState nowPlaying)
+      , mutedNote muted
       , Just (volumeLine volume)
       ]
   HeosQueue -> do
@@ -143,17 +140,16 @@ run d = \case
       Next -> next d >> pure "Skipped to the next track."
       Previous -> prev d >> pure "Back to the previous track."
   HeosVolume{level, delta, muted} -> do
-    current <- getVolume d
-    muteState <- getMute d
+    LiveState{volume, muted = muteState} <- snapshot d
     -- Computed here rather than sent as volume_up/volume_down: the device
     -- takes steps of 1 to 10 only, and an agent may well ask for 20.
-    let target = clampVolume <$> (level <|> (current +) <$> delta)
+    let target = clampVolume <$> (level <|> (volume +) <$> delta)
     forM_ target (setVolume d)
     -- After the level: "silence it at 20" should end up silent.
     forM_ muted (setMute d . bool H.Off H.On)
     pure . done . T.unwords . catMaybes $
       [ muteLine <$> muted <|> mutedNote muteState
-      , Just . volumeLine $ fromMaybe current target
+      , Just . volumeLine $ fromMaybe volume target
       ]
 
 -- | Search where the kind can be searched: the first signed-in source that

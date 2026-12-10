@@ -2,6 +2,7 @@ module Heos.Operations (
   -- * Catalogue
   getPlayers,
   getSources,
+  snapshot,
 
   -- * Playback
   getNowPlaying,
@@ -66,6 +67,9 @@ getPlayers = readState (.catalogue.players)
 -- | All music sources, from the catalogue.
 getSources :: Device -> IO [MusicSource]
 getSources = readState (.catalogue.sources)
+
+snapshot :: Device -> IO LiveState
+snapshot = readState (.live)
 
 -- * Playback
 
