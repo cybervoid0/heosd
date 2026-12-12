@@ -34,7 +34,12 @@ import Test.Hspec
 toolsFor :: IO Device -> (ToolListHandler, ToolCallHandler)
 toolsFor getDevice = $(deriveToolHandlerWithDescription ''HeosTool 'handle descriptions)
  where
-  handle = handleTool mempty getDevice
+  handle = handleTool mempty limits getDevice
+
+-- What the tools are held to in these tests: no louder than 40, no more
+-- than 10 search results.
+limits :: HeosToolSettings
+limits = HeosToolSettings{maxVolume = 40, searchResAmount = 10}
 
 -- The tool definitions as the agent gets them in tools/list.
 listed :: IO [ToolDefinition]
@@ -47,7 +52,11 @@ callJson dev name args =
 
 -- A call with the arguments already decoded.
 call :: HeosTool -> Device -> IO ToolResult
-call tool dev = handleTool mempty (pure dev) anonymousContext tool
+call = callWith limits
+
+-- The same call under other limits.
+callWith :: HeosToolSettings -> HeosTool -> Device -> IO ToolResult
+callWith held tool dev = handleTool mempty held (pure dev) anonymousContext tool
 
 -- The device as the tracker leaves it after mute=on came in.
 mutedDevice :: Device -> IO Device
@@ -321,10 +330,25 @@ spec = describe "Heos.Mcp" $ do
       (_, louder) <- withLive replyTo (call (HeosVolume Nothing (Just 20) Nothing))
       sent louder `shouldBe` [("player/set_volume", "pid=1&level=35")]
 
-    it "keeps within 0 to 100" $ do
+    it "keeps within 0 and the ceiling" $ do
       (_, low) <- withLive replyTo (call (HeosVolume Nothing (Just (-50)) Nothing))
-      (_, high) <- withLive replyTo (call (HeosVolume (Just 150) Nothing Nothing))
-      map snd (sent low ++ sent high) `shouldBe` ["pid=1&level=0", "pid=1&level=100"]
+      (_, high) <- withLive replyTo (call (HeosVolume (Just 80) Nothing Nothing))
+      map snd (sent low ++ sent high) `shouldBe` ["pid=1&level=0", "pid=1&level=40"]
+
+    -- The agent asked for 80 and has to learn it got less, or it asks again.
+    it "says so when the level stopped at the ceiling" $ do
+      (result, _) <- withLive replyTo (call (HeosVolume (Just 80) Nothing Nothing))
+      said result `shouldBe` "Volume 40, the ceiling."
+
+    it "a delta stops at the ceiling too" $ do
+      (result, cmds) <- withLive replyTo (call (HeosVolume Nothing (Just 30) Nothing))
+      said result `shouldBe` "Volume 40, the ceiling."
+      sent cmds `shouldBe` [("player/set_volume", "pid=1&level=40")]
+
+    it "the ceiling is the one from the settings" $ do
+      (result, cmds) <- withLive replyTo (callWith limits{maxVolume = 25} (HeosVolume (Just 80) Nothing Nothing))
+      said result `shouldBe` "Volume 25, the ceiling."
+      sent cmds `shouldBe` [("player/set_volume", "pid=1&level=25")]
 
     it "the level wins over the delta" $ do
       (_, cmds) <- withLive replyTo (call (HeosVolume (Just 30) (Just 5) Nothing))
@@ -374,7 +398,7 @@ spec = describe "Heos.Mcp" $ do
 
   describe "failures" $ do
     it "no device yet is a tool error that says to try again" $ do
-      result <- handleTool mempty (throwIO Unavailable) anonymousContext HeosStatus
+      result <- handleTool mempty limits (throwIO Unavailable) anonymousContext HeosStatus
       result.toolResultIsError `shouldBe` True
       said result `shouldSatisfy` ("reconnecting" `T.isInfixOf`)
 
@@ -384,7 +408,7 @@ spec = describe "Heos.Mcp" $ do
   describe "log" $ do
     it "a call is logged at Info with the tool and its arguments" $ do
       (spy, logged) <- capturing
-      _ <- withLive replyTo (\d -> handleTool spy (pure d) anonymousContext (HeosVolume (Just 30) Nothing Nothing))
+      _ <- withLive replyTo (\d -> handleTool spy limits (pure d) anonymousContext (HeosVolume (Just 30) Nothing Nothing))
       entries <- logged
       [msg | (Info, msg) <- entries, "MCP " `isPrefixOf` msg]
         `shouldSatisfy` any ("MCP HeosVolume {level = Just 30" `isPrefixOf`)
@@ -393,7 +417,7 @@ spec = describe "Heos.Mcp" $ do
     -- the device is in the log too.
     it "a call without a device is logged at Warn, and answered as a tool error" $ do
       (spy, logged) <- capturing
-      result <- handleTool spy (throwIO Unavailable) anonymousContext HeosStatus
+      result <- handleTool spy limits (throwIO Unavailable) anonymousContext HeosStatus
       result.toolResultIsError `shouldBe` True
       entries <- logged
       [msg | (Warn, msg) <- entries] `shouldSatisfy` any ("MCP HeosStatus has failed" `isPrefixOf`)

@@ -196,7 +196,7 @@ HEOS-соединение это два сокета, как советует п
 | модуль | что в нём |
 | -- | -- |
 | `Config` | форма YAML-файла; каждая секция необязательна |
-| `Settings` | читает `~/.config/heosd/config.yaml`, накладывает на `defaultParams`, создаёт журнал |
+| `Settings` | читает `~/.config/heosd/config.yaml`, накладывает на `defaultParams` и `defaultMcpSettings`, создаёт журнал |
 | `Server` | запускает MCP-сервер по HTTP поверх `withSupervised` |
 | `Remote` | консольный стенд для ручной проверки; из `Main` сейчас не вызывается |
 | `Main` | `loadSettings >>= serve` |

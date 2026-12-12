@@ -1,6 +1,6 @@
 module Settings (loadSettings, AppSettings (..)) where
 
-import Config (Address (..), Config (..), DeviceConfig (..), RetryConfig (..), ServerConfig (..))
+import Config (Address (..), Config (..), DeviceConfig (..), McpConfig (..), RetryConfig (..), ServerConfig (..), Volume (..))
 import Control.Applicative ((<|>))
 import Control.Retry (capDelay, exponentialBackoff)
 import Data.Functor ((<&>))
@@ -11,12 +11,15 @@ import Data.Yaml (decodeFileEither, prettyPrintParseException)
 import Heos (
   DeviceParams (..),
   HeosConnectionParams (..),
+  HeosToolSettings (..),
   Logger (..),
   Severity (..),
+  defaultMcpSettings,
   defaultParams,
   newLogger,
   toMicros,
  )
+
 import MCP.Server (HttpConfig (..), defaultHttpConfig)
 import System.Directory (XdgDirectory (XdgConfig), doesFileExist, getXdgDirectory)
 import System.Exit (die)
@@ -26,6 +29,7 @@ import System.IO (stderr)
 data AppSettings = AppSettings
   { deviceParams :: DeviceParams
   , httpConfig :: HttpConfig
+  , toolSettings :: HeosToolSettings
   }
 
 configPath :: IO FilePath
@@ -62,7 +66,7 @@ fromConfig cfg logger =
 
 serverConfig :: Config -> HttpConfig
 serverConfig cfg =
-  let srv = cfg.server
+  let srv = cfg.mcp >>= (.server)
    in defaultHttpConfig
         { httpPort = fromMaybe defaultHttpConfig.httpPort (srv >>= (.port))
         , httpHost = maybe defaultHttpConfig.httpHost T.unpack (srv >>= (.host))
@@ -70,6 +74,15 @@ serverConfig cfg =
           -- (Claude Code, curl) проходит. Так страница в браузере не достучится до демона.
           httpAllowedOrigins = Just []
         }
+
+getToolSettings :: Config -> HeosToolSettings
+getToolSettings cfg =
+  HeosToolSettings
+    { maxVolume = maybe def.maxVolume getVol (cfg.mcp >>= (.maxVolume))
+    , searchResAmount = fromMaybe def.searchResAmount (cfg.mcp >>= (.searchResAmount))
+    }
+ where
+  def = defaultMcpSettings
 
 loadSettings :: IO AppSettings
 loadSettings = do
@@ -81,6 +94,7 @@ loadSettings = do
     AppSettings
       { deviceParams = fromConfig config logger
       , httpConfig = serverConfig config
+      , toolSettings = getToolSettings config
       }
  where
   logConfig logger location = logger.logAt Info $ case location of

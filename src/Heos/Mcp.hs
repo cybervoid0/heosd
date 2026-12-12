@@ -14,12 +14,14 @@
 -- 'descriptions' and 'handleTool' with its device.
 module Heos.Mcp (
   HeosTool (..),
+  HeosToolSettings (..),
   Kind (..),
   Mode (..),
   Transport (..),
   serverInfo,
   descriptions,
   handleTool,
+  defaultMcpSettings,
 ) where
 
 import Control.Applicative ((<|>))
@@ -62,6 +64,18 @@ data Mode = Replace | PlayNext | Append deriving (Show, Eq)
 -- | What to do with the playback.
 data Transport = Play | Pause | Next | Previous deriving (Show, Eq)
 
+data HeosToolSettings = HeosToolSettings
+  { maxVolume :: Int
+  , searchResAmount :: Int
+  }
+
+defaultMcpSettings :: HeosToolSettings
+defaultMcpSettings =
+  HeosToolSettings
+    { maxVolume = 30
+    , searchResAmount = 10
+    }
+
 -- | Who the server is, and how to use it, in a few lines the agent reads
 --   once when it connects.
 serverInfo :: McpServerInfo
@@ -99,58 +113,59 @@ descriptions =
 
 -- | Run one tool call. The device is asked for on every call: between two
 --   calls the link may have dropped and come back as a new device.
-handleTool :: Logger -> IO Device -> ClientContext -> HeosTool -> IO ToolResult
-handleTool logger getDevice _ tool =
+handleTool :: Logger -> HeosToolSettings -> IO Device -> ClientContext -> HeosTool -> IO ToolResult
+handleTool logger settings getDevice _ tool =
   loggedInfo logger ("MCP " <> show tool) (getDevice >>= (`run` tool)) `catches` failures
-
-run :: Device -> HeosTool -> IO ToolResult
-run d = \case
-  HeosStatus -> do
-    LiveState{nowPlaying, volume, muted, playState} <- snapshot d
-    pure . done . T.unwords . catMaybes $
-      [ Just (nowLine playState nowPlaying)
-      , mutedNote muted
-      , Just (volumeLine volume)
-      ]
-  HeosQueue -> do
-    playing <- getNowPlaying d
-    queue <- showQueue d
-    pure . done $ queueText ((.qid) <$> playing) queue
-  HeosPlayMusic{query, kind, mode} ->
-    let placing = fromMaybe Replace mode
-     in withSource d kind $ \sid scid -> do
-          -- Wake the amplifier before the search, not after: its relays
-          -- take seconds, and the search runs meanwhile. Only when the
-          -- music is to start now; queued music can wait.
-          when (placing == Replace) (ensureOn d)
-          search d sid scid query >>= \case
-            [] -> pure . toolError $ nothingFound query
-            best : _ -> do
-              verb <- start d placing best.target
-              pure . done $ verb <> describe best
-  HeosSearch{query, kind} ->
-    withSource d kind $ \sid scid ->
-      search d sid scid query >>= \case
-        [] -> pure . done $ nothingFound query
-        found -> pure . done . T.intercalate "\n" . map describe . take 10 $ found
-  HeosTransport{action} ->
-    done <$> case action of
-      Play -> play d >> pure "Playing."
-      Pause -> pause d >> pure "Paused."
-      Next -> next d >> pure "Skipped to the next track."
-      Previous -> prev d >> pure "Back to the previous track."
-  HeosVolume{level, delta, muted} -> do
-    LiveState{volume, muted = muteState} <- snapshot d
-    -- Computed here rather than sent as volume_up/volume_down: the device
-    -- takes steps of 1 to 10 only, and an agent may well ask for 20.
-    let target = clampVolume <$> (level <|> (volume +) <$> delta)
-    forM_ target (setVolume d)
-    -- After the level: "silence it at 20" should end up silent.
-    forM_ muted (setMute d . bool H.Off H.On)
-    pure . done . T.unwords . catMaybes $
-      [ muteLine <$> muted <|> mutedNote muteState
-      , Just . volumeLine $ fromMaybe volume target
-      ]
+ where
+  HeosToolSettings{searchResAmount, maxVolume} = settings
+  run d = \case
+    HeosStatus -> do
+      LiveState{nowPlaying, volume, muted, playState} <- snapshot d
+      pure . done . T.unwords . catMaybes $
+        [ Just (nowLine playState nowPlaying)
+        , mutedNote muted
+        , Just (volumeLine volume Nothing)
+        ]
+    HeosQueue -> do
+      playing <- getNowPlaying d
+      queue <- showQueue d
+      pure . done $ queueText ((.qid) <$> playing) queue
+    HeosPlayMusic{query, kind, mode} ->
+      let placing = fromMaybe Replace mode
+       in withSource d kind $ \sid scid -> do
+            -- Wake the amplifier before the search, not after: its relays
+            -- take seconds, and the search runs meanwhile. Only when the
+            -- music is to start now; queued music can wait.
+            when (placing == Replace) (ensureOn d)
+            search d sid scid query >>= \case
+              [] -> pure . toolError $ nothingFound query
+              best : _ -> do
+                verb <- start d placing best.target
+                pure . done $ verb <> describe best
+    HeosSearch{query, kind} ->
+      withSource d kind $ \sid scid ->
+        search d sid scid query >>= \case
+          [] -> pure . done $ nothingFound query
+          found -> pure . done . T.intercalate "\n" . map describe . take searchResAmount $ found
+    HeosTransport{action} ->
+      done <$> case action of
+        Play -> play d >> pure "Playing."
+        Pause -> pause d >> pure "Paused."
+        Next -> next d >> pure "Skipped to the next track."
+        Previous -> prev d >> pure "Back to the previous track."
+    HeosVolume{level, delta, muted} -> do
+      LiveState{volume, muted = muteState} <- snapshot d
+      -- Computed here rather than sent as volume_up/volume_down: the device
+      -- takes steps of 1 to 10 only, and an agent may well ask for 20.
+      let requested = level <|> (volume +) <$> delta
+          target = clampVolume maxVolume <$> requested
+      forM_ target (setVolume d)
+      -- After the level: "silence it at 20" should end up silent.
+      forM_ muted (setMute d . bool H.Off H.On)
+      pure . done . T.unwords . catMaybes $
+        [ muteLine <$> muted <|> mutedNote muteState
+        , Just . volumeLine (fromMaybe volume target) $ requested
+        ]
 
 -- | Search where the kind can be searched: the first signed-in source that
 --   offers it. None is a tool error: the agent cannot fix it by retrying.
@@ -245,8 +260,8 @@ queueShown = 10
 tshow :: (Show a) => a -> Text
 tshow = T.pack . show
 
-volumeLine :: Int -> Text
-volumeLine v = "Volume " <> T.pack (show v) <> "."
+volumeLine :: Int -> Maybe Int -> Text
+volumeLine actual requested = "Volume " <> T.pack (show actual) <> if fromMaybe actual requested > actual then ", the ceiling." else "."
 
 muteLine :: Bool -> Text
 muteLine = bool "Sound on." "Muted."
@@ -258,5 +273,7 @@ mutedNote = \case
   H.On -> Just (muteLine True)
   H.Off -> Nothing
 
-clampVolume :: Int -> Int
-clampVolume = max 0 . min 100
+-- | Keeps the volume in range [0..limit]
+-- > *Limit -> value -> output*
+clampVolume :: Int -> Int -> Int
+clampVolume = (max 0 .) . min
