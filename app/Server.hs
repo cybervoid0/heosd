@@ -9,8 +9,8 @@ import MCP.Server.Derive
 import Settings (AppSettings (..))
 
 serve :: AppSettings -> IO ()
-serve AppSettings{deviceParams, httpConfig} = withSupervised deviceParams $ \getDevice ->
-  let handle = handleTool deviceParams.heos.logger getDevice
+serve AppSettings{deviceParams, httpConfig, toolSettings} = withSupervised deviceParams $ \getDevice ->
+  let handle = handleTool deviceParams.heos.logger toolSettings getDevice
    in runMcpServerHttpWithConfig
         httpConfig
         serverInfo

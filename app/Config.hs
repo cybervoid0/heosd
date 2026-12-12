@@ -4,6 +4,8 @@ module Config (
   DeviceConfig (..),
   RetryConfig (..),
   Address (..),
+  Volume (..),
+  McpConfig (..),
 ) where
 
 import Data.Aeson (withText)
@@ -27,7 +29,7 @@ instance FromJSON Address where
 --   an empty file is a valid config, and the defaults live in code
 --   ('Heos.Device.Parameters'), not here.
 data Config = Config
-  { server :: Maybe ServerConfig
+  { mcp :: Maybe McpConfig
   , device :: Maybe DeviceConfig
   , account :: Maybe Credentials
   -- ^ the HEOS account for sign_in; without it streaming services are off
@@ -45,6 +47,22 @@ data ServerConfig = ServerConfig
   deriving (Show, Eq, Generic)
 
 instance FromJSON ServerConfig
+
+newtype Volume = Volume {getVol :: Int} deriving (Show, Eq)
+instance FromJSON Volume where
+  parseJSON v = do
+    vol <- parseJSON v
+    if vol >= 0 && vol <= 80
+      then pure (Volume vol)
+      else fail "Volume should fit in range [0..80]"
+
+data McpConfig = McpConfig
+  { server :: Maybe ServerConfig
+  , maxVolume :: Maybe Volume
+  , searchResAmount :: Maybe Int
+  }
+  deriving (Show, Eq, Generic)
+instance FromJSON McpConfig
 
 -- | What differs about the device from one home to the next. Protocol
 --   constants (the HEOS port, the line limit) are not here on purpose.

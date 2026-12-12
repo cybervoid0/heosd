@@ -11,6 +11,8 @@ module Heos (
   module Heos.Operations,
   module Heos.Logger,
   lookupParam,
+  defaultMcpSettings,
+  HeosToolSettings (..),
 ) where
 
 import Heos.Command.Avr
@@ -20,6 +22,7 @@ import Heos.Envelope.Avr
 import Heos.Envelope.Heos
 import Heos.Error
 import Heos.Logger
+import Heos.Mcp (HeosToolSettings (..), defaultMcpSettings)
 import Heos.Operations
 import Heos.Time
 import Heos.ToParam
