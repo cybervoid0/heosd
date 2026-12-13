@@ -15,6 +15,8 @@ module Heos.FakeDevice (
   commandPath,
   commandQuery,
   withFakeDevice,
+  withFakeDeviceAfter,
+  queueSettles,
   cachedState,
   withCatalogue,
   withLiveState,
@@ -83,7 +85,12 @@ answering = answeringWith replyTo
 -- | 'answering' with the reply chosen by the test: the function gets the
 --   command line and returns the whole reply line, "\r\n" included.
 answeringWith :: (ByteString -> ByteString) -> (ByteString -> IO ()) -> Socket -> IO ()
-answeringWith reply record sock = go emptyPending
+answeringWith reply record = answeringThen reply record (const (pure ()))
+
+-- 'answeringWith', and after each reply went out the last callback runs
+-- with the command line: the place for what the device does next.
+answeringThen :: (ByteString -> ByteString) -> (ByteString -> IO ()) -> (ByteString -> IO ()) -> Socket -> IO ()
+answeringThen reply record after sock = go emptyPending
  where
   go pending = do
     chunk <- recv sock 4096
@@ -92,6 +99,7 @@ answeringWith reply record sock = go emptyPending
       forM_ complete $ \line -> do
         record line
         sendAll sock (reply line)
+        after line
       go pending'
 
 -- | The echo reply: success, with the command's own query as the message.
@@ -157,7 +165,22 @@ splitUrl line = (path, BS.drop 1 rest)
 --   by hand. Returns the action's result and the commands the device saw on
 --   the commands socket, in order.
 withFakeDevice :: Maybe AvrConnection -> (ByteString -> ByteString) -> (Device -> IO a) -> IO (a, [ByteString])
-withFakeDevice avr reply act =
+withFakeDevice = withFakeDeviceAfter queueSettles
+
+-- | What the real device does after a command that changed the queue: it
+--   says success at once and, when the queue is really in place, sends
+--   player_queue_changed. Here the event follows the reply directly.
+queueSettles :: (ByteString -> IO ()) -> ByteString -> IO ()
+queueSettles sendEvent line
+  | commandPath line == "browse/add_to_queue" = sendEvent (eventLine "player_queue_changed" "pid=1")
+  | otherwise = pure ()
+
+-- | 'withFakeDevice' with the device's afterthoughts chosen by the test:
+--   the callback runs after each reply, with a way to send an event line
+--   and the command just answered. @\\_ _ -> pure ()@ is a device that
+--   never says its queue changed.
+withFakeDeviceAfter :: ((ByteString -> IO ()) -> ByteString -> IO ()) -> Maybe AvrConnection -> (ByteString -> ByteString) -> (Device -> IO a) -> IO (a, [ByteString])
+withFakeDeviceAfter after avr reply act =
   withPair $ \(ourEvents, devEvents) ->
     withPair $ \(ourCommands, devCommands) -> do
       seen <- newTVarIO []
@@ -165,7 +188,7 @@ withFakeDevice avr reply act =
       state <- newTVarIO DeviceState{catalogue, live = cachedState}
       let record line = atomically (modifyTVar' seen (line :))
       withAsync (answering (const (pure ())) devEvents) $ \_ ->
-        withAsync (answeringWith reply record devCommands) $ \_ -> do
+        withAsync (answeringThen reply record (after (sendAll devEvents)) devCommands) $ \_ -> do
           let sockets = ConnectionSockets loopback ourEvents ourCommands
           result <- runConnection params sockets $ \props ->
             act Device{heos = HeosConnection{pid = PlayerId 1, sockets, props}, avr, state}

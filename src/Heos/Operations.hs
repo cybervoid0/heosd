@@ -43,20 +43,26 @@ module Heos.Operations (
   ensureOn,
 ) where
 
-import Control.Concurrent.STM (readTVarIO)
+import Control.Concurrent.STM (atomically, readTChan, readTVarIO)
 import Control.Exception (catch, throwIO)
-import Control.Monad (forM_, void, when)
+import Control.Monad (forM_, unless, void, when)
 import Data.Map qualified as Map
 import Data.Maybe (isJust, listToMaybe, mapMaybe)
 import Data.Text (Text)
+import Data.Text qualified as T
 import Heos.Command.Avr (AvrCommand (..))
 import Heos.Command.Heos (Command (..))
 import Heos.Connection.Avr (sendAvrCommand)
-import Heos.Connection.Heos (sendCommand)
+import Heos.Connection.Heos (sendCommand, subscribe)
 import Heos.Connection.Types (HeosConnection (..))
 import Heos.Device (Catalogue (..), Device (..), DeviceState (..), LiveState (..))
+import Heos.Envelope.Heos (HeosEvent (..))
 import Heos.Error (AvrError (..))
+import Heos.Time (Seconds (..), toMicros)
 import Heos.Types
+import Heos.Url (lookupParam)
+import System.Timeout (timeout)
+import Text.Read (readMaybe)
 
 -- * Catalogue
 
@@ -162,13 +168,31 @@ whereToSearch dev kind = readState (listToMaybe . searchable kind . (.catalogue)
 
 -- * Queue
 
--- | Add a track or a container to the queue in the given mode.
-enqueue :: Device -> QueueMode -> Playable -> IO ()
-enqueue dev qm playable = voidCall dev $ case playable of
+--
+-- Don’t call this function sequentially.
+--
+-- If this function is called several times in a row without waiting for
+-- `player_queue_changed` event, the Heos player is gonna crash.
+enqueueUnsettled :: Device -> QueueMode -> Playable -> IO ()
+enqueueUnsettled dev qm playable = voidCall dev $ case playable of
   PlayTrack sid cid mid -> AddTrackToQueue pid sid cid mid qm
   PlayContainer sid cid -> AddContainerToQueue pid sid cid qm
  where
   pid = dev.heos.pid
+
+-- | Add a track or a container to the queue in the given mode.
+enqueue :: Device -> QueueMode -> Playable -> IO ()
+enqueue dev mode playable = do
+  events <- subscribe dev.heos
+  enqueueUnsettled dev mode playable
+  void . timeout queueSettleTimeout $ untilQueueChanged events
+ where
+  queueSettleTimeout = toMicros (Seconds 3)
+
+  untilQueueChanged chan =
+    atomically (readTChan chan) >>= \(HeosEvent name params) -> do
+      let mbMsgPid = lookupParam "pid" params >>= fmap PlayerId . readMaybe . T.unpack
+      unless (name == "player_queue_changed" && (Just dev.heos.pid == mbMsgPid)) (untilQueueChanged chan)
 
 -- | The whole queue, asked from the device each time.
 showQueue :: Device -> IO [QueueItem]
