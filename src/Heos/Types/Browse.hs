@@ -63,10 +63,12 @@ instance ToParam QueueMode where
     AddToEnd -> "3"
     AddReplaceAndPlay -> "4"
 
+-- | Either a track or container
 data Playable
   = PlayTrack SourceId ContainerId MediaId
   | PlayContainer SourceId ContainerId
   deriving (Show, Eq, Generic)
+
 instance FromJSON Playable
 
 data MusicSource = MusicSource
@@ -141,6 +143,7 @@ instance FromJSON SearchResult where
     imageUrl <- obj .: "image_url"
     pure $ SearchResult{container, mid, cid, resultType, artist, album, albumId, playable, name, imageUrl}
 
+-- | Includes one `Playable` as a `target` prop
 data Found = Found
   { name :: Text
   , artist :: Maybe Text
@@ -149,6 +152,7 @@ data Found = Found
   , target :: Playable -- Nothing, если playable = no
   }
   deriving (Eq, Show, Generic)
+
 instance FromJSON Found
 
 toFound :: SourceId -> SearchResult -> Maybe Found

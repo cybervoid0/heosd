@@ -5,12 +5,15 @@
 --   ConnectionSpec's job. The telnet side is AvrSpec's.
 module Heos.OperationsSpec (spec) where
 
-import Control.Monad ((>=>))
+import Control.Concurrent (forkIO, threadDelay)
+import Control.Monad (void, when, (>=>))
+import Data.ByteString (ByteString)
+import Data.IORef (atomicModifyIORef', newIORef, readIORef)
 import Data.Map qualified as Map
 import Data.Text qualified as T
 import Heos.Device (Catalogue (..))
 import Heos.Error (AvrError (..), CommandError (..))
-import Heos.FakeDevice (failReply, fixture, replyTo, scripted, sent, withCatalogue, withLive)
+import Heos.FakeDevice (commandPath, commandQuery, dropSeq, eventLine, failReply, fixture, replyTo, scripted, sent, withCatalogue, withFakeDeviceAfter, withLive)
 import Heos.Operations
 import Heos.Types
 import Test.Hspec
@@ -77,6 +80,51 @@ spec = describe "Heos.Operations" $ do
       let item n = PlayContainer (SourceId 10) (ContainerId n)
       (_, cmds) <- withLive replyTo (`playAll` [item "a", item "b", item "c"])
       map snd (sent cmds) `shouldBe` ["pid=1&sid=10&cid=a&aid=4", "pid=1&sid=10&cid=b&aid=3", "pid=1&sid=10&cid=c&aid=3"]
+
+  -- Found on the real amplifier: it answers add_to_queue with success in
+  -- 2 ms, puts the album in place some 0.8 s later and then sends
+  -- player_queue_changed. A second add_to_queue in between, even 0.3 s
+  -- after the first, restarts its HEOS module: the link drops, the queue
+  -- is not replaced, nothing plays. So enqueue returns only after the event.
+  describe "the queue settles before the next command" $ do
+    it "the second item is sent only after the device said the first is in place" $ do
+      seen <- newIORef []
+      let note x = atomicModifyIORef' seen (\xs -> (x : xs, ()))
+          -- A device that takes 0.2 s over each item, and says something
+          -- else meanwhile: that other event must not be taken for it.
+          slow sendEvent line = when (commandPath line == "browse/add_to_queue") $ do
+            note ("asked " <> dropSeq (commandQuery line))
+            sendEvent (eventLine "player_state_changed" "pid=1&state=stop")
+            void . forkIO $ do
+              threadDelay 200000
+              note ("in place " <> dropSeq (commandQuery line))
+              sendEvent (eventLine "player_queue_changed" "pid=1")
+          item n = PlayContainer (SourceId 10) (ContainerId n)
+      _ <- withFakeDeviceAfter slow Nothing replyTo (`playAll` [item "a", item "b"])
+      (reverse <$> readIORef seen)
+        `shouldReturn` [ "asked pid=1&sid=10&cid=a&aid=4" :: ByteString
+                       , "in place pid=1&sid=10&cid=a&aid=4"
+                       , "asked pid=1&sid=10&cid=b&aid=3"
+                       , "in place pid=1&sid=10&cid=b&aid=3"
+                       ]
+
+    -- The event may be lost, or events may be off. After the command
+    -- timeout the dangerous second is long over: go on, do not fail.
+    it "a device that never says so does not stop the rest" $ do
+      let silent _ _ = pure ()
+          item n = PlayContainer (SourceId 10) (ContainerId n)
+      (_, cmds) <- withFakeDeviceAfter silent Nothing replyTo (\d -> enqueue d AddToEnd (item "a") >> enqueue d AddToEnd (item "b"))
+      map snd (sent cmds) `shouldBe` ["pid=1&sid=10&cid=a&aid=3", "pid=1&sid=10&cid=b&aid=3"]
+
+    -- A refusal is the answer: there is nothing to wait for after it.
+    it "a refused item is not waited for" $ do
+      let refused = scripted [("browse/add_to_queue", failReply "browse/add_to_queue" "eid=14&text=cannot play")]
+          silent _ _ = pure ()
+      started <- newIORef (0 :: Int)
+      _ <- forkIO (threadDelay 500000 >> atomicModifyIORef' started (const (1, ())))
+      withFakeDeviceAfter silent Nothing refused (\d -> enqueue d AddToEnd (PlayContainer (SourceId 10) (ContainerId "x")))
+        `shouldThrow` (== Refused (Just 14) (Just "cannot play"))
+      readIORef started `shouldReturn` 0
 
   -- The queue is not cached: each look asks the device, and the whole
   -- queue comes back (no range), decoded from what the device sends.
