@@ -22,6 +22,8 @@ module Heos.Mcp (
   descriptions,
   handleTool,
   defaultMcpSettings,
+  renderPlayable,
+  decodePlayable,
 ) where
 
 import Control.Applicative ((<|>))
@@ -37,6 +39,7 @@ import Heos.Logger (Logger, loggedInfo)
 import Heos.Operations
 import Heos.Types qualified as H
 import MCP.Server (ClientContext, Content (..), McpServerInfo (..), ToolResult, toolError, toolResult)
+import Text.Read (readMaybe)
 
 -- | One constructor per tool. The name becomes the tool's name in
 --   snake_case (HeosPlayMusic is heos_play_music), the fields its
@@ -45,6 +48,7 @@ data HeosTool
   = HeosStatus
   | HeosQueue
   | HeosPlayMusic {query :: Text, kind :: Maybe Kind, mode :: Maybe Mode}
+  | HeosPlayFound {ids :: [Text], mode :: Maybe Mode}
   | HeosSearch {query :: Text, kind :: Maybe Kind}
   | HeosTransport {action :: Transport}
   | HeosVolume {level :: Maybe Int, delta :: Maybe Int, muted :: Maybe Bool}
@@ -85,7 +89,8 @@ serverInfo =
     , serverVersion = "0.0.1"
     , serverInstructions =
         "Plays music at home on a Marantz amplifier with HEOS. To play something, call heos_play_music \
-        \with what the user asked for; search first only when the user wants to choose. heos_status \
+        \with what the user asked for. When the user wants to choose, or the best match was the wrong one, \
+        \call heos_search, then heos_play_found with the ids of the lines chosen. heos_status \
         \tells what is playing and how loud, heos_queue what comes next. Volume is 0 to 100: change it in small steps unless the \
         \user names a number."
     }
@@ -99,10 +104,12 @@ descriptions =
   [ ("HeosStatus", "What is playing, whether it is paused or muted, and the volume. Answers at once. Right after music is started with the amplifier off, it says Stopped for up to 15 seconds while the amplifier wakes; that is not a failure.")
   , ("HeosQueue", "What comes next: the track playing now, its place in the queue, and up to 10 tracks after it. For when the user asks what is next or whether something was added.")
   , ("HeosPlayMusic", "Find music and play it in one call; the best match is used. Prefer this to heos_search when the user just wants to hear something.")
-  , ("HeosSearch", "Only find music, without playing it: up to 10 matches, one per line. For when the user wants to choose.")
+  , ("HeosPlayFound", "Play exactly what heos_search listed, by the ids at the ends of its lines. Searches nothing. Several ids, such as two albums, play one after another in the order given.")
+  , ("HeosSearch", "Only find music, without playing it: up to 10 matches, one per line. Each line ends with its id in brackets; give that id to heos_play_found to play that very match. For when the user wants to choose.")
   , ("HeosTransport", "Resume, pause, skip to the next track or go back to the previous one.")
   , ("HeosVolume", "Set, change or mute the volume. With no arguments, tells the current level and whether it is muted.")
   , ("query", "What to look for, in the user's words: an artist, album, song or playlist name")
+  , ("ids", "Ids from heos_search: the text inside the last brackets of a line, without the brackets, such as 10:LIBALBUM-58990510. In the order they should play")
   , ("kind", "What the query names. Default: track. With artist, playing means their most popular tracks")
   , ("mode", "replace clears the queue and plays at once (default); play_next plays after the current track; append adds to the end of the queue")
   , ("action", "play resumes, pause pauses, next skips forward, previous goes back")
@@ -140,13 +147,22 @@ handleTool logger settings getDevice _ tool =
             search d sid scid query >>= \case
               [] -> pure . toolError $ nothingFound query
               best : _ -> do
-                verb <- start d placing best.target
+                verb <- start d placing [best.target]
                 pure . done $ verb <> describe best
+    HeosPlayFound{ids, mode} ->
+      let placing = fromMaybe Replace mode
+       in case traverse decodePlayable ids of
+            Nothing -> pure $ toolError "One of the ids is not an id from heos_search. Nothing was queued."
+            Just [] -> pure $ toolError "No ids given."
+            Just ps -> do
+              when (placing == Replace) (ensureOn d)
+              verb <- start d placing ps
+              pure . done $ verb <> T.show (length ps) <> " item(s)."
     HeosSearch{query, kind} ->
       withSource d kind $ \sid scid ->
         search d sid scid query >>= \case
           [] -> pure . done $ nothingFound query
-          found -> pure . done . T.intercalate "\n" . map describe . take searchResAmount $ found
+          found -> pure . done . T.intercalate "\n" . map listed . take searchResAmount $ found
     HeosTransport{action} ->
       done <$> case action of
         Play -> play d >> pure "Playing."
@@ -177,12 +193,17 @@ withSource dev kind act =
  where
   sk = searchKind (fromMaybe Track kind)
 
--- | Put the found music where the mode says, and say what was done.
-start :: Device -> Mode -> H.Playable -> IO Text
-start dev = \case
-  Replace -> \p -> playItem dev p >> pure "Playing "
-  PlayNext -> \p -> enqueue dev H.AddPlayNext p >> pure "Will play next: "
-  Append -> \p -> enqueue dev H.AddToEnd p >> pure "Added to the end of the queue: "
+-- | Put the found music where the mode says, in the order given, and say
+--   what was done.
+start :: Device -> Mode -> [H.Playable] -> IO Text
+start dev mode ps = case mode of
+  Replace -> do
+    forM_ (take 1 ps) (playItem dev)
+    forM_ (drop 1 ps) (enqueue dev H.AddToEnd)
+    pure "Playing "
+  -- С последнего к первому: каждый встаёт сразу за играющим.
+  PlayNext -> forM_ (reverse ps) (enqueue dev H.AddPlayNext) >> pure "Will play next: "
+  Append -> forM_ ps (enqueue dev H.AddToEnd) >> pure "Added to the end of the queue: "
 
 searchKind :: Kind -> H.SearchKind
 searchKind = \case
@@ -246,19 +267,16 @@ queueText current items = T.intercalate "\n" (header : map numbered shown <> mor
  where
   total = length items
   (header, upcoming) = case break (\i -> Just i.qid == current) items of
-    (_, now : rest) -> ("Track " <> number now <> " of " <> tshow total <> " is playing: " <> itemLine now <> ".", rest)
-    _ -> (tshow total <> " tracks in the queue, none of them playing.", items)
+    (_, now : rest) -> ("Track " <> number now <> " of " <> T.show total <> " is playing: " <> itemLine now <> ".", rest)
+    _ -> (T.show total <> " tracks in the queue, none of them playing.", items)
   (shown, hidden) = splitAt queueShown upcoming
-  more = ["And " <> tshow (length hidden) <> " more." | not (null hidden)]
+  more = ["And " <> T.show (length hidden) <> " more." | not (null hidden)]
   numbered i = number i <> ". " <> itemLine i
-  number i = let H.QueueId n = i.qid in tshow n
+  number i = let H.QueueId n = i.qid in T.show n
   itemLine i = trackLine i.song i.artist i.album
 
 queueShown :: Int
 queueShown = 10
-
-tshow :: (Show a) => a -> Text
-tshow = T.pack . show
 
 volumeLine :: Int -> Maybe Int -> Text
 volumeLine actual requested = "Volume " <> T.pack (show actual) <> if fromMaybe actual requested > actual then ", the ceiling." else "."
@@ -277,3 +295,25 @@ mutedNote = \case
 -- > *Limit -> value -> output*
 clampVolume :: Int -> Int -> Int
 clampVolume = (max 0 .) . min
+
+-- | Строка выдачи поиска: описание и идентификатор для heos_play_found.
+--   "Kid A by Radiohead [10:LIBALBUM-67890]"
+listed :: H.Found -> Text
+listed f = describe f <> " [" <> renderPlayable f.target <> "]"
+
+renderPlayable :: H.Playable -> Text
+renderPlayable =
+  T.intercalate ":" . \case
+    H.PlayTrack (H.SourceId sid) (H.ContainerId cid) (H.MediaId mid) -> [T.show sid, cid, mid]
+    H.PlayContainer (H.SourceId sid) (H.ContainerId cid) -> [T.show sid, cid]
+
+decodePlayable :: Text -> Maybe H.Playable
+decodePlayable t = case T.splitOn ":" t of
+  parts | any T.null parts -> Nothing
+  [s, c]
+    | Just sid <- toMbInt s -> Just $ H.PlayContainer (H.SourceId sid) (H.ContainerId c)
+  [s, c, m]
+    | Just sid <- toMbInt s -> Just $ H.PlayTrack (H.SourceId sid) (H.ContainerId c) (H.MediaId m)
+  _ -> Nothing
+ where
+  toMbInt = readMaybe . T.unpack

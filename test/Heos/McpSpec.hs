@@ -24,11 +24,12 @@ import Heos.FakeDevice (commandPath, emptySearch, failReply, fixture, replyTo, s
 import Heos.Logger (Severity (..), capturing)
 import Heos.Mcp
 import Heos.Operations (getSources)
-import Heos.Types (MediaId (..), MusicSource (..), OnOff (..), QueueId (..), SourceId (..))
+import Heos.Types (ContainerId (..), MediaId (..), MusicSource (..), OnOff (..), Playable (..), QueueId (..), SourceId (..))
 import Heos.Types qualified as H (Track (..))
 import MCP.Server (Content (..), ToolCallHandler, ToolDefinition (..), ToolListHandler, ToolResult (..), anonymousContext)
 import MCP.Server.Derive (deriveToolHandlerWithDescription)
 import Test.Hspec
+import Test.QuickCheck (Gen, choose, elements, forAll, listOf1, oneof, (===))
 
 -- The tools exactly as the server derives them, over the given device.
 toolsFor :: IO Device -> (ToolListHandler, ToolCallHandler)
@@ -65,6 +66,20 @@ mutedDevice = withLiveState (\l -> l{D.muted = On})
 -- What the tool said back, all text blocks together.
 said :: ToolResult -> Text
 said r = T.concat [t | ContentText t <- r.toolResultContent]
+
+-- Something playable with ids like the ones the services give: no colon
+-- and never empty.
+genPlayable :: Gen Playable
+genPlayable = oneof [PlayContainer <$> source <*> (ContainerId <$> part), PlayTrack <$> source <*> (ContainerId <$> part) <*> (MediaId <$> part)]
+ where
+  source = SourceId <$> choose (1, 30000)
+  part = T.pack <$> listOf1 (elements (['a' .. 'z'] <> ['A' .. 'Z'] <> ['0' .. '9'] <> "-_"))
+
+-- Ids as heos_search prints them: two albums and a track of the second.
+kidA, okComputer, karmaPolice :: Text
+kidA = "10:LIBALBUM-67890"
+okComputer = "10:LIBALBUM-58990510"
+karmaPolice = "10:LIBALBUM-58990510:58990516"
 
 -- A HEOS side that answers the search with these results.
 searchReplying :: ByteString -> ByteString -> ByteString
@@ -104,10 +119,10 @@ field _ _ = Nothing
 spec :: Spec
 spec = describe "Heos.Mcp" $ do
   describe "what the agent sees" $ do
-    it "five tools, named in snake_case" $ do
+    it "seven tools, named in snake_case" $ do
       defs <- listed
       map (.toolDefinitionName) defs
-        `shouldMatchList` ["heos_status", "heos_queue", "heos_play_music", "heos_search", "heos_transport", "heos_volume"]
+        `shouldMatchList` ["heos_status", "heos_queue", "heos_play_music", "heos_play_found", "heos_search", "heos_transport", "heos_volume"]
 
     -- A tool without a description is a guess for the agent: the derive
     -- falls back to the constructor's name.
@@ -140,6 +155,12 @@ spec = describe "Heos.Mcp" $ do
       field "required" (schemaOf "heos_play_music" defs) `shouldBe` Just (toJSON ["query" :: Text])
       field "required" (schemaOf "heos_volume" defs) `shouldNotBe` Just (toJSON ["level" :: Text])
 
+    it "playing the found asks for the ids only, and takes the same modes" $ do
+      defs <- listed
+      field "required" (schemaOf "heos_play_found" defs) `shouldBe` Just (toJSON ["ids" :: Text])
+      (property "mode" (schemaOf "heos_play_found" defs) >>= field "enum")
+        `shouldBe` Just (toJSON ["replace", "play_next", "append" :: Text])
+
   describe "arguments as the agent sends them" $ do
     it "a transport call by its JSON name reaches the device" $ do
       (result, cmds) <- withLive replyTo (\d -> callJson d "heos_transport" [("action", "pause")])
@@ -161,6 +182,11 @@ spec = describe "Heos.Mcp" $ do
       (_, cmds) <- withLive reply (\d -> callJson d "heos_play_music" [("query", "Ok Computer"), ("mode", "append")])
       map fst (sent cmds) `shouldBe` ["browse/search", "browse/add_to_queue"]
       map snd (sent cmds) `shouldSatisfy` any ("aid=3" `BS.isSuffixOf`)
+
+    it "a list of ids as a JSON array" $ do
+      (result, cmds) <- withLive replyTo (\d -> callJson d "heos_play_found" [("ids", toJSON [kidA, karmaPolice]), ("mode", "append")])
+      fmap said result `shouldBe` Right "Added to the end of the queue: 2 item(s)."
+      map fst (sent cmds) `shouldBe` ["browse/add_to_queue", "browse/add_to_queue"]
 
   describe "heos_status" $ do
     it "answers from the cache, without asking the device" $ do
@@ -288,18 +314,146 @@ spec = describe "Heos.Mcp" $ do
       reply <- searching
       (result, cmds) <- withLive reply (call (HeosSearch "Ok Computer" Nothing))
       length (T.lines (said result)) `shouldBe` 10
-      take 1 (T.lines (said result)) `shouldBe` ["ok computer by Sef, from lieve monsters"]
+      take 1 (T.lines (said result)) `shouldBe` ["ok computer by Sef, from lieve monsters [10:LIBALBUM-443242286:443242295]"]
       map fst (sent cmds) `shouldBe` ["browse/search"]
 
     it "finds artists by name" $ do
       artists <- fixture "search_artist.json"
       (result, _) <- withLive (scripted [("browse/search", artists)]) (call (HeosSearch "Radiohead" (Just Artist)))
-      T.lines (said result) `shouldBe` ["Radiohead", "Smashing Pumpkins", "Thom Yorke", "Portishead", "The Verve"]
+      T.lines (said result)
+        `shouldBe` [ "Radiohead [10:LIBARTIST-Tracks-64518]"
+                   , "Smashing Pumpkins [10:LIBARTIST-Tracks-27807]"
+                   , "Thom Yorke [10:LIBARTIST-Tracks-3544256]"
+                   , "Portishead [10:LIBARTIST-Tracks-27441]"
+                   , "The Verve [10:LIBARTIST-Tracks-10847]"
+                   ]
+
+    -- The id is what heos_play_found takes: it must read back as the very
+    -- thing the line describes, with no search in between.
+    it "every line ends with an id that reads back as something playable" $ do
+      reply <- searching
+      (result, _) <- withLive reply (call (HeosSearch "Ok Computer" Nothing))
+      let idOf = T.dropEnd 1 . snd . T.breakOnEnd "["
+      map (fmap renderPlayable . decodePlayable . idOf) (T.lines (said result))
+        `shouldSatisfy` all (/= Nothing)
 
     -- Unlike play_music, an empty search is an answer, not a failure.
     it "nothing found is an answer, not an error" $ do
       (result, _) <- withLive (scripted [("browse/search", emptySearch)]) (call (HeosSearch "zzz" Nothing))
       result.toolResultIsError `shouldBe` False
+
+  -- The id of a found thing: source and container, and for a track its
+  -- media id as well.
+  -- The agent picked lines from a search and sends their ids back. Nothing
+  -- is searched: what plays is exactly what the ids name, in their order.
+  describe "heos_play_found" $ do
+    it "replace: the first replaces the queue, the rest follow it" $ do
+      (result, cmds) <- withLive replyTo (call (HeosPlayFound [kidA, okComputer] (Just Replace)))
+      said result `shouldBe` "Playing 2 item(s)."
+      result.toolResultIsError `shouldBe` False
+      sent cmds
+        `shouldBe` [ ("browse/add_to_queue", "pid=1&sid=10&cid=LIBALBUM-67890&aid=4")
+                   , ("browse/add_to_queue", "pid=1&sid=10&cid=LIBALBUM-58990510&aid=3")
+                   ]
+
+    it "with no mode it replaces" $ do
+      (_, cmds) <- withLive replyTo (call (HeosPlayFound [kidA] Nothing))
+      sent cmds `shouldBe` [("browse/add_to_queue", "pid=1&sid=10&cid=LIBALBUM-67890&aid=4")]
+
+    it "append: all go to the end, in the order given" $ do
+      (result, cmds) <- withLive replyTo (call (HeosPlayFound [kidA, okComputer] (Just Append)))
+      said result `shouldBe` "Added to the end of the queue: 2 item(s)."
+      sent cmds
+        `shouldBe` [ ("browse/add_to_queue", "pid=1&sid=10&cid=LIBALBUM-67890&aid=3")
+                   , ("browse/add_to_queue", "pid=1&sid=10&cid=LIBALBUM-58990510&aid=3")
+                   ]
+
+    -- Each one lands right after the playing track and pushes the earlier
+    -- ones back, so the last is sent first. Sent in the order given, with
+    -- the rest to the end, the old queue would sit between the first and
+    -- the second.
+    it "play_next: all go after the current track, the last one first" $ do
+      (result, cmds) <- withLive replyTo (call (HeosPlayFound [kidA, okComputer, karmaPolice] (Just PlayNext)))
+      said result `shouldBe` "Will play next: 3 item(s)."
+      sent cmds
+        `shouldBe` [ ("browse/add_to_queue", "pid=1&sid=10&cid=LIBALBUM-58990510&mid=58990516&aid=2")
+                   , ("browse/add_to_queue", "pid=1&sid=10&cid=LIBALBUM-58990510&aid=2")
+                   , ("browse/add_to_queue", "pid=1&sid=10&cid=LIBALBUM-67890&aid=2")
+                   ]
+
+    it "a track goes with its album and its own id" $ do
+      (_, cmds) <- withLive replyTo (call (HeosPlayFound [karmaPolice] Nothing))
+      sent cmds `shouldBe` [("browse/add_to_queue", "pid=1&sid=10&cid=LIBALBUM-58990510&mid=58990516&aid=4")]
+
+    -- The whole point of the id: the line the agent read in the search is
+    -- enough to play that very thing.
+    it "plays what the search listed, by the id at the end of its line" $ do
+      reply <- searching
+      (found, _) <- withLive reply (call (HeosSearch "Ok Computer" Nothing))
+      let picked = [T.dropEnd 1 (T.takeWhileEnd (/= '[') l) | l <- take 1 (T.lines (said found))]
+      (_, cmds) <- withLive replyTo (call (HeosPlayFound picked Nothing))
+      sent cmds `shouldBe` [("browse/add_to_queue", "pid=1&sid=10&cid=LIBALBUM-443242286&mid=443242295&aid=4")]
+
+    -- Half a request played is worse than none: the agent would report it
+    -- as done.
+    it "one unreadable id is a tool error, and nothing is queued" $ do
+      (result, cmds) <- withLive replyTo (call (HeosPlayFound [kidA, "Kid A", okComputer] Nothing))
+      result.toolResultIsError `shouldBe` True
+      cmds `shouldBe` []
+
+    it "no ids is a tool error, and nothing is sent" $ do
+      (result, cmds) <- withLive replyTo (call (HeosPlayFound [] Nothing))
+      result.toolResultIsError `shouldBe` True
+      cmds `shouldBe` []
+
+    it "wakes the amplifier when the music is to start now" $ do
+      amp <- statefulAmp Off
+      ((result, cmds), lines') <- withAmp (replyingWith amp) $ \conn ->
+        withFakeDevice (Just conn) replyTo (call (HeosPlayFound [kidA] Nothing))
+      result.toolResultIsError `shouldBe` False
+      take 2 lines' `shouldBe` ["PW?", "PWON"]
+      map commandPath cmds `shouldBe` ["browse/add_to_queue"]
+
+    it "leaves the amplifier alone when the music only goes to the queue" $ do
+      amp <- statefulAmp Off
+      (_, lines') <- withAmp (replyingWith amp) $ \conn ->
+        withFakeDevice (Just conn) replyTo (call (HeosPlayFound [kidA, okComputer] (Just PlayNext)))
+      lines' `shouldBe` []
+
+    it "does not wake it for ids it cannot read" $ do
+      amp <- statefulAmp Off
+      (_, lines') <- withAmp (replyingWith amp) $ \conn ->
+        withFakeDevice (Just conn) replyTo (call (HeosPlayFound ["nonsense"] Nothing))
+      lines' `shouldBe` []
+
+  describe "the id of a found thing" $ do
+    it "an album is its source and container" $
+      renderPlayable (PlayContainer (SourceId 10) (ContainerId "LIBALBUM-58990510")) `shouldBe` "10:LIBALBUM-58990510"
+
+    it "a track is its source, its album and itself" $
+      renderPlayable (PlayTrack (SourceId 10) (ContainerId "LIBALBUM-58990510") (MediaId "58990516"))
+        `shouldBe` "10:LIBALBUM-58990510:58990516"
+
+    it "reads back as what it was written from" $
+      forAll genPlayable $ \p -> decodePlayable (renderPlayable p) === Just p
+
+    it "two parts are a container, three a track" $ do
+      decodePlayable "10:LIBALBUM-1" `shouldBe` Just (PlayContainer (SourceId 10) (ContainerId "LIBALBUM-1"))
+      decodePlayable "10:LIBALBUM-1:7" `shouldBe` Just (PlayTrack (SourceId 10) (ContainerId "LIBALBUM-1") (MediaId "7"))
+
+    it "refuses any other number of parts" $ do
+      decodePlayable "" `shouldBe` Nothing
+      decodePlayable "10" `shouldBe` Nothing
+      decodePlayable "10:a:b:c" `shouldBe` Nothing
+
+    it "refuses a source that is not a number" $
+      decodePlayable "tidal:LIBALBUM-1" `shouldBe` Nothing
+
+    -- "10:" would otherwise go to the device as a container with no id.
+    it "refuses an empty part" $ do
+      decodePlayable "10:" `shouldBe` Nothing
+      decodePlayable "10::7" `shouldBe` Nothing
+      decodePlayable ":LIBALBUM-1" `shouldBe` Nothing
 
   describe "heos_transport" $ do
     it "next and previous are not mixed up" $ do

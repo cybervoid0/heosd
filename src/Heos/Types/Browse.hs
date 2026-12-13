@@ -26,9 +26,11 @@ import GHC.Generics (Generic)
 import Heos.Json (trueFalse, yesNo)
 import Heos.ToParam (ToParam (..))
 
+-- | Music provider (Tidal, Qobuz)
 newtype SourceId = SourceId Int
   deriving (Show, Eq, Ord)
   deriving newtype (FromJSON)
+
 instance ToParam SourceId where
   toParam (SourceId sid) = toParam sid
 
