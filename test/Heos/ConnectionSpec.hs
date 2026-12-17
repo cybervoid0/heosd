@@ -14,12 +14,13 @@ import Data.Map.Strict qualified as Map
 import Data.Maybe (isNothing)
 import Data.Text.Encoding qualified as T
 import Heos.Command.Heos (Command (..))
-import Heos.Connection.Heos (findBox, readPid, runConnection, sendCommand, subscribe)
-import Heos.Connection.Types (ConnectionProps (..), ConnectionSockets (..), HeosConnection (..), Waiting (..))
-import Heos.Device.Parameters (HeosConnectionParams (..))
+import Heos.Connection.Heos (findBox, getPlayerId, readPid, runHeos)
+import Heos.Connection.Heos qualified as Heos
+import Heos.Connection.Types (HeosEnv (..), HeosSockets (..), HeosState (..), Waiting (..))
+import Heos.Device.Parameters (HeosParams (..))
 import Heos.Envelope.Heos (HeosEvent (..))
 import Heos.Error (CommandError (..), ConnectionError (..))
-import Heos.FakeDevice (answering, answeringWith, commandPath, complaints, eventLine, failReply, fixture, loopback, messageReply, scripted)
+import Heos.FakeDevice (answering, answeringWith, commandPath, complaints, connected, connectedAs, eventLine, failReply, fixture, loopback, messageReply, scripted)
 import Heos.Logger (Severity (..), capturing)
 import Heos.Time (Seconds (..))
 import Heos.Types (Player (..), PlayerId (..))
@@ -99,11 +100,20 @@ failedMuteLine :: ByteString
 failedMuteLine =
   "{\"heos\": {\"command\": \"system/heart_beat\", \"result\": \"fail\"}}\r\n"
 
+-- The library's own names run inside the connection's monad. The tests
+-- are plain IO and hold the connection itself, so here the same names
+-- take it as an argument.
+sendCommand :: HeosEnv -> Command a -> IO a
+sendCommand conn = runHeos conn . Heos.sendCommand
+
+subscribe :: HeosEnv -> IO (TChan HeosEvent)
+subscribe conn = runHeos conn Heos.subscribe
+
 -- Send a command and, from the device's side of the socket pair, answer it:
 -- wait for the command line, hand it to the check, then write the replies.
 -- Returns what sendCommand came back with: the reply, decoded for the
 -- command. Bounded, so a lost reply fails the test instead of hanging it.
-exchange :: HeosConnection -> Socket -> Command a -> (ByteString -> IO ()) -> [ByteString] -> IO a
+exchange :: HeosEnv -> Socket -> Command a -> (ByteString -> IO ()) -> [ByteString] -> IO a
 exchange conn theirs cmd inspect replies = do
   (reply, ()) <-
     concurrently
@@ -114,20 +124,20 @@ exchange conn theirs cmd inspect replies = do
 -- A one-second command timeout: long enough for a fake device that answers
 -- at once, short enough to fail a test rather than hang it. Heartbeats are
 -- an hour apart so they never interfere with the command under test.
-testParams :: HeosConnectionParams
-testParams = HeosConnectionParams{commandTimeout = Seconds 1, heartbeatDelay = Seconds 3600, maxLineLength = 64 * 1024, port = 1255, retryPolicy = constantDelay 10000, account = Nothing, address = Nothing, logger = mempty}
+testParams :: HeosParams
+testParams = HeosParams{commandTimeout = Seconds 1, heartbeatDelay = Seconds 3600, maxLineLength = 64 * 1024, port = 1255, retryPolicy = constantDelay 10000, account = Nothing, address = Nothing, logger = mempty}
 
 -- The device's ends of both lanes: the test reads here what the daemon
 -- sent and writes what the device would answer.
 data Device = Device {devEvents :: Socket, devCommands :: Socket}
 
--- Two socket pairs, one per lane, our ends packed the way runConnection
+-- Two socket pairs, one per lane, our ends packed the way the connection
 -- wants them.
-withLanes :: (ConnectionSockets -> Device -> IO a) -> IO a
+withLanes :: (HeosSockets -> Device -> IO a) -> IO a
 withLanes k =
   withSocketPair $ \(ourEvents, devEvents) ->
     withSocketPair $ \(ourCommands, devCommands) ->
-      k (ConnectionSockets loopback ourEvents ourCommands) Device{devEvents, devCommands}
+      k (HeosSockets loopback ourEvents ourCommands) Device{devEvents, devCommands}
 
 -- Which lane a command arrived on, for tests that answer on both.
 data Lane = EventsLane | CommandsLane deriving (Show, Eq)
@@ -142,26 +152,28 @@ withAnsweringDevice dev k = do
     withAsync (answering (record CommandsLane) dev.devCommands) $ \_ ->
       k seen
 
--- runConnection hands out the shared cells; the tests wrap them into a
--- connection the way withConnection does, with pid 1 set by hand, since
--- no player is asked for here.
-runConn :: HeosConnectionParams -> ConnectionSockets -> (HeosConnection -> IO a) -> IO a
-runConn params sockets act =
-  runConnection params sockets $ \props -> act HeosConnection{pid = PlayerId 1, sockets, props}
+-- The connection over these sockets, with pid 1 set by hand, since no
+-- player is asked for here.
+runConn :: HeosParams -> HeosSockets -> (HeosEnv -> IO a) -> IO a
+runConn = connectedAs (PlayerId 1)
+
+-- The connection as it is before anybody asked for the player.
+runConnection :: HeosParams -> HeosSockets -> (HeosEnv -> IO a) -> IO a
+runConnection = connected
 
 -- Most tests exercise one lane: `ours` becomes the commands socket and the
 -- events lane stays idle (open, silent). The same reader serves both
 -- sockets, so what these tests establish for one lane holds for the other.
-runWith :: HeosConnectionParams -> Socket -> (HeosConnection -> IO a) -> IO a
+runWith :: HeosParams -> Socket -> (HeosEnv -> IO a) -> IO a
 runWith params ours act =
-  withSocketPair $ \(idle, _) -> runConn params (ConnectionSockets loopback idle ours) act
+  withSocketPair $ \(idle, _) -> runConn params (HeosSockets loopback idle ours) act
 
-run :: Socket -> (HeosConnection -> IO a) -> IO a
+run :: Socket -> (HeosEnv -> IO a) -> IO a
 run = runWith testParams
 
 -- How many commands are in flight right now.
-inFlight :: HeosConnection -> IO Int
-inFlight conn = Map.size <$> readTVarIO conn.props.waiting
+inFlight :: HeosEnv -> IO Int
+inFlight conn = Map.size <$> readTVarIO conn.state.waiting
 
 spec :: Spec
 spec = do
@@ -232,7 +244,7 @@ spec = do
     -- reader's buffer forever. Past maxLineLength the link counts as broken.
     it "ends with LineTooLong when the device sends more than maxLineLength without a line end" $
       withSocketPair $ \(ours, theirs) -> do
-        let stuck = runWith testParams{maxLineLength = 1000} ours $ \(_ :: HeosConnection) -> do
+        let stuck = runWith testParams{maxLineLength = 1000} ours $ \(_ :: HeosEnv) -> do
               sendAll theirs (BC.replicate 5000 'x')
               forever (threadDelay 100000)
         timeout 2000000 stuck `shouldThrow` isLineTooLong
@@ -252,7 +264,7 @@ spec = do
     -- withReconnect (stage 23) can tell a dropped link from any other error.
     it "fails with ConnectionLost, and stops the action, when the device closes the connection" $
       withSocketPair $ \(ours, theirs) -> do
-        let stuck = run ours $ \(_ :: HeosConnection) -> do
+        let stuck = run ours $ \(_ :: HeosEnv) -> do
               close theirs
               forever (threadDelay 100000)
         timeout 2000000 stuck `shouldThrow` isConnectionLost
@@ -675,7 +687,7 @@ spec = do
       withLanes $ \sockets dev -> do
         players <- fixture "get_players.json"
         withAsync (answeringWith (scripted [("player/get_players", players)]) (const (pure ())) dev.devCommands) $ \_ -> do
-          pid <- runConnection testParams sockets $ \props -> readPid sockets.commands props
+          pid <- runConnection testParams sockets $ \conn -> runHeos conn (readPid >> getPlayerId)
           pid `shouldBe` PlayerId (-1245882071)
 
     -- No players yet (the device is still coming up): a ConnectionError,
@@ -683,7 +695,7 @@ spec = do
     it "ends with NoPlayers when the list is empty" $
       withLanes $ \sockets dev ->
         withAsync (answeringWith (scripted [("player/get_players", noPlayersLine)]) (const (pure ())) dev.devCommands) $ \_ ->
-          runConnection testParams sockets (\props -> readPid sockets.commands props)
+          runConnection testParams sockets (\conn -> runHeos conn readPid)
             `shouldThrow` isNoPlayers
 
     -- A start-up command that gets no reply means the connection is no good:
@@ -691,7 +703,7 @@ spec = do
     -- loop takes it from there.
     it "ends with NoReply when the device doesn't answer" $
       withLanes $ \sockets _ ->
-        runConnection testParams{commandTimeout = Seconds 0.1} sockets (\props -> readPid sockets.commands props)
+        runConnection testParams{commandTimeout = Seconds 0.1} sockets (\conn -> runHeos conn readPid)
           `shouldThrow` (== NoReply)
 
   describe "two sockets" $ do

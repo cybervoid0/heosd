@@ -21,8 +21,8 @@ import Control.Monad (forM_, unless)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
 import Data.ByteString.Char8 qualified as BC
-import Heos.Connection.Avr (AvrConnection, withAvr)
-import Heos.Device.Parameters (AvrConnectionParams (..))
+import Heos.Connection.Avr (AvrEnv, withAvr)
+import Heos.Device.Parameters (AvrParams (..))
 import Heos.FakeDevice (loopback)
 import Heos.Logger (Logger)
 import Heos.Time (Seconds (..))
@@ -48,8 +48,8 @@ import Network.Socket.ByteString (recv, sendAll)
 
 -- Short enough to fail a test rather than hang it; the device answers at
 -- once when it answers at all.
-ampParams :: PortNumber -> AvrConnectionParams
-ampParams port = AvrConnectionParams{port, requestTimeout = Seconds 0.2, maxLineLength = 1024, chunkLength = 256, logger = mempty}
+ampParams :: PortNumber -> AvrParams
+ampParams port = AvrParams{port, requestTimeout = Seconds 0.2, maxLineLength = 1024, chunkLength = 256, logger = mempty}
 
 -- What the amplifier does with its end of the socket once the daemon has
 -- connected. Gets the log to record what the daemon sent.
@@ -100,11 +100,11 @@ statefulAmp initial = do
 -- An amplifier on the loopback interface, port picked by the OS. Runs the
 -- script on the accepted socket and the action over 'withAvr' to it.
 -- Returns the action's result and the lines the amplifier received.
-withAmp :: Script -> (AvrConnection -> IO a) -> IO (a, [ByteString])
+withAmp :: Script -> (AvrEnv -> IO a) -> IO (a, [ByteString])
 withAmp = withAmpLoggingTo mempty
 
 -- 'withAmp' with the connection writing its log to this logger.
-withAmpLoggingTo :: Logger -> Script -> (AvrConnection -> IO a) -> IO (a, [ByteString])
+withAmpLoggingTo :: Logger -> Script -> (AvrEnv -> IO a) -> IO (a, [ByteString])
 withAmpLoggingTo spy script act = bracket (socket AF_INET Stream defaultProtocol) close $ \srv -> do
   setSocketOption srv ReuseAddr 1
   bind srv (SockAddrInet defaultPort loopback)

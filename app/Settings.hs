@@ -10,7 +10,7 @@ import Data.Text qualified as T
 import Data.Yaml (decodeFileEither, prettyPrintParseException)
 import Heos (
   DeviceParams (..),
-  HeosConnectionParams (..),
+  HeosParams (..),
   HeosToolSettings (..),
   Logger (..),
   Severity (..),
