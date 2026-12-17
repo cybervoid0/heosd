@@ -8,7 +8,6 @@ module Heos.Connection.Framing (
   readLines,
 ) where
 
-import Control.Exception (throwIO)
 import Control.Monad (forM_, when)
 import Data.Bifunctor (Bifunctor (first))
 import Data.ByteString (ByteString)
@@ -17,6 +16,7 @@ import Data.Void (Void)
 import Heos.Error (ConnectionError (ConnectionLost, LineTooLong))
 import Network.Socket (Socket)
 import Network.Socket.ByteString (recv)
+import UnliftIO (MonadIO (liftIO), throwIO)
 
 -- | Split a chunk of the socket stream into complete lines and the unfinished
 --   tail. Lines are delimited by **\\r\\n**, which is dropped. The tail has no
@@ -64,11 +64,11 @@ feedChunk lineEnd pending chunk
 -- | Read the socket forever, handing each complete line to 'route'.
 --   An empty recv is 'ConnectionLost'; an unfinished line longer than
 --   'maxLineLen' is 'LineTooLong'.
-readLines :: ByteString -> Int -> Int -> Socket -> (ByteString -> IO ()) -> IO Void
+readLines :: (MonadIO m) => ByteString -> Int -> Int -> Socket -> (ByteString -> m ()) -> m Void
 readLines lineEnd chunkLength maxLineLen sock route = go emptyPending
  where
   go pending = do
-    chunk <- recv sock chunkLength
+    chunk <- liftIO $ recv sock chunkLength
     when (BS.null chunk) $ throwIO ConnectionLost
     let (complete, pending') = feedChunk lineEnd pending chunk
     forM_ complete route

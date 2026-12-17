@@ -1,6 +1,7 @@
 module Remote (remote) where
 
 import Control.Exception (Exception (displayException), Handler (Handler), catches, throwIO)
+import Control.Monad.IO.Class (liftIO)
 import Data.Maybe (fromMaybe)
 import Data.Text (Text)
 import Data.Text qualified as T
@@ -15,19 +16,19 @@ remote params = do
   go getDevice =
     getLine >>= \case
       "q" -> pure ()
-      line -> guarded (getDevice >>= (`run` line)) >> go getDevice
+      line -> guarded (getDevice >>= \dev -> runDevice dev (run line)) >> go getDevice
 
-  run :: Device -> String -> IO ()
-  run dev = \case
-    ('s' : rest) -> findMany dev TrackKind (trim rest) >>= mapM_ (printTable . foundToRow)
-    ('p' : 't' : query) -> find dev TrackKind (trim query)
-    ('p' : 'a' : query) -> find dev AlbumKind (trim query)
-    line -> fromMaybe (putStrLn help) $ lookup line (keys dev)
+  run :: String -> DeviceM ()
+  run = \case
+    ('s' : rest) -> findMany TrackKind (trim rest) >>= mapM_ (printTable . foundToRow)
+    ('p' : 't' : query) -> find TrackKind (trim query)
+    ('p' : 'a' : query) -> find AlbumKind (trim query)
+    line -> fromMaybe (say help) $ lookup line keys
 
-  find dev kind query = do
-    found <- findOne dev kind query
+  find kind query = do
+    found <- findOne kind query
     printTable . foundToRow $ found
-    playItem dev found.target
+    playItem found.target
 
   foundToRow f = (Just f.name, f.artist, f.album)
 
@@ -38,29 +39,33 @@ remote params = do
                 , Handler $ \(e :: ConnectionError) -> putStrLn (displayException e)
                 ]
 
-  printTable = putStrLn . T.unpack . parseRow
+  say :: String -> DeviceM ()
+  say = liftIO . putStrLn
 
-  printRes key = putStrLn . ((key <> ": ") <>) . show
+  printTable = say . T.unpack . parseRow
 
-  keys dev =
-    [ ("off", turnOff dev)
-    , ("on", turnOn dev)
-    , ("+", volumeUp dev 1)
-    , ("-", volumeDown dev 1)
-    , (">", play dev)
-    , ("||", pause dev)
-    , ("[]", stop dev)
-    , (">>", next dev)
-    , ("<<", prev dev)
-    , ("ps", getPlayState dev >>= printRes "State")
-    , ("v", getVolume dev >>= printRes "Volume")
+  printRes key = say . ((key <> ": ") <>) . show
+
+  keys :: [(String, DeviceM ())]
+  keys =
+    [ ("off", turnOff)
+    , ("on", turnOn)
+    , ("+", volumeUp 1)
+    , ("-", volumeDown 1)
+    , (">", play)
+    , ("||", pause)
+    , ("[]", stop)
+    , (">>", next)
+    , ("<<", prev)
+    , ("ps", getPlayState >>= printRes "State")
+    , ("v", getVolume >>= printRes "Volume")
     ,
       ( "np"
-      , getNowPlaying dev >>= \case
+      , getNowPlaying >>= \case
           Just track -> printTable . trackToRow $ track
-          Nothing -> putStrLn "The player is idle"
+          Nothing -> say "The player is idle"
       )
-    , ("que", showQueue dev >>= mapM_ (printTable . trackToRow))
+    , ("que", showQueue >>= mapM_ (printTable . trackToRow))
     ]
 
   trackToRow t = (Just t.song, Just t.artist, Just t.album)
@@ -82,15 +87,15 @@ trim :: String -> Text
 trim = T.strip . T.pack
 
 -- | Search without naming the source: findSource picks it.
-findMany :: Device -> SearchKind -> Text -> IO [Found]
-findMany dev kind query =
-  whereToSearch dev kind >>= \case
-    Just (sourceId, scid) -> search dev sourceId scid query
+findMany :: SearchKind -> Text -> DeviceM [Found]
+findMany kind query =
+  whereToSearch kind >>= \case
+    Just (sourceId, scid) -> search sourceId scid query
     Nothing -> pure mempty
 
 -- | The first result of findMany; Unreadable when nothing is found.
-findOne :: Device -> SearchKind -> Text -> IO Found
-findOne dev kind query =
-  findMany dev kind query >>= \case
-    [] -> throwIO (Unreadable "Search result is empty")
+findOne :: SearchKind -> Text -> DeviceM Found
+findOne kind query =
+  findMany kind query >>= \case
+    [] -> liftIO (throwIO (Unreadable "Search result is empty"))
     (track : _) -> pure track

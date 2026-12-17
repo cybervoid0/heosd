@@ -16,11 +16,11 @@ import Data.List (isPrefixOf)
 import Data.Map qualified as Map
 import Data.Text (Text)
 import Data.Text qualified as T
-import Heos.Device (Catalogue (..), Device)
+import Heos.Device (Catalogue (..), DeviceEnv)
 import Heos.Device qualified as D (LiveState (..))
 import Heos.Error (ConnectionError (..))
 import Heos.FakeAmp (replyingWith, statefulAmp, withAmp)
-import Heos.FakeDevice (commandPath, emptySearch, failReply, fixture, replyTo, scripted, sent, withCatalogue, withFakeDevice, withLive, withLiveState)
+import Heos.FakeDevice (commandPath, emptySearch, failReply, fixture, doing, replyTo, scripted, sent, withCatalogue, withFakeDevice, withLive, withLiveState)
 import Heos.Logger (Severity (..), capturing)
 import Heos.Mcp
 import Heos.Operations (getSources)
@@ -32,7 +32,7 @@ import Test.Hspec
 import Test.QuickCheck (Gen, choose, elements, forAll, listOf1, oneof, (===))
 
 -- The tools exactly as the server derives them, over the given device.
-toolsFor :: IO Device -> (ToolListHandler, ToolCallHandler)
+toolsFor :: IO DeviceEnv -> (ToolListHandler, ToolCallHandler)
 toolsFor getDevice = $(deriveToolHandlerWithDescription ''HeosTool 'handle descriptions)
  where
   handle = handleTool mempty limits getDevice
@@ -47,20 +47,20 @@ listed :: IO [ToolDefinition]
 listed = fst (toolsFor (fail "tools/list must not touch the device")) anonymousContext
 
 -- A call the way the agent makes it: a tool name and JSON arguments.
-callJson :: Device -> Text -> [(Text, Value)] -> IO (Either String ToolResult)
+callJson :: DeviceEnv -> Text -> [(Text, Value)] -> IO (Either String ToolResult)
 callJson dev name args =
   either (Left . show) Right <$> snd (toolsFor (pure dev)) anonymousContext name (Map.fromList args)
 
 -- A call with the arguments already decoded.
-call :: HeosTool -> Device -> IO ToolResult
+call :: HeosTool -> DeviceEnv -> IO ToolResult
 call = callWith limits
 
 -- The same call under other limits.
-callWith :: HeosToolSettings -> HeosTool -> Device -> IO ToolResult
+callWith :: HeosToolSettings -> HeosTool -> DeviceEnv -> IO ToolResult
 callWith held tool dev = handleTool mempty held (pure dev) anonymousContext tool
 
 -- The device as the tracker leaves it after mute=on came in.
-mutedDevice :: Device -> IO Device
+mutedDevice :: DeviceEnv -> IO DeviceEnv
 mutedDevice = withLiveState (\l -> l{D.muted = On})
 
 -- What the tool said back, all text blocks together.
@@ -91,7 +91,7 @@ queued :: IO (ByteString -> ByteString)
 queued = (\q -> scripted [("player/get_queue", q)]) <$> fixture "get_queue.json"
 
 -- The device as the tracker leaves it while the queue's track n plays.
-playingTrack :: Int -> Device -> IO Device
+playingTrack :: Int -> DeviceEnv -> IO DeviceEnv
 playingTrack n = withLiveState (\l -> l{D.nowPlaying = Just track})
  where
   track = H.Track{trackType = "song", song = "", station = Nothing, album = "", artist = "", imageUrl = "", albumId = "", mid = MediaId "", qid = QueueId n, sid = SourceId 10}
@@ -292,7 +292,7 @@ spec = describe "Heos.Mcp" $ do
     it "searches again once the catalogue gets its source back" $ do
       reply <- searching
       (results, cmds) <- withLive reply $ \d -> do
-        full <- getSources d
+        full <- doing getSources d
         offline <- withCatalogue (\c -> c{sources = [s | s <- c.sources, s.sid /= SourceId 10]}) d >>= call (HeosSearch "Ok Computer" Nothing)
         online <- withCatalogue (\c -> c{sources = full}) d >>= call (HeosSearch "Ok Computer" Nothing)
         pure (offline, online)

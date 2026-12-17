@@ -16,6 +16,9 @@ module Heos.FakeDevice (
   commandQuery,
   withFakeDevice,
   withFakeDeviceAfter,
+  connected,
+  connectedAs,
+  doing,
   queueSettles,
   cachedState,
   withCatalogue,
@@ -32,10 +35,12 @@ module Heos.FakeDevice (
   holding,
 ) where
 
+import Control.Concurrent (putMVar)
 import Control.Concurrent.Async (withAsync)
 import Control.Concurrent.STM (atomically, modifyTVar', newTVarIO, readTVarIO)
 import Control.Exception (bracket, throwIO)
 import Control.Monad (forM_, unless, void)
+import Control.Monad.IO.Class (liftIO)
 import Control.Retry (constantDelay)
 import Data.Aeson (FromJSON, eitherDecodeFileStrict)
 import Data.ByteString (ByteString)
@@ -43,12 +48,12 @@ import Data.ByteString qualified as BS
 import Data.ByteString.Char8 qualified as BC
 import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe)
-import Heos.Connection.Avr (AvrConnection)
+import Heos.Connection.Avr (AvrEnv)
 import Heos.Connection.Framing (emptyPending, feedChunk)
-import Heos.Connection.Heos (runConnection)
-import Heos.Connection.Types (ConnectionSockets (..), HeosConnection (..))
-import Heos.Device (Catalogue (..), Device (..), DeviceState (..), LiveState (..))
-import Heos.Device.Parameters (HeosConnectionParams (..))
+import Heos.Connection.Heos (newEnv, runHeos, serving)
+import Heos.Connection.Types (HeosEnv (..), HeosSockets (..), HeosState (..))
+import Heos.Device (Catalogue (..), DeviceEnv (..), DeviceM, DeviceState (..), LiveState (..), runDevice)
+import Heos.Device.Parameters (HeosParams (..))
 import Heos.Envelope.Heos (Envelope, decodePayload)
 import Heos.Logger (Severity (..))
 import Heos.Time (Seconds (..))
@@ -158,13 +163,33 @@ splitUrl line = (path, BS.drop 1 rest)
   body = fromMaybe line (BS.stripPrefix "heos://" line)
   (path, rest) = BC.break (== '?') body
 
--- | A whole 'Device' over the fake: the HEOS connection runs for real
---   ('runConnection' over socket pairs) to a device answering with `reply`,
+-- | A HEOS connection over sockets the test already holds, the way
+--   'withConnection' runs it once its own are open: the shared cells, a
+--   reader and a heartbeat per socket, and the action beside them. Nobody
+--   has asked the device who its player is yet: that is 'readPid''s job.
+connected :: HeosParams -> HeosSockets -> (HeosEnv -> IO a) -> IO a
+connected params sockets act = do
+  env <- newEnv params sockets
+  runHeos env (serving (liftIO (act env)))
+
+-- | 'connected' with the player set by hand, for everything that is not
+--   about finding it: @connectedAs (PlayerId 1) params sockets act@.
+connectedAs :: PlayerId -> HeosParams -> HeosSockets -> (HeosEnv -> IO a) -> IO a
+connectedAs pid params sockets act =
+  connected params sockets $ \env -> putMVar env.state.pid pid >> act env
+
+-- | The operations run in 'DeviceM'; the fakes hand out the device itself.
+--   This runs operations on it: @withLive replyTo (doing (setVolume 7))@.
+doing :: DeviceM a -> DeviceEnv -> IO a
+doing = flip runDevice
+
+-- | A whole device over the fake: the HEOS connection runs for real
+--   ('connectedAs' over socket pairs) to a device answering with `reply`,
 --   the catalogue is the recorded one, the live state is 'cachedState', and
 --   the telnet line is whatever the test passes. The player is pid 1, set
 --   by hand. Returns the action's result and the commands the device saw on
 --   the commands socket, in order.
-withFakeDevice :: Maybe AvrConnection -> (ByteString -> ByteString) -> (Device -> IO a) -> IO (a, [ByteString])
+withFakeDevice :: Maybe AvrEnv -> (ByteString -> ByteString) -> (DeviceEnv -> IO a) -> IO (a, [ByteString])
 withFakeDevice = withFakeDeviceAfter queueSettles
 
 -- | What the real device does after a command that changed the queue: it
@@ -179,7 +204,7 @@ queueSettles sendEvent line
 --   the callback runs after each reply, with a way to send an event line
 --   and the command just answered. @\\_ _ -> pure ()@ is a device that
 --   never says its queue changed.
-withFakeDeviceAfter :: ((ByteString -> IO ()) -> ByteString -> IO ()) -> Maybe AvrConnection -> (ByteString -> ByteString) -> (Device -> IO a) -> IO (a, [ByteString])
+withFakeDeviceAfter :: ((ByteString -> IO ()) -> ByteString -> IO ()) -> Maybe AvrEnv -> (ByteString -> ByteString) -> (DeviceEnv -> IO a) -> IO (a, [ByteString])
 withFakeDeviceAfter after avr reply act =
   withPair $ \(ourEvents, devEvents) ->
     withPair $ \(ourCommands, devCommands) -> do
@@ -189,14 +214,14 @@ withFakeDeviceAfter after avr reply act =
       let record line = atomically (modifyTVar' seen (line :))
       withAsync (answering (const (pure ())) devEvents) $ \_ ->
         withAsync (answeringThen reply record (after (sendAll devEvents)) devCommands) $ \_ -> do
-          let sockets = ConnectionSockets loopback ourEvents ourCommands
-          result <- runConnection params sockets $ \props ->
-            act Device{heos = HeosConnection{pid = PlayerId 1, sockets, props}, avr, state}
+          let sockets = HeosSockets loopback ourEvents ourCommands
+          result <- connectedAs (PlayerId 1) params sockets $ \heos ->
+            act DeviceEnv{heos, avr, state}
           commands <- reverse <$> readTVarIO seen
           pure (result, commands)
  where
   withPair = bracket (socketPair AF_UNIX Stream 0) (\(a, b) -> close a >> close b)
-  params = HeosConnectionParams{commandTimeout = Seconds 1, heartbeatDelay = Seconds 3600, maxLineLength = 64 * 1024, port = 1255, retryPolicy = constantDelay 10000, account = Nothing, address = Nothing, logger = mempty}
+  params = HeosParams{commandTimeout = Seconds 1, heartbeatDelay = Seconds 3600, maxLineLength = 64 * 1024, port = 1255, retryPolicy = constantDelay 10000, account = Nothing, address = Nothing, logger = mempty}
 
 -- | The live state as the tracker left it in 'withFakeDevice'.
 cachedState :: LiveState
@@ -204,11 +229,11 @@ cachedState = LiveState{nowPlaying = Nothing, volume = 15, muted = Off, playStat
 
 -- | The device after the tracker re-read the catalogue: the same device,
 --   its catalogue changed in place, as 'sources_changed' leaves it.
-withCatalogue :: (Catalogue -> Catalogue) -> Device -> IO Device
+withCatalogue :: (Catalogue -> Catalogue) -> DeviceEnv -> IO DeviceEnv
 withCatalogue f d = d <$ atomically (modifyTVar' d.state (\s -> s{catalogue = f s.catalogue}))
 
 -- | The device after an event changed its live state.
-withLiveState :: (LiveState -> LiveState) -> Device -> IO Device
+withLiveState :: (LiveState -> LiveState) -> DeviceEnv -> IO DeviceEnv
 withLiveState f d = d <$ atomically (modifyTVar' d.state (\s -> s{live = f s.live}))
 
 -- What the device would have been found with: the recorded players and
@@ -229,7 +254,7 @@ recorded file = do
 
 -- | 'withFakeDevice' without a telnet line: for everything that talks to
 --   the HEOS side only.
-withLive :: (ByteString -> ByteString) -> (Device -> IO a) -> IO (a, [ByteString])
+withLive :: (ByteString -> ByteString) -> (DeviceEnv -> IO a) -> IO (a, [ByteString])
 withLive = withFakeDevice Nothing
 
 -- | The commands the device saw, as (path, query without SEQUENCE):

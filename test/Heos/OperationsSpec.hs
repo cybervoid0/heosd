@@ -13,7 +13,7 @@ import Data.Map qualified as Map
 import Data.Text qualified as T
 import Heos.Device (Catalogue (..))
 import Heos.Error (AvrError (..), CommandError (..))
-import Heos.FakeDevice (commandPath, commandQuery, dropSeq, eventLine, failReply, fixture, replyTo, scripted, sent, withCatalogue, withFakeDeviceAfter, withLive)
+import Heos.FakeDevice (commandPath, commandQuery, dropSeq, eventLine, failReply, fixture, replyTo, scripted, sent, withCatalogue, doing, withFakeDeviceAfter, withLive)
 import Heos.Operations
 import Heos.Types
 import Test.Hspec
@@ -34,51 +34,51 @@ spec :: Spec
 spec = describe "Heos.Operations" $ do
   describe "commands going out" $ do
     it "setVolume becomes player/set_volume for the configured player" $ do
-      (_, cmds) <- withLive replyTo (`setVolume` 7)
+      (_, cmds) <- withLive replyTo (doing (setVolume 7))
       sent cmds `shouldBe` [("player/set_volume", "pid=1&level=7")]
 
     it "volumeUp and volumeDown carry the step" $ do
-      (_, cmds) <- withLive replyTo (\d -> volumeUp d 2 >> volumeDown d 3)
+      (_, cmds) <- withLive replyTo (doing (volumeUp 2 >> volumeDown 3))
       sent cmds `shouldBe` [("player/volume_up", "pid=1&step=2"), ("player/volume_down", "pid=1&step=3")]
 
     it "play, pause and stop render the state" $ do
-      (_, cmds) <- withLive replyTo (\d -> play d >> pause d >> stop d)
+      (_, cmds) <- withLive replyTo (doing (play >> pause >> stop))
       sent cmds `shouldBe` [("player/set_play_state", "pid=1&state=play"), ("player/set_play_state", "pid=1&state=pause"), ("player/set_play_state", "pid=1&state=stop")]
 
     -- Mute is a switch of its own on the device, not volume 0: the level
     -- survives it, and the device toggles it in one command.
     it "mute becomes player/toggle_mute, and does not set the volume" $ do
-      (_, cmds) <- withLive replyTo toggleMute
+      (_, cmds) <- withLive replyTo (doing toggleMute)
       sent cmds `shouldBe` [("player/toggle_mute", "pid=1")]
 
     it "clearQueue becomes player/clear_queue for the configured player" $ do
-      (_, cmds) <- withLive replyTo clearQueue
+      (_, cmds) <- withLive replyTo (doing clearQueue)
       sent cmds `shouldBe` [("player/clear_queue", "pid=1")]
 
     -- Easy to swap, and nothing but a test would notice.
     it "playNext and playPrevious are not mixed up" $ do
-      (_, cmds) <- withLive replyTo (\d -> next d >> prev d)
+      (_, cmds) <- withLive replyTo (doing (next >> prev))
       map fst (sent cmds) `shouldBe` ["player/play_next", "player/play_previous"]
 
     it "enqueue of a track sends sid, cid, mid and the mode" $ do
-      (_, cmds) <- withLive replyTo (\d -> enqueue d AddToEnd (PlayTrack (SourceId 10) (ContainerId "SEARCHED_TRACKS-x") (MediaId "5")))
+      (_, cmds) <- withLive replyTo (doing (enqueue AddToEnd (PlayTrack (SourceId 10) (ContainerId "SEARCHED_TRACKS-x") (MediaId "5"))))
       sent cmds `shouldBe` [("browse/add_to_queue", "pid=1&sid=10&cid=SEARCHED_TRACKS-x&mid=5&aid=3")]
 
     it "enqueue of a container sends sid and cid, no mid" $ do
-      (_, cmds) <- withLive replyTo (\d -> enqueue d AddPlayNow (PlayContainer (SourceId 10) (ContainerId "77")))
+      (_, cmds) <- withLive replyTo (doing (enqueue AddPlayNow (PlayContainer (SourceId 10) (ContainerId "77"))))
       sent cmds `shouldBe` [("browse/add_to_queue", "pid=1&sid=10&cid=77&aid=1")]
 
     -- What the device answered on a bare album_id as cid: the refusal must
     -- reach the caller as the device's own eid and text, not as a quiet ().
     it "a refused playItem throws the device's error" $ do
       let refused = scripted [("browse/add_to_queue", failReply "browse/add_to_queue" "eid=14&text=cannot play")]
-      withLive refused (`playItem` PlayContainer (SourceId 10) (ContainerId "443242286"))
+      withLive refused (doing (playItem (PlayContainer (SourceId 10) (ContainerId "443242286"))))
         `shouldThrow` (== Refused (Just 14) (Just "cannot play"))
 
     -- The first replaces the queue and starts, the rest line up behind it.
     it "playAll replaces the queue with the first item and appends the rest" $ do
       let item n = PlayContainer (SourceId 10) (ContainerId n)
-      (_, cmds) <- withLive replyTo (`playAll` [item "a", item "b", item "c"])
+      (_, cmds) <- withLive replyTo (doing (playAll [item "a", item "b", item "c"]))
       map snd (sent cmds) `shouldBe` ["pid=1&sid=10&cid=a&aid=4", "pid=1&sid=10&cid=b&aid=3", "pid=1&sid=10&cid=c&aid=3"]
 
   -- Found on the real amplifier: it answers add_to_queue with success in
@@ -100,7 +100,7 @@ spec = describe "Heos.Operations" $ do
               note ("in place " <> dropSeq (commandQuery line))
               sendEvent (eventLine "player_queue_changed" "pid=1")
           item n = PlayContainer (SourceId 10) (ContainerId n)
-      _ <- withFakeDeviceAfter slow Nothing replyTo (`playAll` [item "a", item "b"])
+      _ <- withFakeDeviceAfter slow Nothing replyTo (doing (playAll [item "a", item "b"]))
       (reverse <$> readIORef seen)
         `shouldReturn` [ "asked pid=1&sid=10&cid=a&aid=4" :: ByteString
                        , "in place pid=1&sid=10&cid=a&aid=4"
@@ -113,7 +113,7 @@ spec = describe "Heos.Operations" $ do
     it "a device that never says so does not stop the rest" $ do
       let silent _ _ = pure ()
           item n = PlayContainer (SourceId 10) (ContainerId n)
-      (_, cmds) <- withFakeDeviceAfter silent Nothing replyTo (\d -> enqueue d AddToEnd (item "a") >> enqueue d AddToEnd (item "b"))
+      (_, cmds) <- withFakeDeviceAfter silent Nothing replyTo (doing (enqueue AddToEnd (item "a") >> enqueue AddToEnd (item "b")))
       map snd (sent cmds) `shouldBe` ["pid=1&sid=10&cid=a&aid=3", "pid=1&sid=10&cid=b&aid=3"]
 
     -- A refusal is the answer: there is nothing to wait for after it.
@@ -122,7 +122,7 @@ spec = describe "Heos.Operations" $ do
           silent _ _ = pure ()
       started <- newIORef (0 :: Int)
       _ <- forkIO (threadDelay 500000 >> atomicModifyIORef' started (const (1, ())))
-      withFakeDeviceAfter silent Nothing refused (\d -> enqueue d AddToEnd (PlayContainer (SourceId 10) (ContainerId "x")))
+      withFakeDeviceAfter silent Nothing refused (doing (enqueue AddToEnd (PlayContainer (SourceId 10) (ContainerId "x"))))
         `shouldThrow` (== Refused (Just 14) (Just "cannot play"))
       readIORef started `shouldReturn` 0
 
@@ -131,40 +131,40 @@ spec = describe "Heos.Operations" $ do
   describe "queue" $ do
     it "showQueue asks the device for the whole queue and decodes it" $ do
       queue <- fixture "get_queue.json"
-      (items, cmds) <- withLive (scripted [("player/get_queue", queue)]) showQueue
+      (items, cmds) <- withLive (scripted [("player/get_queue", queue)]) (doing showQueue)
       sent cmds `shouldBe` [("player/get_queue", "pid=1")]
       length items `shouldBe` 75
       map (.song) (take 2 items) `shouldBe` ["Heaven's Gonna Burn Your Eyes", "Facing East"]
       map (.qid) (take 2 items) `shouldBe` [QueueId 1, QueueId 2]
 
     it "a queue reply without payload is Unreadable" $
-      withLive replyTo showQueue `shouldThrow` isUnreadable
+      withLive replyTo (doing showQueue) `shouldThrow` isUnreadable
 
   -- Stage 30's check: "what plays" is answered at once, from the cache the
   -- tracker keeps, and the device is not asked.
   describe "queries answered from the cache" $ do
     it "getVolume comes from the cache, no command sent" $ do
-      (v, cmds) <- withLive replyTo getVolume
+      (v, cmds) <- withLive replyTo (doing getVolume)
       v `shouldBe` 15
       cmds `shouldBe` []
 
     it "getMute comes from the cache, no command sent" $ do
-      (m, cmds) <- withLive replyTo getMute
+      (m, cmds) <- withLive replyTo (doing getMute)
       m `shouldBe` Off
       cmds `shouldBe` []
 
     it "getPlayState comes from the cache, no command sent" $ do
-      (s, cmds) <- withLive replyTo getPlayState
+      (s, cmds) <- withLive replyTo (doing getPlayState)
       s `shouldBe` Play
       cmds `shouldBe` []
 
     it "getNowPlaying comes from the cache, no command sent" $ do
-      (t, cmds) <- withLive replyTo getNowPlaying
+      (t, cmds) <- withLive replyTo (doing getNowPlaying)
       t `shouldBe` Nothing
       cmds `shouldBe` []
 
     it "getPlayers and getSources come from the catalogue, no command sent" $ do
-      ((ps, ss), cmds) <- withLive replyTo (\d -> (,) <$> getPlayers d <*> getSources d)
+      ((ps, ss), cmds) <- withLive replyTo (doing ((,) <$> getPlayers <*> getSources))
       map (.name) ps `shouldBe` ["Marantz MODEL 60n"]
       length ss `shouldBe` 11
       cmds `shouldBe` []
@@ -173,14 +173,14 @@ spec = describe "Heos.Operations" $ do
     -- A reply the handler cannot make sense of is Unreadable, not a
     -- silent default: here the device answered the search without results.
     it "a reply without payload where one is expected is Unreadable" $
-      withLive replyTo (\d -> search d tidal tracks "x") `shouldThrow` isUnreadable
+      withLive replyTo (doing (search tidal tracks "x")) `shouldThrow` isUnreadable
 
   describe "search" $ do
     -- Where a search can go is known since start-up: in the recorded
     -- catalogue only Tidal is available, signed in and lists the criteria
     -- (TuneIn listed none). Each kind gets Tidal's own number for it.
     it "whereToSearch gives each kind its own number on the source" $ do
-      (places, cmds) <- withLive replyTo (\d -> (,) <$> whereToSearch d TrackKind <*> whereToSearch d PlaylistKind)
+      (places, cmds) <- withLive replyTo (doing ((,) <$> whereToSearch TrackKind <*> whereToSearch PlaylistKind))
       places `shouldBe` (Just (tidal, tracks), Just (tidal, playlists))
       cmds `shouldBe` []
 
@@ -192,9 +192,9 @@ spec = describe "Heos.Operations" $ do
     it "whereToSearch follows a catalogue changed after start-up" $ do
       let offline c = c{sources = [s | s <- c.sources, s.sid /= SourceId 10]}
       (places, _) <- withLive replyTo $ \d -> do
-        full <- getSources d
-        without <- withCatalogue offline d >>= (`whereToSearch` TrackKind)
-        with <- withCatalogue (\c -> c{sources = full}) d >>= (`whereToSearch` TrackKind)
+        full <- doing getSources d
+        without <- withCatalogue offline d >>= doing (whereToSearch TrackKind)
+        with <- withCatalogue (\c -> c{sources = full}) d >>= doing (whereToSearch TrackKind)
         pure (without, with)
       places `shouldBe` (Nothing, Just (tidal, tracks))
 
@@ -207,7 +207,7 @@ spec = describe "Heos.Operations" $ do
       (found, cmds) <-
         withLive
           (scripted [("browse/search", results)])
-          (\d -> search d tidal tracks "Ok Computer")
+          (doing (search tidal tracks "Ok Computer"))
       sent cmds `shouldBe` [("browse/search", "sid=10&search=Ok Computer&scid=3")]
       length found `shouldBe` 50
       map (.target) found
@@ -221,7 +221,7 @@ spec = describe "Heos.Operations" $ do
       (_, cmds) <-
         withLive
           (scripted [("browse/search", results)])
-          (\d -> whereToSearch d PlaylistKind >>= traverse (\(sid, scid) -> search d sid scid "chill"))
+          (doing (whereToSearch PlaylistKind >>= traverse (\(sid, scid) -> search sid scid "chill")))
       map snd (sent cmds) `shouldBe` ["sid=10&search=chill&scid=6"]
 
   -- Where to search: the caller says what to look for (a track), the
@@ -229,7 +229,7 @@ spec = describe "Heos.Operations" $ do
   -- source's own number for the kind. For tracks on Tidal: 10 and 3.
   describe "whereToSearch" $ do
     it "picks the source and its number from the catalogue, without asking the device" $ do
-      (place, cmds) <- withLive replyTo (`whereToSearch` TrackKind)
+      (place, cmds) <- withLive replyTo (doing (whereToSearch TrackKind))
       place `shouldBe` Just (tidal, tracks)
       cmds `shouldBe` []
 
@@ -237,7 +237,7 @@ spec = describe "Heos.Operations" $ do
     -- the caller says so in its own words.
     it "gives nothing when no source can search" $ do
       let noCriteria = withCatalogue (\c -> c{criteria = Map.empty})
-      (place, cmds) <- withLive replyTo (noCriteria >=> (`whereToSearch` TrackKind))
+      (place, cmds) <- withLive replyTo (noCriteria >=> doing (whereToSearch TrackKind))
       place `shouldBe` Nothing
       cmds `shouldBe` []
 
@@ -246,12 +246,12 @@ spec = describe "Heos.Operations" $ do
   -- The HEOS side works on regardless.
   describe "power without a telnet line" $ do
     it "refuses to read the power" $
-      withLive replyTo getPower `shouldThrow` (== AvrUnavailable)
+      withLive replyTo (doing getPower) `shouldThrow` (== AvrUnavailable)
 
     it "refuses to switch the power" $ do
-      withLive replyTo turnOn `shouldThrow` (== AvrUnavailable)
-      withLive replyTo turnOff `shouldThrow` (== AvrUnavailable)
+      withLive replyTo (doing turnOn) `shouldThrow` (== AvrUnavailable)
+      withLive replyTo (doing turnOff) `shouldThrow` (== AvrUnavailable)
 
     it "still plays" $ do
-      (_, cmds) <- withLive replyTo play
+      (_, cmds) <- withLive replyTo (doing play)
       map fst (sent cmds) `shouldBe` ["player/set_play_state"]

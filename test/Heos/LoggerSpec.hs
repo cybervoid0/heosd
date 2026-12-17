@@ -7,12 +7,15 @@ import Control.Concurrent (threadDelay)
 import Control.Concurrent.Async (forConcurrently_)
 import Control.Exception (ErrorCall (..), bracket, throwIO)
 import Control.Monad (forM_)
+import Control.Monad.IO.Class (liftIO)
+import Control.Monad.Reader (runReaderT)
 import Data.Aeson (eitherDecode)
 import Data.Char (isDigit)
 import Data.Either (isLeft)
 import Data.IORef (modifyIORef', newIORef, readIORef)
 import Data.List (isInfixOf, sort)
-import Heos.Logger (Logger (..), Severity (..), capturing, logged, loggedDebug, loggedInfo, newLogger, scoped, timed)
+import Heos.Logger (Logger (..), Severity (..), capturing, newLogger, scoped, timed)
+import Heos.Logger qualified as L
 import System.Directory (getTemporaryDirectory, removeFile)
 import System.IO (Handle, hClose, openTempFile)
 import Test.Hspec
@@ -34,6 +37,15 @@ linesAt :: Severity -> [(Severity, String)] -> IO [String]
 linesAt threshold messages = written $ \h -> do
   logger <- newLogger h threshold
   forM_ messages (uncurry logger.logAt)
+
+-- 'logged' takes its logger from the environment it runs in. Here the
+-- logger itself is that environment, and the action is plain IO.
+logged :: Severity -> Logger -> String -> IO a -> IO a
+logged level logger name act = runReaderT (L.logged level name (liftIO act)) logger
+
+loggedInfo, loggedDebug :: Logger -> String -> IO a -> IO a
+loggedInfo = logged Info
+loggedDebug = logged Debug
 
 -- A line without its time stamp: the severity and the message.
 afterStamp :: String -> String

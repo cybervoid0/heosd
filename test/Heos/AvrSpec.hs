@@ -9,12 +9,13 @@ import Data.ByteString.Char8 qualified as BC
 import Data.List (isInfixOf, isPrefixOf)
 import Data.Maybe (isJust)
 import Heos.Command.Avr (AvrCommand (..), renderAvrCommand)
-import Heos.Connection.Avr (sendAvrCommand, withAvr)
-import Heos.Device.Parameters (AvrConnectionParams (..))
+import Heos.Connection.Avr (AvrEnv, runAvr, withAvr)
+import Heos.Connection.Avr qualified as Avr
+import Heos.Device.Parameters (AvrParams (..))
 import Heos.Error (AvrError (..), ConnectionError (..))
 import Heos.Envelope.Avr (AvrResponse (..), decodeAvrLine)
 import Heos.FakeAmp (Script, ampParams, poweredAmp, replying, replyingWith, statefulAmp, withAmp, withAmpLoggingTo)
-import Heos.FakeDevice (bounded, commandPath, complaints, freePort, holding, loopback, replyTo, withFakeDevice)
+import Heos.FakeDevice (bounded, commandPath, complaints, doing, freePort, holding, loopback, replyTo, withFakeDevice)
 import Heos.Operations (getPower, play, playAll, turnOff)
 import Heos.Logger (Logger, Severity (..), capturing)
 import Heos.Types (ContainerId (..), OnOff (..), Playable (..), SourceId (..))
@@ -26,6 +27,11 @@ import Test.Hspec
 -- replies. These tests run a fake amplifier on the loopback interface and
 -- talk to it through 'withAvr', so the port comes from the OS and the
 -- timeout from the test.
+
+-- The library's command runs in the telnet connection's own monad; the
+-- tests hold the open line itself and send over it from plain IO.
+sendAvrCommand :: AvrEnv -> AvrCommand a -> IO a
+sendAvrCommand line = runAvr line . Avr.sendAvrCommand
 
 -- The daemon's shape: one thread holds the line open (the supervisor's),
 -- commands come from another (the server's). Opens the line to the
@@ -212,7 +218,7 @@ spec = do
     it "switch and read the power over the telnet line" $ do
       amp <- statefulAmp On
       (power, sent) <- withAmp (replyingWith amp) $ \conn ->
-        fst <$> withFakeDevice (Just conn) replyTo (\dev -> turnOff dev >> getPower dev)
+        fst <$> withFakeDevice (Just conn) replyTo (doing (turnOff >> getPower))
       power `shouldBe` Off
       sent `shouldBe` ["PWSTANDBY", "PW?"]
 
@@ -223,25 +229,25 @@ spec = do
     it "switches an amplifier in standby on, then plays" $ do
       amp <- statefulAmp Off
       ((_, cmds), sent) <- withAmp (replyingWith amp) $ \conn ->
-        withFakeDevice (Just conn) replyTo play
+        withFakeDevice (Just conn) replyTo (doing play)
       sent `shouldBe` ["PW?", "PWON"]
       map commandPath cmds `shouldBe` ["player/set_play_state"]
 
     it "leaves an amplifier that is on alone" $ do
       (_, sent) <- withAmp (replying (poweredAmp On)) $ \conn ->
-        withFakeDevice (Just conn) replyTo play
+        withFakeDevice (Just conn) replyTo (doing play)
       sent `shouldBe` ["PW?"]
 
     it "asks once for a whole list" $ do
       let item n = PlayContainer (SourceId 10) (ContainerId n)
       ((_, cmds), sent) <- withAmp (replying (poweredAmp On)) $ \conn ->
-        withFakeDevice (Just conn) replyTo (`playAll` [item "a", item "b"])
+        withFakeDevice (Just conn) replyTo (doing (playAll [item "a", item "b"]))
       sent `shouldBe` ["PW?"]
       map commandPath cmds `shouldBe` ["browse/add_to_queue", "browse/add_to_queue"]
 
     it "plays even when the amplifier does not answer" $ do
       ((_, cmds), sent) <- withAmp (replying (const "")) $ \conn ->
-        withFakeDevice (Just conn) replyTo play
+        withFakeDevice (Just conn) replyTo (doing play)
       sent `shouldBe` ["PW?"]
       map commandPath cmds `shouldBe` ["player/set_play_state"]
  where

@@ -11,9 +11,9 @@ import Data.List (isInfixOf, isPrefixOf)
 import Data.Maybe (isJust)
 import GHC.Clock (getMonotonicTime)
 import Heos.Command.Heos (Command (..))
-import Heos.Connection.Heos (sendCommand)
-import Heos.Device (Device (..), DeviceState (..), LiveState (..), reconnecting, withSupervised)
-import Heos.Device.Parameters (AvrConnectionParams (..), DeviceParams (..), HeosConnectionParams (..))
+import Heos.Connection.Heos (runHeos, sendCommand)
+import Heos.Device (DeviceEnv (..), DeviceState (..), LiveState (..), reconnecting, withSupervised)
+import Heos.Device.Parameters (AvrParams (..), DeviceParams (..), HeosParams (..))
 import Heos.Error (CommandError (..), ConnectionError (..), DiscoveryError (..))
 import Heos.FakeDevice (answeringWith, bounded, complaints, failReply, fixture, freePort, holding, loopback, messageReply, playerInfoLine, playersLine)
 import Heos.FakeDevice qualified as Fake
@@ -91,16 +91,16 @@ withDevice k = withAmp $ \amp -> withDeviceOn defaultPort $ \port srv -> k (para
 -- Parameters for a device on these ports. The tests check that the next
 -- attempt happens, not how long it waits, hence the 10 ms policy.
 paramsFor :: PortNumber -> PortNumber -> DeviceParams
-paramsFor port amp = DeviceParams{heos = heosParamsFor port, avr = Just AvrConnectionParams{port = amp, requestTimeout = Seconds 0.2, maxLineLength = 1024, chunkLength = 256, logger = mempty}}
+paramsFor port amp = DeviceParams{heos = heosParamsFor port, avr = Just AvrParams{port = amp, requestTimeout = Seconds 0.2, maxLineLength = 1024, chunkLength = 256, logger = mempty}}
 
 -- Change the HEOS side of the parameters. (A record update on `heos` is
 -- ambiguous: Device has a field of that name too.)
-withHeos :: (HeosConnectionParams -> HeosConnectionParams) -> DeviceParams -> DeviceParams
+withHeos :: (HeosParams -> HeosParams) -> DeviceParams -> DeviceParams
 withHeos f DeviceParams{heos, avr} = DeviceParams{heos = f heos, avr}
 
-heosParamsFor :: PortNumber -> HeosConnectionParams
+heosParamsFor :: PortNumber -> HeosParams
 heosParamsFor port =
-  HeosConnectionParams
+  HeosParams
     { commandTimeout = Seconds 1
     , heartbeatDelay = Seconds 3600
     , maxLineLength = 64 * 1024
@@ -545,7 +545,7 @@ reconnectingSpec = describe "reconnecting" $ do
       silentMode <- deviceThat [("player/get_play_mode", "")]
       let params' = withHeos (\h -> h{commandTimeout = Seconds 0.1}) params
       withAsync (forever (serveWith silentMode srv)) $ \_ -> do
-        bounded (reconnecting params' (pure loopback) (\dev -> start >> sendCommand dev.heos (GetPlayMode (PlayerId 1))))
+        bounded (reconnecting params' (pure loopback) (\dev -> start >> runHeos dev.heos (sendCommand (GetPlayMode (PlayerId 1)))))
           `shouldThrow` (== NoReply)
         runs >>= (`shouldBe` 1)
 

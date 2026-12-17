@@ -29,11 +29,12 @@ module Heos.Mcp (
 import Control.Applicative ((<|>))
 import Control.Exception (Exception (displayException), Handler (..), catches)
 import Control.Monad (forM_, mfilter, when)
+import Control.Monad.Reader (ReaderT (runReaderT), liftIO)
 import Data.Bool (bool)
 import Data.Maybe (catMaybes, fromMaybe)
 import Data.Text (Text)
 import Data.Text qualified as T
-import Heos.Device (Device (..), LiveState (..))
+import Heos.Device (DeviceEnv, DeviceM, LiveState (..), runDevice)
 import Heos.Error (AvrError (..), CommandError (..), ConnectionError (..))
 import Heos.Logger (Logger, loggedInfo)
 import Heos.Operations
@@ -120,34 +121,39 @@ descriptions =
 
 -- | Run one tool call. The device is asked for on every call: between two
 --   calls the link may have dropped and come back as a new device.
-handleTool :: Logger -> HeosToolSettings -> IO Device -> ClientContext -> HeosTool -> IO ToolResult
-handleTool logger settings getDevice _ tool =
-  loggedInfo logger ("MCP " <> show tool) (getDevice >>= (`run` tool)) `catches` failures
+handleTool :: Logger -> HeosToolSettings -> IO DeviceEnv -> ClientContext -> HeosTool -> IO ToolResult
+handleTool logger settings getDevice _ tool = logging onDevice `catches` failures
  where
   HeosToolSettings{searchResAmount, maxVolume} = settings
-  run d = \case
+  -- Единственный вход в DeviceM: устройство берётся заново на каждый вызов.
+  onDevice = getDevice >>= \dev -> runDevice dev (run tool)
+  -- В лог попадает и неудача getDevice: устройства в этот момент ещё нет,
+  -- поэтому окружением служит сам логгер.
+  logging act = runReaderT (loggedInfo ("MCP " <> show tool) (liftIO act)) logger
+  run :: HeosTool -> DeviceM ToolResult
+  run = \case
     HeosStatus -> do
-      LiveState{nowPlaying, volume, muted, playState} <- snapshot d
+      LiveState{nowPlaying, volume, muted, playState} <- snapshot
       pure . done . T.unwords . catMaybes $
         [ Just (nowLine playState nowPlaying)
         , mutedNote muted
         , Just (volumeLine volume Nothing)
         ]
     HeosQueue -> do
-      playing <- getNowPlaying d
-      queue <- showQueue d
+      playing <- getNowPlaying
+      queue <- showQueue
       pure . done $ queueText ((.qid) <$> playing) queue
     HeosPlayMusic{query, kind, mode} ->
       let placing = fromMaybe Replace mode
-       in withSource d kind $ \sid scid -> do
+       in withSource kind $ \sid scid -> do
             -- Wake the amplifier before the search, not after: its relays
             -- take seconds, and the search runs meanwhile. Only when the
             -- music is to start now; queued music can wait.
-            when (placing == Replace) (ensureOn d)
-            search d sid scid query >>= \case
+            when (placing == Replace) ensureOn
+            search sid scid query >>= \case
               [] -> pure . toolError $ nothingFound query
               best : _ -> do
-                verb <- start d placing [best.target]
+                verb <- start placing [best.target]
                 pure . done $ verb <> describe best
     HeosPlayFound{ids, mode} ->
       let placing = fromMaybe Replace mode
@@ -155,29 +161,29 @@ handleTool logger settings getDevice _ tool =
             Nothing -> pure $ toolError "One of the ids is not an id from heos_search. Nothing was queued."
             Just [] -> pure $ toolError "No ids given."
             Just ps -> do
-              when (placing == Replace) (ensureOn d)
-              verb <- start d placing ps
+              when (placing == Replace) ensureOn
+              verb <- start placing ps
               pure . done $ verb <> T.show (length ps) <> " item(s)."
     HeosSearch{query, kind} ->
-      withSource d kind $ \sid scid ->
-        search d sid scid query >>= \case
+      withSource kind $ \sid scid ->
+        search sid scid query >>= \case
           [] -> pure . done $ nothingFound query
           found -> pure . done . T.intercalate "\n" . map listed . take searchResAmount $ found
     HeosTransport{action} ->
       done <$> case action of
-        Play -> play d >> pure "Playing."
-        Pause -> pause d >> pure "Paused."
-        Next -> next d >> pure "Skipped to the next track."
-        Previous -> prev d >> pure "Back to the previous track."
+        Play -> play >> pure "Playing."
+        Pause -> pause >> pure "Paused."
+        Next -> next >> pure "Skipped to the next track."
+        Previous -> prev >> pure "Back to the previous track."
     HeosVolume{level, delta, muted} -> do
-      LiveState{volume, muted = muteState} <- snapshot d
+      LiveState{volume, muted = muteState} <- snapshot
       -- Computed here rather than sent as volume_up/volume_down: the device
       -- takes steps of 1 to 10 only, and an agent may well ask for 20.
       let requested = level <|> (volume +) <$> delta
           target = clampVolume maxVolume <$> requested
-      forM_ target (setVolume d)
+      forM_ target setVolume
       -- After the level: "silence it at 20" should end up silent.
-      forM_ muted (setMute d . bool H.Off H.On)
+      forM_ muted (setMute . bool H.Off H.On)
       pure . done . T.unwords . catMaybes $
         [ muteLine <$> muted <|> mutedNote muteState
         , Just . volumeLine (fromMaybe volume target) $ requested
@@ -185,9 +191,9 @@ handleTool logger settings getDevice _ tool =
 
 -- | Search where the kind can be searched: the first signed-in source that
 --   offers it. None is a tool error: the agent cannot fix it by retrying.
-withSource :: Device -> Maybe Kind -> (H.SourceId -> H.SearchCriteriaId -> IO ToolResult) -> IO ToolResult
-withSource dev kind act =
-  whereToSearch dev sk >>= \case
+withSource :: Maybe Kind -> (H.SourceId -> H.SearchCriteriaId -> DeviceM ToolResult) -> DeviceM ToolResult
+withSource kind act =
+  whereToSearch sk >>= \case
     Nothing -> pure $ toolError "No signed-in music service on the player can search for that."
     Just (sid, scid) -> act sid scid
  where
@@ -195,15 +201,15 @@ withSource dev kind act =
 
 -- | Put the found music where the mode says, in the order given, and say
 --   what was done.
-start :: Device -> Mode -> [H.Playable] -> IO Text
-start dev mode ps = case mode of
+start :: Mode -> [H.Playable] -> DeviceM Text
+start mode ps = case mode of
   Replace -> do
-    forM_ (take 1 ps) (playItem dev)
-    forM_ (drop 1 ps) (enqueue dev H.AddToEnd)
+    forM_ (take 1 ps) playItem
+    forM_ (drop 1 ps) (enqueue H.AddToEnd)
     pure "Playing "
   -- С последнего к первому: каждый встаёт сразу за играющим.
-  PlayNext -> forM_ (reverse ps) (enqueue dev H.AddPlayNext) >> pure "Will play next: "
-  Append -> forM_ ps (enqueue dev H.AddToEnd) >> pure "Added to the end of the queue: "
+  PlayNext -> forM_ (reverse ps) (enqueue H.AddPlayNext) >> pure "Will play next: "
+  Append -> forM_ ps (enqueue H.AddToEnd) >> pure "Added to the end of the queue: "
 
 searchKind :: Kind -> H.SearchKind
 searchKind = \case

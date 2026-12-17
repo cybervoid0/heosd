@@ -6,7 +6,7 @@
 module Heos.DeviceSpec (spec) where
 
 import Control.Concurrent.Async (race, withAsync)
-import Control.Concurrent.STM (TVar, atomically, check, modifyTVar', newTVarIO, readTVar, readTVarIO)
+import Control.Concurrent.STM (TChan, TVar, atomically, check, modifyTVar', newTVarIO, readTVar, readTVarIO)
 import Control.Exception (bracket)
 import Control.Monad (void)
 import Control.Retry (constantDelay)
@@ -17,13 +17,16 @@ import Data.List (elemIndex, isInfixOf)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (isJust)
 import Data.Text (Text)
-import Data.Void (absurd)
-import Heos.Connection.Heos (runConnection, subscribe)
-import Heos.Connection.Types (ConnectionSockets (..), HeosConnection (..))
-import Heos.Device.Parameters (HeosConnectionParams (..))
-import Heos.Device (Catalogue (..), DeviceState (..), LiveState (..), eventTracker, initialize)
+import Data.Void (Void, absurd)
+import Heos.Connection.Heos (runHeos)
+import Heos.Connection.Heos qualified as Heos
+import Heos.Connection.Types (HeosEnv, HeosSockets (..))
+import Heos.Device.Parameters (HeosParams (..))
+import Heos.Device (Catalogue (..), DeviceState (..), LiveState (..))
+import Heos.Device qualified as Device
+import Heos.Envelope.Heos (HeosEvent)
 import Heos.Error (CommandError (..))
-import Heos.FakeDevice (answeringWith, commandPath, commandQuery, complaints, dropSeq, eventLine, failReply, fixture, messageReply, scripted)
+import Heos.FakeDevice (answeringWith, commandPath, connectedAs, commandQuery, complaints, dropSeq, eventLine, failReply, fixture, messageReply, scripted)
 import Heos.Logger (Severity (..), capturing)
 import Heos.Operations (searchable)
 import Heos.Time (Seconds (..))
@@ -47,8 +50,20 @@ import Network.Socket.ByteString (sendAll)
 import System.Timeout (timeout)
 import Test.Hspec
 
-params :: HeosConnectionParams
-params = HeosConnectionParams{commandTimeout = Seconds 1, heartbeatDelay = Seconds 3600, maxLineLength = 64 * 1024, port = 1255, retryPolicy = constantDelay 10000, account = Nothing, address = Nothing, logger = mempty}
+params :: HeosParams
+params = HeosParams{commandTimeout = Seconds 1, heartbeatDelay = Seconds 3600, maxLineLength = 64 * 1024, port = 1255, retryPolicy = constantDelay 10000, account = Nothing, address = Nothing, logger = mempty}
+
+-- The library's own names run inside the connection's monad. The tests
+-- are plain IO and hold the connection itself, so here the same names
+-- take it as an argument.
+initialize :: HeosEnv -> IO DeviceState
+initialize conn = runHeos conn Device.initialize
+
+subscribe :: HeosEnv -> IO (TChan HeosEvent)
+subscribe conn = runHeos conn Heos.subscribe
+
+eventTracker :: TChan HeosEvent -> TVar DeviceState -> HeosEnv -> IO Void
+eventTracker chan state conn = runHeos conn (Device.eventTracker chan state)
 
 -- The player the connection came up with; the fixtures are recorded from it.
 thePid :: PlayerId
@@ -86,21 +101,20 @@ startUpReplies = do
 -- gets the connection and the device's end of the events lane, to push
 -- events through. Returns the action's result and the commands the device
 -- saw, with their lanes, in order.
-withFake :: (ByteString -> ByteString) -> (HeosConnection -> Socket -> IO a) -> IO (a, [(Lane, ByteString)])
+withFake :: (ByteString -> ByteString) -> (HeosEnv -> Socket -> IO a) -> IO (a, [(Lane, ByteString)])
 withFake = withFakeWith params
 
 -- 'withFake' with the connection parameters chosen by the test, for the
 -- tests that need a short command timeout.
-withFakeWith :: HeosConnectionParams -> (ByteString -> ByteString) -> (HeosConnection -> Socket -> IO a) -> IO (a, [(Lane, ByteString)])
+withFakeWith :: HeosParams -> (ByteString -> ByteString) -> (HeosEnv -> Socket -> IO a) -> IO (a, [(Lane, ByteString)])
 withFakeWith params' reply act =
   withPair $ \(ourEvents, devEvents) ->
     withPair $ \(ourCommands, devCommands) -> do
       seen <- newTVarIO []
       withAsync (answer seen EventsLane devEvents) $ \_ ->
         withAsync (answer seen CommandsLane devCommands) $ \_ -> do
-          let sockets = ConnectionSockets (tupleToHostAddress (127, 0, 0, 1)) ourEvents ourCommands
-          result <- runConnection params' sockets $ \props ->
-            act HeosConnection{pid = thePid, sockets, props} devEvents
+          let sockets = HeosSockets (tupleToHostAddress (127, 0, 0, 1)) ourEvents ourCommands
+          result <- connectedAs thePid params' sockets $ \conn -> act conn devEvents
           commands <- reverse <$> readTVarIO seen
           pure (result, commands)
  where
@@ -112,8 +126,8 @@ withStartUp :: (ByteString -> ByteString) -> IO (DeviceState, [(Lane, ByteString
 withStartUp reply = withFake reply (\conn _ -> initialize conn)
 
 -- Parameters with an account to sign in with.
-signedIn :: HeosConnectionParams
-signedIn = HeosConnectionParams{commandTimeout = Seconds 1, heartbeatDelay = Seconds 3600, maxLineLength = 64 * 1024, port = 1255, retryPolicy = constantDelay 10000, account = Just Credentials{login = "listener@example.com", password = "secret"}, address = Nothing, logger = mempty}
+signedIn :: HeosParams
+signedIn = HeosParams{commandTimeout = Seconds 1, heartbeatDelay = Seconds 3600, maxLineLength = 64 * 1024, port = 1255, retryPolicy = constantDelay 10000, account = Just Credentials{login = "listener@example.com", password = "secret"}, address = Nothing, logger = mempty}
 
 -- The tracker's state before any event: a known live state, and an empty
 -- catalogue, so a re-read one is told apart from it.
@@ -133,11 +147,11 @@ bareEvent name = "{\"heos\": {\"command\": \"event/" <> name <> "\"}}\r\n"
 withTracker :: (ByteString -> ByteString) -> [ByteString] -> (TVar DeviceState -> IO a) -> IO a
 withTracker = withTrackerWith params
 
-withTrackerWith :: HeosConnectionParams -> (ByteString -> ByteString) -> [ByteString] -> (TVar DeviceState -> IO a) -> IO a
+withTrackerWith :: HeosParams -> (ByteString -> ByteString) -> [ByteString] -> (TVar DeviceState -> IO a) -> IO a
 withTrackerWith params' reply events check' = fst <$> withTrackerSeen params' reply events check'
 
 -- 'withTrackerWith' that also returns the commands the device saw.
-withTrackerSeen :: HeosConnectionParams -> (ByteString -> ByteString) -> [ByteString] -> (TVar DeviceState -> IO a) -> IO (a, [(Lane, ByteString)])
+withTrackerSeen :: HeosParams -> (ByteString -> ByteString) -> [ByteString] -> (TVar DeviceState -> IO a) -> IO (a, [(Lane, ByteString)])
 withTrackerSeen params' reply events check' =
   withFakeWith params' reply $ \conn devEvents -> do
     chan <- subscribe conn

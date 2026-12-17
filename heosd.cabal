@@ -99,6 +99,7 @@ library
                       Heos.Device.Device
                       Heos.Device.State
                       Heos.Device.Parameters
+                      Heos.Device.Types
                       Heos.Discovery
                       Heos.Json
                       Heos.Logger
@@ -130,6 +131,8 @@ library
                   , containers
                   , exceptions
                   , time
+                  , mtl
+                  , unliftio
                   
         
     -- Directories containing source files.
@@ -220,3 +223,4 @@ test-suite heosd-test
                     , aeson
                     , containers
                     , mcp-server
+                    , mtl

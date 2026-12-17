@@ -1,70 +1,67 @@
 module Heos.Device.Device (
-  Device (..),
   withSupervised,
   reconnecting,
 ) where
 
 import Control.Arrow ((>>>))
-import Control.Concurrent (threadDelay)
-import Control.Concurrent.Async (race)
-import Control.Concurrent.STM (TVar, atomically, newTVarIO, readTVar, readTVarIO, retry, writeTVar)
-import Control.Exception (Exception (displayException), finally, throwIO, try)
+import Control.Concurrent qualified as CC
+import Control.Concurrent.Async qualified as A
+import Control.Concurrent.STM qualified as STM
+import Control.Exception qualified as Ex
 import Control.Monad (forever)
 import Control.Monad.Catch (Handler (..))
+import Control.Monad.Reader (MonadReader (ask), asks)
 import Control.Retry (recovering)
 import Data.Bool (bool)
-import Data.IORef (newIORef, readIORef, writeIORef)
+import Data.Functor ((<&>))
+import Data.IORef (IORef, newIORef, readIORef)
 import Data.List.NonEmpty qualified as NE
 import Data.Text qualified as T
 import Data.Void (absurd)
-import Heos.Connection.Avr (AvrConnection, withAvr)
-import Heos.Connection.Heos (subscribe, withConnection)
-import Heos.Connection.Types (ConnectionProps (..), ConnectionSockets (..), HeosConnection (..))
-import Heos.Device.Parameters (DeviceParams (..), HeosConnectionParams (..))
-import Heos.Device.State (Catalogue (..), DeviceState (..), eventTracker, initialize)
+import Heos.Connection.Avr (withAvr)
+import Heos.Connection.Heos (runHeos, subscribe, withConnection)
+import Heos.Connection.Types (HeosConnection (..), HeosEnv (..), HeosSockets (..))
+import Heos.Device.Parameters (DeviceParams (..), HeosParams (..))
+import Heos.Device.State (eventTracker, initialize)
+import Heos.Device.Types (Catalogue (..), DeviceEnv (..), DeviceM, DeviceState (..), runDevice)
 import Heos.Discovery (discover)
 import Heos.Error (CommandError, ConnectionError (..), DiscoveryError)
-import Heos.Logger
+import Heos.Logger (HasLogger (..), Logger (..), Severity (..), logMsg)
 import Heos.Time (toMicros)
-import Heos.Types
-import Network.Socket (HostAddress, PortNumber, SockAddr (..))
-import System.Timeout (timeout)
+import Heos.Types (Account (..), Player (..))
+import Network.Socket qualified as S
+import System.Timeout qualified as TO
+import UnliftIO (finally, liftIO, newTVarIO, race, readTVarIO, writeIORef)
 
-data Device = Device
-  { heos :: HeosConnection
-  , avr :: Maybe AvrConnection
-  , state :: TVar DeviceState
-  }
+data Link = Down | Up DeviceEnv
 
-data Link = Down | Up Device
+type ShouldRetry e = (Ex.Exception e) => e -> IO Bool
 
-type ShouldRetry e = (Exception e) => e -> IO Bool
-
-withSupervised :: DeviceParams -> (IO Device -> IO a) -> IO a
+withSupervised :: DeviceParams -> (IO DeviceEnv -> IO a) -> IO a
 withSupervised params server = do
-  link <- newTVarIO Down
+  link <- STM.newTVarIO Down
   -- prepares supervisor action
-  let supervise = withDevice params $ \dev -> (atomically (writeTVar link (Up dev)) >> forever (threadDelay maxBound)) `finally` atomically (writeTVar link Down)
+  let supervise = withDevice params $ \dev -> (STM.atomically (STM.writeTVar link (Up dev)) >> forever (CC.threadDelay maxBound)) `Ex.finally` STM.atomically (STM.writeTVar link Down)
       -- tries getting device from the box, and repeats if it's DOWN
       getDev =
-        atomically $
-          readTVar link >>= \case
+        STM.atomically $
+          STM.readTVar link >>= \case
             Up dev -> pure dev
-            Down -> retry
+            Down -> STM.retry
       -- action limiting the device search time
-      getDevTimeLimited = timeout ms getDev >>= maybe (throwIO Unavailable) pure
+      getDevTimeLimited = TO.timeout ms getDev >>= maybe (Ex.throwIO Unavailable) pure
   -- concurrently runs the supervisor and the server
-  race supervise (server getDevTimeLimited) >>= either absurd pure
+  A.race supervise (server getDevTimeLimited) >>= either absurd pure
  where
   ms = toMicros params.heos.commandTimeout
 
-withDevice :: DeviceParams -> (Device -> IO a) -> IO a
+withDevice :: DeviceParams -> (DeviceEnv -> IO a) -> IO a
 withDevice params = reconnecting params findAddr
  where
   findAddr = do
     hosts <- discover
     let host = NE.head hosts
-    logHosts hosts host
+    _ <- logHosts hosts host
     pure host
   logHosts hosts host = do
     let logAt = (loggerOf params).logAt
@@ -75,20 +72,20 @@ withDevice params = reconnecting params findAddr
       1 -> logAt Info $ "Found HEOS device: " <> addr
       n -> logAt Warn $ "Found " <> show n <> " HEOS devices, taking " <> show addr
 
-reconnecting :: DeviceParams -> IO HostAddress -> (Device -> IO a) -> IO a
+reconnecting :: DeviceParams -> IO S.HostAddress -> (DeviceEnv -> IO a) -> IO a
 reconnecting params findAddr act = go
  where
   logAt = (loggerOf params).logAt
-  reconErrLog e = logAt Warn ("Link dropped: " <> displayException e)
+  reconErrLog e = logAt Warn ("Link dropped: " <> Ex.displayException e)
   go = do
     established <- newIORef False
-    let onRecover _ = maybe findAddr pure params.heos.address >>= withConnection params.heos (deviceInit established)
-    res <- try @ConnectionError $ recovering params.heos.retryPolicy (handlers established) onRecover
+    let onRecover _ = maybe findAddr pure params.heos.address >>= withConnection params.heos (deviceInit params established act)
+    res <- Ex.try @ConnectionError $ recovering params.heos.retryPolicy (handlers established) onRecover
     either (reconErrLog >>> (>> go)) pure res
 
   handlers ioRef =
     let logReconnect :: ShouldRetry e
-        logReconnect e = True <$ logAt Warn ("Reconnect: " <> displayException e)
+        logReconnect e = True <$ logAt Warn ("Reconnect: " <> Ex.displayException e)
         checkAndLogError :: ShouldRetry e
         checkAndLogError e = readIORef ioRef >>= bool (logReconnect e) (pure False)
      in [ const . Handler $ logReconnect @DiscoveryError
@@ -96,28 +93,35 @@ reconnecting params findAddr act = go
         , const . Handler $ checkAndLogError @CommandError
         ]
 
-  deviceInit established conn = withAvr params.avr hostAddr $ \avrConn -> do
-    chan <- subscribe conn
-    state <- initialize conn >>= newTVarIO
-    let dev = Device{heos = conn, avr = avrConn, state}
-    initLog dev
+deviceInit :: DeviceParams -> IORef Bool -> (DeviceEnv -> IO a) -> HeosConnection a
+deviceInit params established act = do
+  heos <- ask
+  liftIO . withAvr params.avr heos.sockets.address $ \avrEnv -> runHeos heos $ do
+    chan <- subscribe
+    state <- initialize >>= newTVarIO
+    let devEnv = DeviceEnv{heos, avr = avrEnv, state}
+        inDevice = liftIO . runDevice devEnv
+    inDevice initLog
     writeIORef established True
-    let concurrent = race (eventTracker chan state conn) (act dev) >>= either absurd pure
-        finalLog = readTVarIO state >>= exitLog
-    concurrent `finally` finalLog
-   where
-    hostAddr = conn.sockets.address
-    exitLog st = logAt Info ("Disconnected from " <> showAddr conn.props.params.port hostAddr <> ": " <> T.unpack st.catalogue.player.model)
-    initLog dev = do
-      st <- readTVarIO dev.state
-      let port = conn.props.params.port
-          address = showAddr port hostAddr
-          player = st.catalogue.player
-          playerInfo = T.unpack player.model <> ", firmware " <> T.unpack player.version
-          numSources = length st.catalogue.sources
-          sourcesInfo = show numSources <> " source" <> (if numSources > 1 then "s" else "")
-          signedIn = maybe "not signed in" (\(Account acc) -> "signed in as " <> T.unpack acc) st.catalogue.account
-      logAt Info $ "Connected to " <> address <> ": " <> playerInfo <> ", " <> sourcesInfo <> ", " <> signedIn
+    (race (eventTracker chan state) (liftIO (act devEnv)) >>= either absurd pure) `finally` inDevice exitLog
 
-showAddr :: PortNumber -> HostAddress -> String
-showAddr port hostAddr = show (SockAddrInet port hostAddr)
+initLog :: DeviceM ()
+initLog = do
+  DeviceEnv{heos, state} <- ask
+  st <- readTVarIO state
+  let address = showAddr heos.params.port heos.sockets.address
+      player = st.catalogue.player
+      playerInfo = T.unpack player.model <> ", firmware " <> T.unpack player.version
+      numSources = length st.catalogue.sources
+      sourcesInfo = show numSources <> " source" <> (if numSources > 1 then "s" else "")
+      signedIn = maybe "not signed in" (\(Account acc) -> "signed in as " <> T.unpack acc) st.catalogue.account
+  logMsg Info $ "Connected to " <> address <> ": " <> playerInfo <> ", " <> sourcesInfo <> ", " <> signedIn
+
+exitLog :: DeviceM ()
+exitLog = do
+  heos <- asks (.heos)
+  catalogue <- asks (.state) >>= readTVarIO <&> (.catalogue)
+  logMsg Info ("Disconnected from " <> showAddr heos.params.port heos.sockets.address <> ": " <> T.unpack catalogue.player.model)
+
+showAddr :: S.PortNumber -> S.HostAddress -> String
+showAddr port hostAddr = show (S.SockAddrInet port hostAddr)
