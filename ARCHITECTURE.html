@@ -356,7 +356,7 @@
     <figure>
       <div class="scroll">
         <svg class="arch" viewBox="0 0 1000 1080" role="img"
-          aria-label="Слоистая схема heosd. MCP-клиенты приходят по HTTP в сервер, сервер получает устройство через супервизор. Консольный пульт написан, но сейчас не запускается. Супервизор держит ячейку Down или Up Device и переподключается сам. Операции из Heos.Operations — обычные функции над Device: чтение из состояния без сети, команды через соединение, питание по телнету. Heos.Device держит одну связь: поиск адреса, повтор с backoff, start-up и eventTracker. Соединение открывает два сокета на порт 1255, у каждого свой reader и heartbeat; питание идёт по телнету на порт 23. Протокол — код, которому не нужна сеть.">
+          aria-label="Слоистая схема heosd. MCP-клиенты приходят по HTTP в сервер, сервер получает устройство через супервизор. Консольный пульт написан, но сейчас не запускается. Супервизор держит ячейку Down или Up DeviceEnv и переподключается сам. Операции из Heos.Operations — действия в монаде DeviceM, которые читают DeviceEnv из окружения: чтение из состояния без сети, команды через соединение, питание по телнету. Heos.Device держит одну связь: поиск адреса, повтор с backoff, start-up и eventTracker. Соединение открывает два сокета на порт 1255, у каждого свой reader и heartbeat; питание идёт по телнету на порт 23. Протокол — код, которому не нужна сеть.">
           <defs>
             <marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7"
               orient="auto-start-reverse">
@@ -438,13 +438,13 @@
           <text x="592" y="270" class="t-sub">Down | Up dev</text>
 
           <line x1="275" y1="292" x2="275" y2="327" class="edge" marker-end="url(#ah)" />
-          <text x="283" y="314" class="t-edge">Device → операции</text>
+          <text x="283" y="314" class="t-edge">runApp dev → операции</text>
           <line x1="615" y1="292" x2="615" y2="327" class="edge" marker-end="url(#ah)" />
 
           <!-- операции -->
           <rect x="150" y="330" width="550" height="56" rx="6" class="box" />
           <text x="164" y="352" class="t-mod">Heos.Operations</text>
-          <text x="164" y="371" class="t-sub">функции Device → … → IO a: поиск, очередь, громкость, питание</text>
+          <text x="164" y="371" class="t-sub">действия DeviceM a: поиск, очередь, громкость, питание</text>
 
           <line x1="257" y1="386" x2="257" y2="427" class="edge" marker-end="url(#ah)" />
           <line x1="452" y1="386" x2="452" y2="427" class="edge" marker-end="url(#ah)" />
@@ -465,11 +465,11 @@
           <text x="549" y="486" class="t-sub">Nothing — ошибка</text>
 
           <line x1="257" y1="496" x2="257" y2="537" class="edge" marker-end="url(#ah)" />
-          <text x="265" y="522" class="t-edge">состояние и линии из Device</text>
+          <text x="265" y="522" class="t-edge">состояние и линии из DeviceEnv</text>
 
           <!-- одна связь -->
           <rect x="150" y="540" width="380" height="175" rx="8" class="group-io" />
-          <text x="164" y="563" class="t-mod">Heos.Device · Device и State</text>
+          <text x="164" y="563" class="t-mod">Heos.Device · DeviceEnv и State</text>
           <text x="164" y="580" class="t-sub">одна связь: от подключения до обрыва</text>
           <rect x="165" y="595" width="170" height="50" rx="5" class="box" />
           <text x="179" y="616" class="t-name">reconnecting</text>
@@ -489,11 +489,11 @@
           <line x1="470" y1="750" x2="470" y2="718" class="edge" marker-end="url(#ah)" />
           <text x="478" y="738" class="t-edge">события</text>
           <line x1="620" y1="496" x2="620" y2="802" class="edge" marker-end="url(#ah)" />
-          <text x="628" y="620" class="t-edge">dev.avr</text>
+          <text x="628" y="620" class="t-edge">onAvr</text>
 
           <!-- сеть -->
           <rect x="150" y="750" width="380" height="180" rx="8" class="group-io" />
-          <text x="164" y="773" class="t-mod">Heos.Connection.Heos</text>
+          <text x="164" y="773" class="t-mod">Connection.Heos.Heos</text>
           <text x="164" y="790" class="t-sub">withConnection · два сокета на 1255</text>
           <rect x="165" y="805" width="170" height="50" rx="5" class="box" />
           <text x="179" y="826" class="t-name">sendCommand</text>
@@ -509,7 +509,7 @@
           <text x="364" y="903" class="t-sub">режет и раскладывает</text>
 
           <rect x="545" y="805" width="155" height="50" rx="5" class="box" />
-          <text x="559" y="826" class="t-mod">Connection.Avr</text>
+          <text x="559" y="826" class="t-mod">Connection.Avr.Avr</text>
           <text x="559" y="843" class="t-sub">телнет · reader · замок</text>
 
           <line x1="530" y1="775" x2="727" y2="775" class="edge pure" marker-end="url(#ahp)" />
@@ -575,7 +575,7 @@
       <li><span>Агент вызывает инструмент <code>heos_play_music</code> с запросом «Ok Computer» и видом
           <code>track</code>.</span></li>
       <li><span><code>handleTool</code> вызывает <code>getDevice</code>. В ячейке <code>Up dev</code>, и устройство
-          приходит сразу. Если там <code>Down</code>, вызов ждёт до 5 секунд, а не дождавшись, получает
+          приходит сразу: <code>runApp dev</code> запускает на нём всё, что ниже. Если там <code>Down</code>, вызов ждёт до 5 секунд, а не дождавшись, получает
           <code>Unavailable</code>, и агент читает «The player is not reachable right now; heosd is
           reconnecting…».</span></li>
       <li><span><code>whereToSearch</code> смотрит в состояние и отвечает, где и как искать треки: источник 10 (Tidal)
@@ -609,7 +609,7 @@
       <li><span>Пока в ячейке <code>Down</code>, каждый вызов инструмента ждёт до 5 секунд и отвечает агенту, что связи
           нет и стоит повторить. Сам сервер не перезапускается.</span></li>
       <li><span>Подключились: start-up заново (проверка аккаунта, вход только если устройство разлогинено, каталог, снимок состояния, подписка на события), в логе
-          «Connected to …», в ячейке <code>Up</code> с новым <code>Device</code>. Следующий вызов уходит уже по
+          «Connected to …», в ячейке <code>Up</code> с новым <code>DeviceEnv</code>. Следующий вызов уходит уже по
           нему.</span></li>
       <li><span>Если порт 23 отказал, <code>withAvr</code> пишет «AVR: cannot connect to …» и отдаёт
           <code>Nothing</code>. HEOS работает, а команды питания отвечают <code>AvrUnavailable</code>.</span></li>
@@ -643,8 +643,10 @@
       </div>
       <div class="bound">
         <h3>Операции</h3>
-        <p>Обычные функции над <code>Device</code>, без эффектов и интерпретаторов: реализация одна. Тесты подменяют не
-          их, а аппарат, и проверяют весь путь до байтов в сокете.</p>
+        <p>Действия в одной монаде <code>App env</code>: журнал, параметры и состояние они читают из окружения, а не
+          принимают аргументами. У слоёв свои окружения: <code>HeosEnv</code>, <code>AvrEnv</code>,
+          <code>DeviceEnv</code>. Интерпретаторов нет, реализация одна. Тесты подменяют не операции, а аппарат, и
+          проверяют весь путь до байтов в сокете.</p>
       </div>
     </div>
 

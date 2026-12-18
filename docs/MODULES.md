@@ -9,7 +9,7 @@
 1. `Heos.Mcp` получает от агента `heos_search` со словом `track`.
 2. `Heos.Operations` выбирает, где искать (`whereToSearch`), и ищет (`search`).
 3. `Heos.Command.Heos` превращает команду `Search` в строку `heos://browse/search?sid=10&…`.
-4. `Heos.Connection.Heos` отправляет строку в сокет и ждёт ответ.
+4. `Heos.Connection.Heos.Heos` отправляет строку в сокет и ждёт ответ.
 5. `Heos.Envelope.Heos` разбирает JSON ответа, `Heos.Types.Browse` даёт типы результата.
 
 ## Основа: ни от кого не зависят
@@ -20,7 +20,8 @@
 | `Heos.Json` | два написания булева в JSON аппарата: `"yes"/"no"` и `"true"/"false"` | `yesNo`, `trueFalse` |
 | `Heos.Url` | строка `key=value&flag&…` в обе стороны | `UrlPair`, `UrlParam`, `decodeQuery`, `lookupParam`, `lookupFlag`, `renderCommandUrl` |
 | `Heos.Error` | все исключения библиотеки, по одному типу на слой | `DiscoveryError`, `ConnectionError`, `CommandError`, `AvrError` |
-| `Heos.Logger` | журнал: запись с функцией `logAt`, без глобального состояния | `Logger`, `Severity`, `HasLogger`, `newLogger`, `loggedInfo`, `loggedDebug` |
+| `Heos.Logger` | журнал: запись с функцией `logAt`, без глобального состояния | `Logger`, `Severity`, `HasLogger`, `newLogger`, `logMsg`, `loggedInfo`, `loggedDebug` |
+| `Heos.App` | монада всего приложения: действие, которое читает своё окружение | `App env`, `runApp`, `within` |
 | `Heos.ToParam` | как значение пишется в URL и как читается обратно; импортирует только `Url` | класс `ToParam`, `fromParam`, `.=`, `.=?` |
 
 Ошибки собраны в одном модуле, чтобы их мог бросать любой слой и ловить
@@ -32,8 +33,29 @@
 - `AvrError`: то же для telnet-линии усилителя.
 
 `HasLogger` достаёт журнал из любого значения, у которого он один:
-`loggerOf conn`, `loggerOf params`. Благодаря ему не нужно импортировать
-поля трёх вложенных записей, чтобы написать в лог.
+`loggerOf env`, `loggerOf params`. Сам журнал лежит в параметрах
+(`HeosParams`, `AvrParams`), окружения берут его оттуда. Поэтому
+`logMsg Warn "link closed"` и `loggedInfo "имя" действие` пишутся без
+аргумента-журнала в любом слое: они сами достают его из окружения.
+
+### Одна монада на всё: `App env`
+
+Журнал, параметры и состояние функции не принимают аргументами, а читают
+из окружения: `asks (.params.heartbeatDelay)`. Монада одна, окружение у
+каждого слоя своё:
+
+| имя | что это | окружение |
+| -- | -- | -- |
+| `HeosM` | действие внутри HEOS-соединения | `HeosEnv`: сокеты, параметры, общие ячейки |
+| `AvrM` | действие на telnet-линии | `AvrEnv`: сокет, канал строк, замок, параметры |
+| `DeviceM` | действие над устройством | `DeviceEnv`: `HeosEnv`, `Maybe AvrEnv`, состояние |
+
+Все три это синонимы: `type HeosM = App HeosEnv`. Окружений три, а не
+одно, потому что `HeosEnv` существует раньше остальных: читатели и
+`readPid` работают, когда telnet-линии и состояния ещё нет.
+
+- `runApp env действие` выполняет действие в `IO`. Нужен на краях: в `handleTool`, в коллбэках чужих библиотек, в тестах.
+- `within (.heos) действие` выполняет действие нижнего слоя из верхнего: достаёт из окружения его часть. В `Device.Types` это `onHeos`; `onAvr` отдельная функция, потому что telnet-линии может не быть, и ответ у неё `Maybe a`.
 
 ## Словарь: типы спецификации HEOS
 
@@ -83,18 +105,19 @@
 
 Порт 23 говорит иначе: ASCII-строки до `\r`, без JSON и без номеров, а
 события идут в том же потоке, что и ответы. Какая строка отвечает на какую
-команду, говорит `answerOf` в `Connection.Avr`.
+команду, говорит `answerOf` в `Connection.Avr.Avr`.
 
 ## Параметры
 
 | модуль | что в нём | главное |
 | -- | -- | -- |
-| `Heos.Device.Parameters` | все настройки в одном месте | `HeosConnectionParams`, `AvrConnectionParams`, `DeviceParams`, `defaultParams` |
+| `Heos.Device.Parameters` | все настройки в одном месте | `HeosParams`, `AvrParams`, `DeviceParams`, `defaultParams` |
 
 Лежит в папке `Device`, но стоит ниже соединений: они его импортируют.
 Причина в том, что вопрос «где настройки» должен иметь один ответ.
-`DeviceParams` это пара из двух записей, по одной на соединение; значения
-по умолчанию (порты, таймауты, политика повторов) в `defaultParams`.
+`DeviceParams` это пара из двух записей, по одной на соединение; в каждой
+лежит и журнал. Значения по умолчанию (порты, таймауты, политика
+повторов) в `defaultParams`.
 
 ## Сеть: как до аппарата добраться
 
@@ -102,55 +125,59 @@
 | -- | -- | -- |
 | `Heos.Discovery` | поиск аппарата по SSDP | `discover` |
 | `Heos.Connection.Framing` | байты в строки, общий цикл чтения сокета | `readLines`, `feedChunk`, `Pending` |
-| `Heos.Connection.Types` | записи HEOS-соединения | `HeosConnection`, `ConnectionSockets`, `ConnectionProps`, `Waiting` |
-| `Heos.Connection.Heos` | два сокета, читатели, heartbeat, отправка команд | `withConnection`, `sendCommand`, `sendEventCommand`, `subscribe`, `runConnection`, `findBox` |
-| `Heos.Connection.Avr` | telnet-линия усилителя | `withAvr`, `sendAvrCommand`, `AvrConnection`, `answerOf` |
+| `Heos.Connection.Heos.Types` | записи HEOS-соединения | `HeosEnv`, `HeosM`, `HeosSockets`, `HeosState`, `Waiting` |
+| `Heos.Connection.Heos.Heos` | два сокета, читатели, heartbeat, отправка команд | `withConnection`, `sendCommand`, `sendEventCommand`, `subscribe`, `getPlayerId`, `newEnv`, `serving`, `findBox` |
+| `Heos.Connection.Avr.Types` | запись telnet-линии | `AvrEnv`, `AvrM` |
+| `Heos.Connection.Avr.Avr` | telnet-линия усилителя | `withAvr`, `sendAvrCommand`, `answerOf` |
 
 HEOS-соединение это два сокета, как советует производитель: по одному идут
 события, по другому команды. Что у них общего:
 
 - На каждый сокет свой читатель (`readLines` из `Framing`) и свой heartbeat.
 - Команды уходят по одной (`sendLock`). Ответ находит ждущего через `findBox`: по номеру `SEQUENCE`, а где аппарат его не вернул, по имени команды.
-- Плеер не параметр: после подключения `readPid` спрашивает `get_players` и берёт первого. Пустой список это `NoPlayers`.
-- `runConnection` принимает готовые сокеты, поэтому тесты подставляют свои.
+- Плеер не параметр: после подключения `readPid` спрашивает `get_players`, берёт первого и кладёт его номер в `state.pid`. Дальше его читает `getPlayerId`. Пустой список это `NoPlayers`.
+- `withConnection` открывает сокеты и делает три шага: `newEnv` создаёт окружение, `serving` запускает читателей и heartbeat рядом с действием, `readPid` узнаёт плеер. `newEnv` и `serving` принимают готовые сокеты, поэтому тесты подставляют свои.
 
-`withAvr` отдаёт `Maybe AvrConnection`: если порт 23 не открылся, это
-`Nothing`, и HEOS-сторона работает без него.
+`withAvr` остаётся в `IO` и отдаёт коллбэку `Maybe AvrEnv`: если порт 23
+не открылся, это `Nothing`, и HEOS-сторона работает без него.
 
 ## Устройство: оба соединения и то, что о нём известно
 
 | модуль | что в нём | главное |
 | -- | -- | -- |
-| `Heos.Device.State` | что известно об аппарате и кто это обновляет | `DeviceState`, `Catalogue`, `LiveState`, `initialize`, `eventTracker` |
-| `Heos.Device.Device` | как устройство живёт: подключение, повтор, надзор | `Device`, `withSupervised`, `reconnecting` |
-| `Heos.Device` | фасад над `Device`, `State` и `Parameters` | своих нет |
+| `Heos.Device.Types` | записи устройства и переходы между слоями | `DeviceEnv`, `DeviceM`, `DeviceState`, `Catalogue`, `LiveState`, `onHeos`, `onAvr` |
+| `Heos.Device.State` | кто читает и обновляет состояние | `initialize`, `eventTracker` |
+| `Heos.Device.Device` | как устройство живёт: подключение, повтор, надзор | `withSupervised`, `reconnecting` |
+| `Heos.Device` | фасад над `Types`, `Device`, `State` и `Parameters` | своих нет |
 
-`Device` это три поля: HEOS-соединение, telnet-линия (может не быть) и
+`DeviceEnv` это три поля: HEOS-соединение, telnet-линия (может не быть) и
 ячейка `TVar DeviceState`. Состояние состоит из двух частей:
 
 - `Catalogue`, что аппарат собой представляет: плееры, источники, таблички поиска, аккаунт. Читается при старте и перечитывается целиком на события `sources_changed` и `user_changed`.
 - `LiveState`, что аппарат делает: трек, громкость, mute, play/pause. Читается при старте, дальше правится событиями плеера.
 
-Обе части пишет один поток, `eventTracker`. `initialize` идёт в порядке из
+Обе части пишет один поток, `eventTracker`. Он и `initialize` работают в
+`HeosM`: им нужно только HEOS-соединение. `initialize` идёт в порядке из
 документации производителя: события выключить, всё спросить, события
 включить. Вход в аккаунт делается там же: сначала `check_account`, и
 только если аппарат разлогинен, `sign_in` с логином из параметров.
 
 Жизнь устройства:
 
+- `withSupervised` и `reconnecting` остаются в `IO`: они работают, когда окружения ещё нет, и создают его.
 - `reconnecting` подключается и держит связь. Обрыв любого из соединений роняет оба, и всё начинается заново с поиска адреса, с паузами по политике повторов.
-- `withSupervised` запускает это в фоне и даёт вызывающему действие `IO Device`: «дай устройство, когда оно на связи». Если связи нет дольше таймаута команды, действие бросает `Unavailable`.
+- `withSupervised` запускает это в фоне и даёт вызывающему действие `IO DeviceEnv`: «дай устройство, когда оно на связи». Если связи нет дольше таймаута команды, действие бросает `Unavailable`.
 
 ## Операции: что можно сделать с устройством
 
 | модуль | что в нём | группы |
 | -- | -- | -- |
-| `Heos.Operations` | обычные функции, `Device` первым аргументом | каталог, воспроизведение, громкость, поиск, очередь, питание |
+| `Heos.Operations` | действия в `DeviceM`, без аргумента-устройства: `setVolume :: Int -> DeviceM ()` | каталог, воспроизведение, громкость, поиск, очередь, питание |
 
 Операции бывают двух видов, и по имени это не видно, только по реализации:
 
-- Читают из состояния, аппарат не спрашивают: `getPlayers`, `getSources`, `getNowPlaying`, `getPlayState`, `getVolume`, `getMute`, `whereToSearch`.
-- Отправляют команду: `play`, `setVolume`, `search`, `playItem`, `enqueue`, `showQueue`…
+- Читают из состояния (`readState`), аппарат не спрашивают: `getPlayers`, `getSources`, `getNowPlaying`, `getPlayState`, `getVolume`, `getMute`, `whereToSearch`.
+- Отправляют команду (`call`, для своего плеера `forPlayer`): `play`, `setVolume`, `search`, `playItem`, `enqueue`, `showQueue`…
 
 Поиск идёт в два шага. `whereToSearch` по виду (`TrackKind`) отдаёт пару
 «источник и его номер поиска», для треков на Tidal это `(10, 3)`, или
@@ -170,8 +197,9 @@ HEOS-соединение это два сокета, как советует п
 | `Heos.Mcp` | инструменты агента и их ответы словами | `HeosTool`, `handleTool`, `serverInfo`, `descriptions` |
 
 Один конструктор `HeosTool` это один инструмент: `heos_status`,
-`heos_queue`, `heos_play_music`, `heos_search`, `heos_transport`,
-`heos_volume`. Модуль переводит в обе стороны: аргументы агента в вызовы
+`heos_queue`, `heos_play_music`, `heos_search`, `heos_play_found`,
+`heos_transport`, `heos_volume`. `handleTool` это край: он берёт
+`DeviceEnv` у `getDevice` и запускает `run tool` через `runApp`. Модуль переводит в обе стороны: аргументы агента в вызовы
 `Operations`, а результаты и исключения в текст. Каждое исключение из
 `Error` получает фразу, по которой агент поймёт, повторять или нет
 (`failures`).
@@ -180,7 +208,7 @@ HEOS-соединение это два сокета, как советует п
 
 | модуль | что реэкспортирует |
 | -- | -- |
-| `Heos` | `Types`, `Command.*`, `Envelope.*`, `Error`, `Logger`, `Time`, `ToParam`, `Device`, `Operations` и `lookupParam` |
+| `Heos` | `App`, `Types`, `Command.*`, `Envelope.*`, `Error`, `Logger`, `Time`, `ToParam`, `Device`, `Operations` и `lookupParam` |
 
 Для потребителей библиотеки: `import Heos` без списка. Внутри библиотеки
 его никто не импортирует, иначе цикл. В фасад не входят `Connection.*`,
@@ -218,7 +246,7 @@ HEOS-соединение это два сокета, как советует п
 | `McpSpec` | инструменты: ответы и ошибки словами, включение усилителя перед поиском |
 | `DiscoverySpec`, `LoggerSpec` | поиск в сети, журнал |
 
-`FakeDevice` и `FakeAmp` это помощники, а не спеки. `FakeDevice` — поддельный аппарат на паре сокетов и всё общее для спеков (`withLive`, `sent`, `complaints`, `bounded`, `freePort`). `FakeAmp` — поддельный усилитель на telnet-линии (`withAmp`, `statefulAmp`).
+`FakeDevice` и `FakeAmp` это помощники, а не спеки. `FakeDevice` — поддельный аппарат на паре сокетов и всё общее для спеков (`withLive`, `sent`, `complaints`, `bounded`, `freePort`). Спеки живут в `IO`, поэтому там же помощники для входа в монаду: `connected` и `connectedAs` поднимают `HeosEnv` на готовых сокетах, `doing` запускает операцию: `withLive replyTo (doing (setVolume 7))`. `FakeAmp` — поддельный усилитель на telnet-линии (`withAmp`, `statefulAmp`).
 Библиотека говорит с ним через настоящее соединение. Записанные ответы
 живого аппарата лежат в `test/fixtures/`.
 
@@ -229,9 +257,10 @@ HEOS-соединение это два сокета, как советует п
 | команда HEOS | конструктор в `Command`, ветка в `commandParts`, ветка в `decodeReply`; компилятор напомнит про пропущенную |
 | тип из ответа аппарата | `Types.System`, `Types.Player` или `Types.Browse`, по разделу спецификации |
 | реакция на событие | ветка в `eventTracker`, при необходимости поле в `LiveState` или `Catalogue` |
-| действие над устройством | функция в `Operations`, в подходящую группу списка экспорта |
+| действие над устройством | функция в `DeviceM` в `Operations`, в подходящую группу списка экспорта |
 | инструмент агента или его аргумент | `HeosTool` и `run` в `Mcp`, описание в `descriptions` |
 | настройка | поле в `Device.Parameters` и значение в `defaultParams`; если её задаёт пользователь, то ещё `Config` и `Settings` |
+| новый протокол (например, UPnP) | папка `Connection/Upnp` со своим `UpnpEnv` и `type UpnpM = App UpnpEnv`, поле в `DeviceEnv`, вызов из операций через `within (.upnp)`; `Heos.App` не меняется |
 | новая ошибка | конструктор в `Error`, фраза для агента в `failures` в `Mcp` |
 
 ## Как искать, не открывая файлы

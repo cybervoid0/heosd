@@ -1,5 +1,5 @@
 module Heos.Connection.Heos.Types (
-  HeosConnection,
+  HeosM,
   HeosState (..),
   HeosSockets (..),
   EitherEnvelope,
@@ -60,4 +60,4 @@ data HeosEnv = HeosEnv
 instance HasLogger HeosEnv where
   loggerOf env = loggerOf env.params
 
-type HeosConnection = App HeosEnv
+type HeosM = App HeosEnv

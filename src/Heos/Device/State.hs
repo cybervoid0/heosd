@@ -14,7 +14,7 @@ import Data.Text (unpack)
 import Data.Void (Void)
 import Heos.Command.Heos (Command (..))
 import Heos.Connection.Heos.Heos (getPlayerId, sendCommand, sendEventCommand)
-import Heos.Connection.Heos.Types (HeosConnection, HeosEnv (..))
+import Heos.Connection.Heos.Types (HeosEnv (..), HeosM)
 import Heos.Device.Parameters (HeosParams (..))
 import Heos.Device.Types (Catalogue (..), DeviceState (..), LiveState (..))
 import Heos.Envelope.Heos (HeosEvent (..))
@@ -32,7 +32,7 @@ import Text.Read (readMaybe)
 import UnliftIO (TChan, TVar, atomically, displayException, handle, modifyTVar', readTChan, throwIO, try)
 
 -- | Everything known about the device, in one cell; 'eventTracker' keeps it current.
-initialize :: HeosConnection DeviceState
+initialize :: HeosM DeviceState
 initialize = do
   _ <- sendEventCommand (RegisterForChangeEvents Off)
   catalogue <- getCatalogue
@@ -40,7 +40,7 @@ initialize = do
   _ <- sendEventCommand (RegisterForChangeEvents On)
   pure DeviceState{catalogue, live}
 
-getCatalogue :: HeosConnection Catalogue
+getCatalogue :: HeosM Catalogue
 getCatalogue = do
   account <- sendCommand AccountCheck >>= maybe signIn (pure . Just)
   players <- sendCommand GetPlayers
@@ -50,7 +50,7 @@ getCatalogue = do
   criteria <- fromList <$> forM sources (\ms -> (ms.sid,) <$> sendCommand (GetSearchCriteria ms.sid))
   pure Catalogue{sources, players, criteria, account, player}
 
-getLiveState :: HeosConnection LiveState
+getLiveState :: HeosM LiveState
 getLiveState = do
   pid <- getPlayerId
   nowPlaying <- sendCommand (GetNowPlayingMedia pid)
@@ -59,7 +59,7 @@ getLiveState = do
   playState <- sendCommand (GetPlayState pid)
   pure LiveState{nowPlaying, volume, muted, playState}
 
-signIn :: HeosConnection (Maybe Account)
+signIn :: HeosM (Maybe Account)
 signIn =
   asks (.params.account) >>= \case
     Nothing -> pure Nothing
@@ -69,7 +69,7 @@ signIn =
         Left (Refused eid msg) -> Nothing <$ logMsg Warn ("Sign-in refused: " <> show (eid, msg) <> ", streaming is off")
         Left other -> throwIO other
 
-eventTracker :: TChan HeosEvent -> TVar DeviceState -> HeosConnection Void
+eventTracker :: TChan HeosEvent -> TVar DeviceState -> HeosM Void
 eventTracker chan state =
   forever $
     atomically (readTChan chan) >>= \event@(HeosEvent name p) -> case name of
@@ -97,10 +97,10 @@ eventTracker chan state =
 
   -- A value the tracker cannot read is not a reason to guess: the state
   -- keeps the old one, and the log says why it did not change.
-  readable :: String -> Maybe a -> (a -> HeosConnection ()) -> HeosConnection ()
+  readable :: String -> Maybe a -> (a -> HeosM ()) -> HeosM ()
   readable what value act = maybe (logMsg Warn ("Event without a readable " <> what <> ", the state is kept")) act value
 
-  skipped :: String -> CommandError -> HeosConnection ()
+  skipped :: String -> CommandError -> HeosM ()
   skipped what e = logMsg Warn (what <> ": " <> displayException e)
 
   -- A failed re-read keeps the old catalogue; the link is not dropped for it.

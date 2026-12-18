@@ -13,7 +13,7 @@ import Data.ByteString (ByteString)
 import Data.Void (Void, absurd)
 import Heos.App (runApp)
 import Heos.Command.Avr (AvrCommand (..), renderAvrCommand)
-import Heos.Connection.Avr.Types (AvrConnection, AvrEnv (..))
+import Heos.Connection.Avr.Types (AvrEnv (..), AvrM)
 import Heos.Connection.Framing (readLines)
 import Heos.Device.Parameters (AvrParams (..))
 import Heos.Envelope.Avr (AvrResponse (..), decodeAvrLine)
@@ -58,7 +58,7 @@ withAvr (Just params) hostAddr act = withAvrSocket params hostAddr $ \case
 -- | The only thread that reads the socket. Cuts the stream into lines
 --   and broadcasts each one. On hang-up it marks the line dead and
 --   throws 'ConnectionLost'.
-avrReader :: AvrConnection Void
+avrReader :: AvrM Void
 avrReader = withErrHandle `U.finally` failAll
  where
   withErrHandle = do
@@ -68,7 +68,7 @@ avrReader = withErrHandle `U.finally` failAll
 
 -- | Send a command and wait for its answer, skipping events. Throws
 --   'AvrNoReply' on timeout and 'ConnectionLost' if the line drops.
-sendAvrCommand :: AvrCommand a -> AvrConnection a
+sendAvrCommand :: AvrCommand a -> AvrM a
 sendAvrCommand cmd = do
   lock <- asks (.lock)
   U.handle @_ @U.IOException (const $ U.throwIO ConnectionLost) $ U.withMVar lock $ \_ ->

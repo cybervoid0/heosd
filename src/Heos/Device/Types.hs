@@ -12,7 +12,7 @@ import Control.Concurrent.STM (TVar)
 import Control.Monad.Reader (asks)
 import Data.Map.Strict (Map)
 import Heos.App (App, runApp, within)
-import Heos.Connection.Avr.Types (AvrConnection, AvrEnv)
+import Heos.Connection.Avr.Types (AvrEnv, AvrM)
 import Heos.Connection.Heos.Types (HeosEnv)
 import Heos.Logger (HasLogger (..))
 import Heos.Types (Account, MusicSource, OnOff, PlayState, Player, SearchCriterion, SourceId, Track)
@@ -54,5 +54,5 @@ type DeviceM = App DeviceEnv
 onHeos :: App HeosEnv a -> App DeviceEnv a
 onHeos = within (.heos)
 
-onAvr :: AvrConnection a -> DeviceM (Maybe a)
+onAvr :: AvrM a -> DeviceM (Maybe a)
 onAvr act = asks (.avr) >>= traverse (\env -> liftIO (runApp env act))
