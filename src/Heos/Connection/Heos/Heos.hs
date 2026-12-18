@@ -31,8 +31,8 @@ import Heos.Command.Heos (Command (..), commandParts, decodeReply, renderCommand
 import Heos.Connection.Framing (readLines)
 import Heos.Connection.Heos.Types (
   EitherEnvelope,
-  HeosConnection,
   HeosEnv (..),
+  HeosM,
   HeosSockets (..),
   HeosState (..),
   Waiting (..),
@@ -62,11 +62,11 @@ lineEnd :: BS.ByteString
 lineEnd = "\r\n"
 
 -- | Returns currently connected player's ID
-getPlayerId :: HeosConnection PlayerId
+getPlayerId :: HeosM PlayerId
 getPlayerId = asks (.state.pid) >>= U.readMVar
 
 -- | Спрашивает у устройства список плееров и кладёт pid первого в окружение.
-readPid :: HeosConnection ()
+readPid :: HeosM ()
 readPid = do
   cSock <- asks (.sockets.commands)
   players <- sendOn cSock GetPlayers
@@ -83,7 +83,7 @@ withSocket addr act = U.bracket open close $ \s -> connectOrLost s >> act s
 
 -- | Open both sockets to the device, run the start-up sequence, then the
 --   action.
-withConnection :: HeosParams -> HeosConnection a -> HostAddress -> IO a
+withConnection :: HeosParams -> HeosM a -> HostAddress -> IO a
 withConnection params act hostAddr =
   withSocket sockAddr $ \eSock ->
     withSocket sockAddr $ \cSock -> do
@@ -94,7 +94,7 @@ withConnection params act hostAddr =
   sockAddr = SockAddrInet params.port hostAddr
 
 -- | Run them all; the first to end, or to fail, takes the rest down with it.
-together :: [HeosConnection Void] -> HeosConnection Void
+together :: [HeosM Void] -> HeosM Void
 together = U.runConcurrently . asum . map U.Concurrently
 
 -- | Создаёт ячейки соединения. pid пуст, пока его не заполнит 'readPid'.
@@ -110,7 +110,7 @@ newEnv params sockets = do
 
 -- | Выполняет действие, пока рядом работают reader и heartbeat обоих сокетов.
 --   Кто закончился первым, тот гасит остальных.
-serving :: HeosConnection a -> HeosConnection a
+serving :: HeosM a -> HeosM a
 serving act = do
   sockets <- asks (.sockets)
   let dead e
@@ -132,7 +132,7 @@ serving act = do
 --   the device hanging up: 'ConnectionLost', and every waiting box gets
 --   it too. A line longer than 'maxLineLength' is 'LineTooLong', so the
 --   buffer stays bounded.
-reader :: Socket -> HeosConnection Void
+reader :: Socket -> HeosM Void
 reader sock = do
   maxLen <- asks (.params.maxLineLength)
   readLines lineEnd chunkLen maxLen sock route `U.finally` failAll
@@ -178,7 +178,7 @@ findBox cmdPath mbMsg boxes = (.box) <$> (candidate >>= same)
 -- | A private copy of the event stream, seeing only events from now on.
 --   The copy is unbounded: subscribe from a thread that keeps reading
 --   as long as it holds the channel, or the copy grows with every event.
-subscribe :: HeosConnection (U.TChan HeosEvent)
+subscribe :: HeosM (U.TChan HeosEvent)
 subscribe = asks (.state.events) >>= liftIO . U.atomically . U.dupTChan
 
 -- | Send a command and wait for its reply. Holds 'sendLock' for the whole
@@ -186,7 +186,7 @@ subscribe = asks (.state.events) >>= liftIO . U.atomically . U.dupTChan
 --   the bytes go out, or a fast reply could arrive before anyone waits
 --   for it, and removed however the wait ends: reply, timeout, cancel.
 --   No reply in time is 'NoReply', a fail reply is 'Refused'.
-sendOn :: Socket -> Command a -> HeosConnection a
+sendOn :: Socket -> Command a -> HeosM a
 sendOn sock cmd = do
   HeosEnv{state, params} <- ask
   U.withMVar state.sendLock $ \_ -> do
@@ -204,17 +204,17 @@ sendOn sock cmd = do
         (Just Fail, mbMsg) -> U.throwIO (findError (fromMaybe "" mbMsg))
         _ -> either U.throwIO pure $ decodeReply env cmd
 
-sendEventCommand :: Command a -> HeosConnection a
+sendEventCommand :: Command a -> HeosM a
 sendEventCommand cmd = loggedInfo (show cmd) $ asks (.sockets.events) >>= (`sendOn` cmd)
 
 -- | Send a command via established HEOS connection
-sendCommand :: Command a -> HeosConnection a
+sendCommand :: Command a -> HeosM a
 sendCommand cmd = loggedInfo (show cmd) $ asks (.sockets.commands) >>= (`sendOn` cmd)
 
 -- | Keep one socket alive: a heart_beat every 'heartbeatDelay'. The device
 --   drops a socket that stays silent, so each socket gets its own. A beat
 --   without a reply throws, which is how a dead link is noticed.
-heartBeat :: Socket -> HeosConnection Void
+heartBeat :: Socket -> HeosM Void
 heartBeat sock = do
   delay <- asks (.params.heartbeatDelay)
   forever $ threadDelay (toMicros delay) >> loggedDebug (show HeartBeat) (sendOn sock HeartBeat)

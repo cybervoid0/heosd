@@ -1,4 +1,4 @@
-module Heos.Connection.Avr.Types (AvrEnv (..), AvrConnection) where
+module Heos.Connection.Avr.Types (AvrEnv (..), AvrM) where
 
 import Control.Concurrent (MVar)
 import Control.Concurrent.STM (TChan, TVar)
@@ -22,4 +22,4 @@ data AvrEnv = AvrEnv
 instance HasLogger AvrEnv where
   loggerOf env = loggerOf env.params
 
-type AvrConnection = App AvrEnv
+type AvrM = App AvrEnv

@@ -21,7 +21,7 @@ import Data.Void (absurd)
 import Heos.App (runApp)
 import Heos.Connection.Avr.Avr (withAvr)
 import Heos.Connection.Heos.Heos (subscribe, withConnection)
-import Heos.Connection.Heos.Types (HeosConnection, HeosEnv (..), HeosSockets (..))
+import Heos.Connection.Heos.Types (HeosEnv (..), HeosM, HeosSockets (..))
 import Heos.Device.Parameters (DeviceParams (..), HeosParams (..))
 import Heos.Device.State (eventTracker, initialize)
 import Heos.Device.Types (Catalogue (..), DeviceEnv (..), DeviceM, DeviceState (..))
@@ -94,7 +94,7 @@ reconnecting params findAddr act = go
         , const . Handler $ checkAndLogError @CommandError
         ]
 
-deviceInit :: DeviceParams -> IORef Bool -> (DeviceEnv -> IO a) -> HeosConnection a
+deviceInit :: DeviceParams -> IORef Bool -> (DeviceEnv -> IO a) -> HeosM a
 deviceInit params established act = do
   heos <- ask
   liftIO . withAvr params.avr heos.sockets.address $ \avrEnv -> runApp heos $ do
