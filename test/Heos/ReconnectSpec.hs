@@ -11,7 +11,8 @@ import Data.List (isInfixOf, isPrefixOf)
 import Data.Maybe (isJust)
 import GHC.Clock (getMonotonicTime)
 import Heos.Command.Heos (Command (..))
-import Heos.Connection.Heos (runHeos, sendCommand)
+import Heos.App (runApp)
+import Heos.Connection.Heos.Heos (sendCommand)
 import Heos.Device (DeviceEnv (..), DeviceState (..), LiveState (..), reconnecting, withSupervised)
 import Heos.Device.Parameters (AvrParams (..), DeviceParams (..), HeosParams (..))
 import Heos.Error (CommandError (..), ConnectionError (..), DiscoveryError (..))
@@ -545,7 +546,7 @@ reconnectingSpec = describe "reconnecting" $ do
       silentMode <- deviceThat [("player/get_play_mode", "")]
       let params' = withHeos (\h -> h{commandTimeout = Seconds 0.1}) params
       withAsync (forever (serveWith silentMode srv)) $ \_ -> do
-        bounded (reconnecting params' (pure loopback) (\dev -> start >> runHeos dev.heos (sendCommand (GetPlayMode (PlayerId 1)))))
+        bounded (reconnecting params' (pure loopback) (\dev -> start >> runApp dev.heos (sendCommand (GetPlayMode (PlayerId 1)))))
           `shouldThrow` (== NoReply)
         runs >>= (`shouldBe` 1)
 

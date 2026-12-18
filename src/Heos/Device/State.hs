@@ -13,8 +13,8 @@ import Data.Map.Strict (fromList)
 import Data.Text (unpack)
 import Data.Void (Void)
 import Heos.Command.Heos (Command (..))
-import Heos.Connection.Heos (getPlayerId, sendCommand, sendEventCommand)
-import Heos.Connection.Types (HeosConnection (..), HeosEnv (..))
+import Heos.Connection.Heos.Heos (getPlayerId, sendCommand, sendEventCommand)
+import Heos.Connection.Heos.Types (HeosConnection, HeosEnv (..))
 import Heos.Device.Parameters (HeosParams (..))
 import Heos.Device.Types (Catalogue (..), DeviceState (..), LiveState (..))
 import Heos.Envelope.Heos (HeosEvent (..))
@@ -38,7 +38,7 @@ initialize = do
   catalogue <- getCatalogue
   live <- getLiveState
   _ <- sendEventCommand (RegisterForChangeEvents On)
-  pure $ DeviceState{catalogue, live}
+  pure DeviceState{catalogue, live}
 
 getCatalogue :: HeosConnection Catalogue
 getCatalogue = do

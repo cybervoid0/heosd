@@ -1,24 +1,23 @@
-module Heos.Connection.Types (
+module Heos.Connection.Heos.Types (
+  HeosConnection,
   HeosState (..),
   HeosSockets (..),
   EitherEnvelope,
-  HeosConnection (..),
   HeosEnv (..),
   Waiting (..),
 ) where
 
 import Control.Concurrent (MVar)
 import Control.Concurrent.STM (TChan, TMVar, TVar)
-import Control.Monad.Reader (MonadIO, MonadReader, ReaderT)
 import Data.Map (Map)
 import Data.Text (Text)
+import Heos.App (App)
 import Heos.Device.Parameters (HeosParams (..))
 import Heos.Envelope.Heos (Envelope, HeosEvent)
 import Heos.Error (ConnectionError)
 import Heos.Logger (HasLogger (..))
 import Heos.Types.Player (PlayerId)
 import Network.Socket (HostAddress, Socket)
-import UnliftIO (MonadUnliftIO)
 
 type EitherEnvelope = Either ConnectionError Envelope
 
@@ -61,5 +60,4 @@ data HeosEnv = HeosEnv
 instance HasLogger HeosEnv where
   loggerOf env = loggerOf env.params
 
-newtype HeosConnection a = HeosConnection {unHeosConnection :: ReaderT HeosEnv IO a}
-  deriving (Functor, Applicative, Monad, MonadIO, MonadUnliftIO, MonadReader HeosEnv)
+type HeosConnection = App HeosEnv

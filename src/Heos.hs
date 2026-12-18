@@ -1,4 +1,5 @@
 module Heos (
+  module Heos.App,
   module Heos.Command.Heos,
   module Heos.Command.Avr,
   module Heos.Envelope.Heos,
@@ -15,6 +16,7 @@ module Heos (
   HeosToolSettings (..),
 ) where
 
+import Heos.App
 import Heos.Command.Avr
 import Heos.Command.Heos
 import Heos.Device

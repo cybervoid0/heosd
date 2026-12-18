@@ -1,7 +1,6 @@
-module Heos.Connection.Heos (
+module Heos.Connection.Heos.Heos (
   -- запуск
   withConnection,
-  runHeos,
   -- команды и события
   sendCommand,
   sendEventCommand,
@@ -17,7 +16,7 @@ module Heos.Connection.Heos (
 import Control.Concurrent (newEmptyMVar, newMVar)
 import Control.Concurrent.STM (newBroadcastTChanIO, newTVarIO)
 import Control.Monad (forM_, forever, unless)
-import Control.Monad.Reader (MonadIO (liftIO), MonadReader (ask), ReaderT (runReaderT), asks)
+import Control.Monad.Reader (MonadIO (liftIO), MonadReader (ask), asks)
 import Data.Aeson (eitherDecodeStrict)
 import Data.ByteString qualified as BS
 import Data.Foldable (asum)
@@ -27,11 +26,12 @@ import Data.Maybe (fromMaybe, listToMaybe)
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Void (Void, absurd)
+import Heos.App (runApp)
 import Heos.Command.Heos (Command (..), commandParts, decodeReply, renderCommand)
 import Heos.Connection.Framing (readLines)
-import Heos.Connection.Types (
+import Heos.Connection.Heos.Types (
   EitherEnvelope,
-  HeosConnection (..),
+  HeosConnection,
   HeosEnv (..),
   HeosSockets (..),
   HeosState (..),
@@ -89,12 +89,9 @@ withConnection params act hostAddr =
     withSocket sockAddr $ \cSock -> do
       let sockets = HeosSockets hostAddr eSock cSock
       env <- newEnv params sockets
-      runHeos env $ serving (readPid >> act)
+      runApp env $ serving (readPid >> act)
  where
   sockAddr = SockAddrInet params.port hostAddr
-
-runHeos :: HeosEnv -> HeosConnection a -> IO a
-runHeos env conn = runReaderT (unHeosConnection conn) env
 
 -- | Run them all; the first to end, or to fail, takes the rest down with it.
 together :: [HeosConnection Void] -> HeosConnection Void
