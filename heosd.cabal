@@ -86,12 +86,14 @@ library
 
     -- Modules exported by the library.
     exposed-modules:  Heos
+    exposed-modules:  Heos.App
                       Heos.Command.Avr
                       Heos.Command.Heos
-                      Heos.Connection.Heos
                       Heos.Connection.Framing
-                      Heos.Connection.Avr
-                      Heos.Connection.Types                      
+                      Heos.Connection.Avr.Avr
+                      Heos.Connection.Avr.Types
+                      Heos.Connection.Heos.Heos
+                      Heos.Connection.Heos.Types                      
                       Heos.Envelope.Avr
                       Heos.Envelope.Heos
                       Heos.Error

@@ -18,12 +18,13 @@ import Data.IORef (IORef, newIORef, readIORef)
 import Data.List.NonEmpty qualified as NE
 import Data.Text qualified as T
 import Data.Void (absurd)
-import Heos.Connection.Avr (withAvr)
-import Heos.Connection.Heos (runHeos, subscribe, withConnection)
-import Heos.Connection.Types (HeosConnection (..), HeosEnv (..), HeosSockets (..))
+import Heos.App (runApp)
+import Heos.Connection.Avr.Avr (withAvr)
+import Heos.Connection.Heos.Heos (subscribe, withConnection)
+import Heos.Connection.Heos.Types (HeosConnection, HeosEnv (..), HeosSockets (..))
 import Heos.Device.Parameters (DeviceParams (..), HeosParams (..))
 import Heos.Device.State (eventTracker, initialize)
-import Heos.Device.Types (Catalogue (..), DeviceEnv (..), DeviceM, DeviceState (..), runDevice)
+import Heos.Device.Types (Catalogue (..), DeviceEnv (..), DeviceM, DeviceState (..))
 import Heos.Discovery (discover)
 import Heos.Error (CommandError, ConnectionError (..), DiscoveryError)
 import Heos.Logger (HasLogger (..), Logger (..), Severity (..), logMsg)
@@ -96,11 +97,11 @@ reconnecting params findAddr act = go
 deviceInit :: DeviceParams -> IORef Bool -> (DeviceEnv -> IO a) -> HeosConnection a
 deviceInit params established act = do
   heos <- ask
-  liftIO . withAvr params.avr heos.sockets.address $ \avrEnv -> runHeos heos $ do
+  liftIO . withAvr params.avr heos.sockets.address $ \avrEnv -> runApp heos $ do
     chan <- subscribe
     state <- initialize >>= newTVarIO
     let devEnv = DeviceEnv{heos, avr = avrEnv, state}
-        inDevice = liftIO . runDevice devEnv
+        inDevice = liftIO . runApp devEnv
     inDevice initLog
     writeIORef established True
     (race (eventTracker chan state) (liftIO (act devEnv)) >>= either absurd pure) `finally` inDevice exitLog

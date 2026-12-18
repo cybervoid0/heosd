@@ -48,11 +48,12 @@ import Data.ByteString qualified as BS
 import Data.ByteString.Char8 qualified as BC
 import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe)
-import Heos.Connection.Avr (AvrEnv)
+import Heos.App (runApp)
+import Heos.Connection.Avr.Types (AvrEnv)
 import Heos.Connection.Framing (emptyPending, feedChunk)
-import Heos.Connection.Heos (newEnv, runHeos, serving)
-import Heos.Connection.Types (HeosEnv (..), HeosSockets (..), HeosState (..))
-import Heos.Device (Catalogue (..), DeviceEnv (..), DeviceM, DeviceState (..), LiveState (..), runDevice)
+import Heos.Connection.Heos.Heos (newEnv, serving)
+import Heos.Connection.Heos.Types (HeosEnv (..), HeosSockets (..), HeosState (..))
+import Heos.Device (Catalogue (..), DeviceEnv (..), DeviceM, DeviceState (..), LiveState (..))
 import Heos.Device.Parameters (HeosParams (..))
 import Heos.Envelope.Heos (Envelope, decodePayload)
 import Heos.Logger (Severity (..))
@@ -170,7 +171,7 @@ splitUrl line = (path, BS.drop 1 rest)
 connected :: HeosParams -> HeosSockets -> (HeosEnv -> IO a) -> IO a
 connected params sockets act = do
   env <- newEnv params sockets
-  runHeos env (serving (liftIO (act env)))
+  runApp env (serving (liftIO (act env)))
 
 -- | 'connected' with the player set by hand, for everything that is not
 --   about finding it: @connectedAs (PlayerId 1) params sockets act@.
@@ -181,7 +182,7 @@ connectedAs pid params sockets act =
 -- | The operations run in 'DeviceM'; the fakes hand out the device itself.
 --   This runs operations on it: @withLive replyTo (doing (setVolume 7))@.
 doing :: DeviceM a -> DeviceEnv -> IO a
-doing = flip runDevice
+doing = flip runApp
 
 -- | A whole device over the fake: the HEOS connection runs for real
 --   ('connectedAs' over socket pairs) to a device answering with `reply`,

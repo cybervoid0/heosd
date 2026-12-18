@@ -18,9 +18,9 @@ import Data.Map.Strict qualified as Map
 import Data.Maybe (isJust)
 import Data.Text (Text)
 import Data.Void (Void, absurd)
-import Heos.Connection.Heos (runHeos)
-import Heos.Connection.Heos qualified as Heos
-import Heos.Connection.Types (HeosEnv, HeosSockets (..))
+import Heos.App (runApp)
+import Heos.Connection.Heos.Heos qualified as Heos
+import Heos.Connection.Heos.Types (HeosEnv, HeosSockets (..))
 import Heos.Device.Parameters (HeosParams (..))
 import Heos.Device (Catalogue (..), DeviceState (..), LiveState (..))
 import Heos.Device qualified as Device
@@ -57,13 +57,13 @@ params = HeosParams{commandTimeout = Seconds 1, heartbeatDelay = Seconds 3600, m
 -- are plain IO and hold the connection itself, so here the same names
 -- take it as an argument.
 initialize :: HeosEnv -> IO DeviceState
-initialize conn = runHeos conn Device.initialize
+initialize conn = runApp conn Device.initialize
 
 subscribe :: HeosEnv -> IO (TChan HeosEvent)
-subscribe conn = runHeos conn Heos.subscribe
+subscribe conn = runApp conn Heos.subscribe
 
 eventTracker :: TChan HeosEvent -> TVar DeviceState -> HeosEnv -> IO Void
-eventTracker chan state conn = runHeos conn (Device.eventTracker chan state)
+eventTracker chan state conn = runApp conn (Device.eventTracker chan state)
 
 -- The player the connection came up with; the fixtures are recorded from it.
 thePid :: PlayerId

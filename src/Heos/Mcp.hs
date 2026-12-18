@@ -34,7 +34,8 @@ import Data.Bool (bool)
 import Data.Maybe (catMaybes, fromMaybe)
 import Data.Text (Text)
 import Data.Text qualified as T
-import Heos.Device (DeviceEnv, DeviceM, LiveState (..), runDevice)
+import Heos.App (runApp)
+import Heos.Device (DeviceEnv, DeviceM, LiveState (..))
 import Heos.Error (AvrError (..), CommandError (..), ConnectionError (..))
 import Heos.Logger (Logger, loggedInfo)
 import Heos.Operations
@@ -126,7 +127,7 @@ handleTool logger settings getDevice _ tool = logging onDevice `catches` failure
  where
   HeosToolSettings{searchResAmount, maxVolume} = settings
   -- Единственный вход в DeviceM: устройство берётся заново на каждый вызов.
-  onDevice = getDevice >>= \dev -> runDevice dev (run tool)
+  onDevice = getDevice >>= \dev -> runApp dev (run tool)
   -- В лог попадает и неудача getDevice: устройства в этот момент ещё нет,
   -- поэтому окружением служит сам логгер.
   logging act = runReaderT (loggedInfo ("MCP " <> show tool) (liftIO act)) logger

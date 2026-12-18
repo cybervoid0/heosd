@@ -9,8 +9,10 @@ import Data.ByteString.Char8 qualified as BC
 import Data.List (isInfixOf, isPrefixOf)
 import Data.Maybe (isJust)
 import Heos.Command.Avr (AvrCommand (..), renderAvrCommand)
-import Heos.Connection.Avr (AvrEnv, runAvr, withAvr)
-import Heos.Connection.Avr qualified as Avr
+import Heos.App (runApp)
+import Heos.Connection.Avr.Types (AvrEnv)
+import Heos.Connection.Avr.Avr (withAvr)
+import Heos.Connection.Avr.Avr qualified as Avr
 import Heos.Device.Parameters (AvrParams (..))
 import Heos.Error (AvrError (..), ConnectionError (..))
 import Heos.Envelope.Avr (AvrResponse (..), decodeAvrLine)
@@ -31,7 +33,7 @@ import Test.Hspec
 -- The library's command runs in the telnet connection's own monad; the
 -- tests hold the open line itself and send over it from plain IO.
 sendAvrCommand :: AvrEnv -> AvrCommand a -> IO a
-sendAvrCommand line = runAvr line . Avr.sendAvrCommand
+sendAvrCommand line = runApp line . Avr.sendAvrCommand
 
 -- The daemon's shape: one thread holds the line open (the supervisor's),
 -- commands come from another (the server's). Opens the line to the

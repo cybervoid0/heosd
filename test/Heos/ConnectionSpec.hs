@@ -14,9 +14,10 @@ import Data.Map.Strict qualified as Map
 import Data.Maybe (isNothing)
 import Data.Text.Encoding qualified as T
 import Heos.Command.Heos (Command (..))
-import Heos.Connection.Heos (findBox, getPlayerId, readPid, runHeos)
-import Heos.Connection.Heos qualified as Heos
-import Heos.Connection.Types (HeosEnv (..), HeosSockets (..), HeosState (..), Waiting (..))
+import Heos.App (runApp)
+import Heos.Connection.Heos.Heos (findBox, getPlayerId, readPid)
+import Heos.Connection.Heos.Heos qualified as Heos
+import Heos.Connection.Heos.Types (HeosEnv (..), HeosSockets (..), HeosState (..), Waiting (..))
 import Heos.Device.Parameters (HeosParams (..))
 import Heos.Envelope.Heos (HeosEvent (..))
 import Heos.Error (CommandError (..), ConnectionError (..))
@@ -104,10 +105,10 @@ failedMuteLine =
 -- are plain IO and hold the connection itself, so here the same names
 -- take it as an argument.
 sendCommand :: HeosEnv -> Command a -> IO a
-sendCommand conn = runHeos conn . Heos.sendCommand
+sendCommand conn = runApp conn . Heos.sendCommand
 
 subscribe :: HeosEnv -> IO (TChan HeosEvent)
-subscribe conn = runHeos conn Heos.subscribe
+subscribe conn = runApp conn Heos.subscribe
 
 -- Send a command and, from the device's side of the socket pair, answer it:
 -- wait for the command line, hand it to the check, then write the replies.
@@ -687,7 +688,7 @@ spec = do
       withLanes $ \sockets dev -> do
         players <- fixture "get_players.json"
         withAsync (answeringWith (scripted [("player/get_players", players)]) (const (pure ())) dev.devCommands) $ \_ -> do
-          pid <- runConnection testParams sockets $ \conn -> runHeos conn (readPid >> getPlayerId)
+          pid <- runConnection testParams sockets $ \conn -> runApp conn (readPid >> getPlayerId)
           pid `shouldBe` PlayerId (-1245882071)
 
     -- No players yet (the device is still coming up): a ConnectionError,
@@ -695,7 +696,7 @@ spec = do
     it "ends with NoPlayers when the list is empty" $
       withLanes $ \sockets dev ->
         withAsync (answeringWith (scripted [("player/get_players", noPlayersLine)]) (const (pure ())) dev.devCommands) $ \_ ->
-          runConnection testParams sockets (\conn -> runHeos conn readPid)
+          runConnection testParams sockets (\conn -> runApp conn readPid)
             `shouldThrow` isNoPlayers
 
     -- A start-up command that gets no reply means the connection is no good:
@@ -703,7 +704,7 @@ spec = do
     -- loop takes it from there.
     it "ends with NoReply when the device doesn't answer" $
       withLanes $ \sockets _ ->
-        runConnection testParams{commandTimeout = Seconds 0.1} sockets (\conn -> runHeos conn readPid)
+        runConnection testParams{commandTimeout = Seconds 0.1} sockets (\conn -> runApp conn readPid)
           `shouldThrow` (== NoReply)
 
   describe "two sockets" $ do

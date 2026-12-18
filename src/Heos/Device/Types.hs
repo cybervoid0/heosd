@@ -1,22 +1,22 @@
 module Heos.Device.Types (
   Catalogue (..),
-  DeviceM (..),
   DeviceEnv (..),
+  DeviceM,
   DeviceState (..),
   LiveState (..),
-  runDevice,
   onHeos,
   onAvr,
 ) where
 
-import Control.Monad.Reader (MonadIO (liftIO), MonadReader, ReaderT (runReaderT), asks)
+import Control.Concurrent.STM (TVar)
+import Control.Monad.Reader (asks)
 import Data.Map.Strict (Map)
-import Heos.Connection.Avr (AvrConnection, AvrEnv, runAvr)
-import Heos.Connection.Heos (runHeos)
-import Heos.Connection.Types (HeosConnection, HeosEnv)
+import Heos.App (App, runApp, within)
+import Heos.Connection.Avr.Types (AvrConnection, AvrEnv)
+import Heos.Connection.Heos.Types (HeosEnv)
 import Heos.Logger (HasLogger (..))
 import Heos.Types (Account, MusicSource, OnOff, PlayState, Player, SearchCriterion, SourceId, Track)
-import UnliftIO qualified as U
+import UnliftIO (liftIO)
 
 data DeviceState = DeviceState
   { catalogue :: Catalogue
@@ -43,25 +43,16 @@ data LiveState = LiveState
 data DeviceEnv = DeviceEnv
   { heos :: HeosEnv
   , avr :: Maybe AvrEnv
-  , state :: U.TVar DeviceState
+  , state :: TVar DeviceState
   }
 
 instance HasLogger DeviceEnv where
   loggerOf env = loggerOf env.heos
 
-newtype DeviceM a = Device {unDevice :: ReaderT DeviceEnv IO a} deriving (Functor, Applicative, Monad, MonadIO, U.MonadUnliftIO, MonadReader DeviceEnv)
+type DeviceM = App DeviceEnv
 
--- | Выполняет действие устройства на этом окружении. Единственный вход в
---   'DeviceM' из IO.
-runDevice :: DeviceEnv -> DeviceM a -> IO a
-runDevice env m = runReaderT (unDevice m) env
+onHeos :: App HeosEnv a -> App DeviceEnv a
+onHeos = within (.heos)
 
--- | Выполняет действие HEOS-соединения на соединении этого устройства.
---   Пример: onHeos (sendCommand GetPlayers)
-onHeos :: HeosConnection a -> DeviceM a
-onHeos act = asks (.heos) >>= \env -> liftIO (runHeos env act)
-
--- | Выполняет телнет-действие, если линия есть. Нет линии: Nothing.
---   Пример: onAvr (sendAvrCommand GetPower) даёт Just On или Nothing.
 onAvr :: AvrConnection a -> DeviceM (Maybe a)
-onAvr act = asks (.avr) >>= traverse (\env -> liftIO (runAvr env act))
+onAvr act = asks (.avr) >>= traverse (\env -> liftIO (runApp env act))
