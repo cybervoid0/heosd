@@ -96,6 +96,10 @@ playingTrack n = withLiveState (\l -> l{D.nowPlaying = Just track})
  where
   track = H.Track{trackType = "song", song = "", station = Nothing, album = "", artist = "", imageUrl = "", albumId = "", mid = MediaId "", qid = QueueId n, sid = SourceId 10}
 
+-- What was put into the queue, without the questions asked around it.
+added :: [ByteString] -> [(ByteString, ByteString)]
+added = filter ((== "browse/add_to_queue") . fst) . sent
+
 searching :: IO (ByteString -> ByteString)
 searching = (\results -> scripted [("browse/search", results)]) <$> fixture "search_ok_computer.json"
 
@@ -246,7 +250,7 @@ spec = describe "Heos.Mcp" $ do
     it "searches, replaces the queue with the best match and says what plays" $ do
       reply <- searching
       (result, cmds) <- withLive reply (call (HeosPlayMusic "Ok Computer" Nothing Nothing))
-      said result `shouldBe` "Playing ok computer by Sef, from lieve monsters"
+      said result `shouldBe` "Playing ok computer by Sef, from lieve monsters. Sound after 0 s."
       result.toolResultIsError `shouldBe` False
       map fst (sent cmds) `shouldBe` ["browse/search", "browse/add_to_queue"]
       snd (sent cmds !! 0) `shouldBe` "sid=10&search=Ok Computer&scid=3"
@@ -267,7 +271,7 @@ spec = describe "Heos.Mcp" $ do
     it "plays an artist as their tracks" $ do
       artists <- fixture "search_artist.json"
       (result, cmds) <- withLive (scripted [("browse/search", artists)]) (call (HeosPlayMusic "Radiohead" (Just Artist) Nothing))
-      said result `shouldBe` "Playing Radiohead"
+      said result `shouldBe` "Playing Radiohead. Sound after 0 s."
       sent cmds
         `shouldBe` [ ("browse/search", "sid=10&search=Radiohead&scid=1")
                    , ("browse/add_to_queue", "pid=1&sid=10&cid=LIBARTIST-Tracks-64518&aid=4")
@@ -349,16 +353,40 @@ spec = describe "Heos.Mcp" $ do
   describe "heos_play_found" $ do
     it "replace: the first replaces the queue, the rest follow it" $ do
       (result, cmds) <- withLive replyTo (call (HeosPlayFound [kidA, okComputer] (Just Replace)))
-      said result `shouldBe` "Playing 2 item(s)."
       result.toolResultIsError `shouldBe` False
-      sent cmds
+      added cmds
         `shouldBe` [ ("browse/add_to_queue", "pid=1&sid=10&cid=LIBALBUM-67890&aid=4")
                    , ("browse/add_to_queue", "pid=1&sid=10&cid=LIBALBUM-58990510&aid=3")
                    ]
 
     it "with no mode it replaces" $ do
       (_, cmds) <- withLive replyTo (call (HeosPlayFound [kidA] Nothing))
-      sent cmds `shouldBe` [("browse/add_to_queue", "pid=1&sid=10&cid=LIBALBUM-67890&aid=4")]
+      added cmds `shouldBe` [("browse/add_to_queue", "pid=1&sid=10&cid=LIBALBUM-67890&aid=4")]
+
+    -- An id names an album, not its title, and the agent has to tell the
+    -- user what plays. So once the music has started the device is asked
+    -- what began, after everything is queued, and the answer names it.
+    it "replace: says which track began to play" $ do
+      playing <- fixture "now_playing.json"
+      let reply = scripted [("player/get_now_playing_media", playing)]
+      (result, cmds) <- withLive reply (call (HeosPlayFound [kidA, okComputer] Nothing))
+      said result
+        `shouldBe` "Playing Lebanese Blonde by Thievery Corporation, from Comfort Zone 01 - Luxury Downtempo Grooves (Digitally Remastered Version). Sound after 0 s."
+      map fst (sent cmds) `shouldBe` ["browse/add_to_queue", "browse/add_to_queue", "player/get_now_playing_media"]
+
+    -- The device may not know the track yet. The count is still true.
+    it "replace: a device that names no track gets the count instead" $ do
+      (result, _) <- withLive replyTo (call (HeosPlayFound [kidA, okComputer] Nothing))
+      said result `shouldBe` "Playing 2 item(s). Sound after 0 s."
+
+    -- Queued music does not start now: what plays is the old track, and
+    -- naming it would be a lie. Nothing is asked.
+    it "append and play_next do not ask what plays" $ do
+      playing <- fixture "now_playing.json"
+      let reply = scripted [("player/get_now_playing_media", playing)]
+      (result, cmds) <- withLive reply (call (HeosPlayFound [kidA] (Just Append)))
+      said result `shouldBe` "Added to the end of the queue: 1 item(s)."
+      map fst (sent cmds) `shouldBe` ["browse/add_to_queue"]
 
     it "append: all go to the end, in the order given" $ do
       (result, cmds) <- withLive replyTo (call (HeosPlayFound [kidA, okComputer] (Just Append)))
@@ -383,7 +411,7 @@ spec = describe "Heos.Mcp" $ do
 
     it "a track goes with its album and its own id" $ do
       (_, cmds) <- withLive replyTo (call (HeosPlayFound [karmaPolice] Nothing))
-      sent cmds `shouldBe` [("browse/add_to_queue", "pid=1&sid=10&cid=LIBALBUM-58990510&mid=58990516&aid=4")]
+      added cmds `shouldBe` [("browse/add_to_queue", "pid=1&sid=10&cid=LIBALBUM-58990510&mid=58990516&aid=4")]
 
     -- The whole point of the id: the line the agent read in the search is
     -- enough to play that very thing.
@@ -392,7 +420,7 @@ spec = describe "Heos.Mcp" $ do
       (found, _) <- withLive reply (call (HeosSearch "Ok Computer" Nothing))
       let picked = [T.dropEnd 1 (T.takeWhileEnd (/= '[') l) | l <- take 1 (T.lines (said found))]
       (_, cmds) <- withLive replyTo (call (HeosPlayFound picked Nothing))
-      sent cmds `shouldBe` [("browse/add_to_queue", "pid=1&sid=10&cid=LIBALBUM-443242286&mid=443242295&aid=4")]
+      added cmds `shouldBe` [("browse/add_to_queue", "pid=1&sid=10&cid=LIBALBUM-443242286&mid=443242295&aid=4")]
 
     -- Half a request played is worse than none: the agent would report it
     -- as done.
@@ -412,7 +440,7 @@ spec = describe "Heos.Mcp" $ do
         withFakeDevice (Just conn) replyTo (call (HeosPlayFound [kidA] Nothing))
       result.toolResultIsError `shouldBe` False
       take 2 lines' `shouldBe` ["PW?", "PWON"]
-      map commandPath cmds `shouldBe` ["browse/add_to_queue"]
+      map fst (added cmds) `shouldBe` ["browse/add_to_queue"]
 
     it "leaves the amplifier alone when the music only goes to the queue" $ do
       amp <- statefulAmp Off

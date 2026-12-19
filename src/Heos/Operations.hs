@@ -16,6 +16,7 @@ module Heos.Operations (
   next,
   prev,
   untilPlaying,
+  askNowPlaying,
 
   -- * Volume
   getVolume,
@@ -83,6 +84,11 @@ snapshot = readState (.live)
 -- | What is playing now, from the cache; Nothing when the player is idle.
 getNowPlaying :: DeviceM (Maybe Track)
 getNowPlaying = readState (.live.nowPlaying)
+
+-- | What is playing now, asked from the device itself. For the moment
+--   right after a start: the cache follows events and may be a step behind.
+askNowPlaying :: DeviceM (Maybe Track)
+askNowPlaying = forPlayer GetNowPlayingMedia
 
 -- | Play, pause or stop, from the cache.
 getPlayState :: DeviceM PlayState

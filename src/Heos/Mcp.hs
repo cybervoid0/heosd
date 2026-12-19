@@ -37,7 +37,7 @@ import Data.Text qualified as T
 import Heos.App (runApp)
 import Heos.Device (DeviceEnv, DeviceM, LiveState (..))
 import Heos.Error (AvrError (..), CommandError (..), ConnectionError (..))
-import Heos.Logger (Logger, loggedInfo)
+import Heos.Logger (Logger, loggedInfo, timed)
 import Heos.Operations
 import Heos.Types qualified as H
 import MCP.Server (ClientContext, Content (..), McpServerInfo (..), ToolResult, toolError, toolResult)
@@ -106,8 +106,8 @@ descriptions :: [(String, String)]
 descriptions =
   [ ("HeosStatus", "What is playing, whether it is paused or muted, and the volume. Answers at once.")
   , ("HeosQueue", "What comes next: the track playing now, its place in the queue, and up to 10 tracks after it. For when the user asks what is next or whether something was added.")
-  , ("HeosPlayMusic", "Find music and play it in one call; the best match is used. Prefer this to heos_search when the user just wants to hear something. With replace it answers only when the music has started, which takes up to 15 seconds if the amplifier was off: \"Playing\" means it plays, no need to check heos_status. \"Queued, but playback has not started\" means it did not start in 25 seconds: tell the user, do not repeat the call.")
-  , ("HeosPlayFound", "Play exactly what heos_search listed, by the ids at the ends of its lines. Searches nothing. Several ids, such as two albums, play one after another in the order given. With replace it answers only when the music has started, the same as heos_play_music.")
+  , ("HeosPlayMusic", "Find music and play it in one call; the best match is used. Prefer this to heos_search when the user just wants to hear something. With replace it answers only when the music has started, which takes up to 15 seconds if the amplifier was off: \"Playing\" means it plays, no need to check heos_status. The answer says how long the sound took. \"Queued, but playback has not started\" means it did not start in 25 seconds: tell the user, do not repeat the call.")
+  , ("HeosPlayFound", "Play exactly what heos_search listed, by the ids at the ends of its lines. Searches nothing. Several ids, such as two albums, play one after another in the order given. With replace it answers only when the music has started, the same as heos_play_music, and names the track that began.")
   , ("HeosSearch", "Only find music, without playing it: up to 10 matches, one per line. Each line ends with its id in brackets; give that id to heos_play_found to play that very match. For when the user wants to choose.")
   , ("HeosTransport", "Resume, pause, skip to the next track or go back to the previous one.")
   , ("HeosVolume", "Set, change or mute the volume. With no arguments, tells the current level and whether it is muted.")
@@ -154,9 +154,7 @@ handleTool logger settings getDevice _ tool = logging onDevice `catches` failure
             when (placing == Replace) ensureOn
             search sid scid query >>= \case
               [] -> pure . toolError $ nothingFound query
-              best : _ -> do
-                verb <- start placing [best.target]
-                pure . done $ verb <> describe best
+              best : _ -> done <$> start placing [best.target] (pure (describe best))
     HeosPlayFound{ids, mode} ->
       let placing = fromMaybe Replace mode
        in case traverse decodePlayable ids of
@@ -164,8 +162,11 @@ handleTool logger settings getDevice _ tool = logging onDevice `catches` failure
             Just [] -> pure $ toolError "No ids given."
             Just ps -> do
               when (placing == Replace) ensureOn
-              verb <- start placing ps
-              pure . done $ verb <> T.show (length ps) <> " item(s)."
+              -- The ids name albums and tracks, not their titles. When the
+              -- music starts now, the track that began says what plays.
+              let count = T.show (length ps) <> " item(s)"
+                  nowOr fallback = maybe fallback (\t -> trackLine t.song t.artist t.album) <$> askNowPlaying
+              done <$> start placing ps (if placing == Replace then nowOr count else pure count)
     HeosSearch{query, kind} ->
       withSource kind $ \sid scid ->
         search sid scid query >>= \case
@@ -202,17 +203,27 @@ withSource kind act =
   sk = searchKind (fromMaybe Track kind)
 
 -- | Put the found music where the mode says, in the order given, and say
---   what was done.
-start :: Mode -> [H.Playable] -> DeviceM Text
-start mode ps = case mode of
+--   what was done. `naming` names the music: "Mir by OTT", "2 item(s)".
+--   It runs after the music is in place, so it may ask what began to play.
+--   Replace also says how long the sound took to start, so the agent need
+--   not time it: "Playing Mir by OTT. Sound after 14 s."
+start :: Mode -> [H.Playable] -> DeviceM Text -> DeviceM Text
+start mode ps naming = case mode of
   Replace -> do
-    playing <- untilPlaying $ do
+    (playing, ms) <- timed . untilPlaying $ do
       forM_ (take 1 ps) playItem
       forM_ (drop 1 ps) (enqueue H.AddToEnd)
-    pure $ if playing then "Playing " else "Queued, but playback has not started: "
+    what <- naming
+    let seconds = T.show (round (fromIntegral ms / 1000 :: Double) :: Int)
+    pure $
+      if playing
+        then "Playing " <> what <> ". Sound after " <> seconds <> " s."
+        else "Queued, but playback has not started after " <> seconds <> " s: " <> what <> "."
   -- С последнего к первому: каждый встаёт сразу за играющим.
-  PlayNext -> forM_ (reverse ps) (enqueue H.AddPlayNext) >> pure "Will play next: "
-  Append -> forM_ ps (enqueue H.AddToEnd) >> pure "Added to the end of the queue: "
+  PlayNext -> forM_ (reverse ps) (enqueue H.AddPlayNext) >> said "Will play next: "
+  Append -> forM_ ps (enqueue H.AddToEnd) >> said "Added to the end of the queue: "
+ where
+  said verb = (\what -> verb <> what <> ".") <$> naming
 
 searchKind :: Kind -> H.SearchKind
 searchKind = \case
