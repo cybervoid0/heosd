@@ -39,7 +39,7 @@ import Control.Concurrent (putMVar)
 import Control.Concurrent.Async (withAsync)
 import Control.Concurrent.STM (atomically, modifyTVar', newTVarIO, readTVarIO)
 import Control.Exception (bracket, throwIO)
-import Control.Monad (forM_, unless, void)
+import Control.Monad (forM_, unless, void, when)
 import Control.Monad.IO.Class (liftIO)
 import Control.Retry (constantDelay)
 import Data.Aeson (FromJSON, eitherDecodeFileStrict)
@@ -196,10 +196,19 @@ withFakeDevice = withFakeDeviceAfter queueSettles
 -- | What the real device does after a command that changed the queue: it
 --   says success at once and, when the queue is really in place, sends
 --   player_queue_changed. Here the event follows the reply directly.
+--
+--   "Replace and play" (aid=4) starts the music as well, so the device
+--   then reports the old track stopped and the new one playing, in that
+--   order, as measured on the amplifier.
 queueSettles :: (ByteString -> IO ()) -> ByteString -> IO ()
 queueSettles sendEvent line
-  | commandPath line == "browse/add_to_queue" = sendEvent (eventLine "player_queue_changed" "pid=1")
+  | commandPath line == "browse/add_to_queue" = do
+      when replaces $ sendEvent (eventLine "player_state_changed" "pid=1&state=stop")
+      sendEvent (eventLine "player_queue_changed" "pid=1")
+      when replaces $ sendEvent (eventLine "player_state_changed" "pid=1&state=play")
   | otherwise = pure ()
+ where
+  replaces = "aid=4" `BS.isInfixOf` line
 
 -- | 'withFakeDevice' with the device's afterthoughts chosen by the test:
 --   the callback runs after each reply, with a way to send an event line

@@ -8,6 +8,8 @@ module Heos.OperationsSpec (spec) where
 import Control.Concurrent (forkIO, threadDelay)
 import Control.Monad (void, when, (>=>))
 import Data.ByteString (ByteString)
+import Data.ByteString qualified as BS
+import GHC.Clock (getMonotonicTime)
 import Data.IORef (atomicModifyIORef', newIORef, readIORef)
 import Data.Map qualified as Map
 import Data.Text qualified as T
@@ -115,6 +117,33 @@ spec = describe "Heos.Operations" $ do
           item n = PlayContainer (SourceId 10) (ContainerId n)
       (_, cmds) <- withFakeDeviceAfter silent Nothing replyTo (doing (enqueue AddToEnd (item "a") >> enqueue AddToEnd (item "b")))
       map snd (sent cmds) `shouldBe` ["pid=1&sid=10&cid=a&aid=3", "pid=1&sid=10&cid=b&aid=3"]
+
+    -- Measured on the amplifier: after "replace and play" the old track
+    -- stops at once and the new one starts about a second later, while
+    -- the rest of the list is still being queued. untilPlaying listens
+    -- from before the first command, so that start is not missed.
+    it "untilPlaying hears a start that came while the rest was being queued" $ do
+      let device sendEvent line = when (commandPath line == "browse/add_to_queue") $ do
+            let first = "aid=4" `BS.isInfixOf` line
+            when first $ sendEvent (eventLine "player_state_changed" "pid=1&state=stop")
+            sendEvent (eventLine "player_queue_changed" "pid=1")
+            when first $ sendEvent (eventLine "player_state_changed" "pid=1&state=play")
+          item n = PlayContainer (SourceId 10) (ContainerId n)
+      (playing, cmds) <- withFakeDeviceAfter device Nothing replyTo (doing (untilPlaying (playAll [item "a", item "b", item "c"])))
+      playing `shouldBe` True
+      length (sent cmds) `shouldBe` 3
+
+    -- Another player in the house starting its music is not ours starting.
+    -- Checked on the queue event, where the wait is short.
+    it "an event of another player is not taken for ours" $ do
+      let other sendEvent line = when (commandPath line == "browse/add_to_queue") $ do
+            sendEvent (eventLine "player_queue_changed" "pid=2")
+            void . forkIO $ threadDelay 200000 >> sendEvent (eventLine "player_queue_changed" "pid=1")
+          item = PlayContainer (SourceId 10) (ContainerId "a")
+      began <- getMonotonicTime
+      _ <- withFakeDeviceAfter other Nothing replyTo (doing (enqueue AddToEnd item))
+      ended <- getMonotonicTime
+      (ended - began) `shouldSatisfy` (>= 0.19)
 
     -- A refusal is the answer: there is nothing to wait for after it.
     it "a refused item is not waited for" $ do

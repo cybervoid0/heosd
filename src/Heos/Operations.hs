@@ -15,6 +15,7 @@ module Heos.Operations (
   stop,
   next,
   prev,
+  untilPlaying,
 
   -- * Volume
   getVolume,
@@ -180,18 +181,25 @@ enqueueUnsettled qm playable = voidForPlayer $ \pid -> case playable of
 
 -- | Add a track or a container to the queue in the given mode.
 enqueue :: QueueMode -> Playable -> DeviceM ()
-enqueue mode playable = do
-  ownPid <- onHeos getPlayerId
-  events <- onHeos subscribe
-  enqueueUnsettled mode playable
-  void . timeout queueSettleTimeout $ untilQueueChanged ownPid events
- where
-  queueSettleTimeout = toMicros (Seconds 3)
+enqueue mode playable = void $ waitForEvent (\e -> e.name == "player_queue_changed") (Seconds 3) (enqueueUnsettled mode playable)
 
-  untilQueueChanged ownPid chan =
-    atomically (readTChan chan) >>= \(HeosEvent name params) -> do
-      let mbMsgPid = lookupParam "pid" params >>= fmap PlayerId . readMaybe . T.unpack
-      unless (name == "player_queue_changed" && (Just ownPid == mbMsgPid)) (untilQueueChanged ownPid chan)
+-- | Выполняет действие и говорит, пошёл ли после него звук.
+untilPlaying :: DeviceM () -> DeviceM Bool
+untilPlaying = waitForEvent startedPlaying (Seconds 25)
+ where
+  startedPlaying e = e.name == "player_state_changed" && lookupParam "state" e.params == Just "play"
+
+waitForEvent :: (HeosEvent -> Bool) -> Seconds -> DeviceM () -> DeviceM Bool
+waitForEvent wanted waitingTime action = do
+  events <- onHeos subscribe
+  ownPid <- onHeos getPlayerId
+  action
+  isJust <$> timeout (toMicros waitingTime) (go events ownPid)
+ where
+  go chan ownPid =
+    atomically (readTChan chan) >>= \event -> do
+      let mbMsgPid = lookupParam "pid" event.params >>= fmap PlayerId . readMaybe . T.unpack
+      unless (Just ownPid == mbMsgPid && wanted event) (go chan ownPid)
 
 -- | The whole queue, asked from the device each time.
 showQueue :: DeviceM [QueueItem]

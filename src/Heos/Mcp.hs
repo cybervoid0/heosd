@@ -205,9 +205,10 @@ withSource kind act =
 start :: Mode -> [H.Playable] -> DeviceM Text
 start mode ps = case mode of
   Replace -> do
-    forM_ (take 1 ps) playItem
-    forM_ (drop 1 ps) (enqueue H.AddToEnd)
-    pure "Playing "
+    playing <- untilPlaying $ do
+      forM_ (take 1 ps) playItem
+      forM_ (drop 1 ps) (enqueue H.AddToEnd)
+    pure $ if playing then "Playing " else "Queued, but playback has not started: "
   -- С последнего к первому: каждый встаёт сразу за играющим.
   PlayNext -> forM_ (reverse ps) (enqueue H.AddPlayNext) >> pure "Will play next: "
   Append -> forM_ ps (enqueue H.AddToEnd) >> pure "Added to the end of the queue: "
