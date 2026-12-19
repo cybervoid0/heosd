@@ -92,7 +92,8 @@ serverInfo =
     , serverInstructions =
         "Plays music at home on a Marantz amplifier with HEOS. To play something, call heos_play_music \
         \with what the user asked for. When the user wants to choose, or the best match was the wrong one, \
-        \call heos_search, then heos_play_found with the ids of the lines chosen. heos_status \
+        \call heos_search, then heos_play_found with the ids of the lines chosen. Both play tools wait until \
+        \the music has really started, so their answer needs no checking. heos_status \
         \tells what is playing and how loud, heos_queue what comes next. Volume is 0 to 100: change it in small steps unless the \
         \user names a number."
     }
@@ -103,10 +104,10 @@ serverInfo =
 --   that fits both.
 descriptions :: [(String, String)]
 descriptions =
-  [ ("HeosStatus", "What is playing, whether it is paused or muted, and the volume. Answers at once. Right after music is started with the amplifier off, it says Stopped for up to 15 seconds while the amplifier wakes; that is not a failure.")
+  [ ("HeosStatus", "What is playing, whether it is paused or muted, and the volume. Answers at once.")
   , ("HeosQueue", "What comes next: the track playing now, its place in the queue, and up to 10 tracks after it. For when the user asks what is next or whether something was added.")
-  , ("HeosPlayMusic", "Find music and play it in one call; the best match is used. Prefer this to heos_search when the user just wants to hear something.")
-  , ("HeosPlayFound", "Play exactly what heos_search listed, by the ids at the ends of its lines. Searches nothing. Several ids, such as two albums, play one after another in the order given.")
+  , ("HeosPlayMusic", "Find music and play it in one call; the best match is used. Prefer this to heos_search when the user just wants to hear something. With replace it answers only when the music has started, which takes up to 15 seconds if the amplifier was off: \"Playing\" means it plays, no need to check heos_status. \"Queued, but playback has not started\" means it did not start in 25 seconds: tell the user, do not repeat the call.")
+  , ("HeosPlayFound", "Play exactly what heos_search listed, by the ids at the ends of its lines. Searches nothing. Several ids, such as two albums, play one after another in the order given. With replace it answers only when the music has started, the same as heos_play_music.")
   , ("HeosSearch", "Only find music, without playing it: up to 10 matches, one per line. Each line ends with its id in brackets; give that id to heos_play_found to play that very match. For when the user wants to choose.")
   , ("HeosTransport", "Resume, pause, skip to the next track or go back to the previous one.")
   , ("HeosVolume", "Set, change or mute the volume. With no arguments, tells the current level and whether it is muted.")
