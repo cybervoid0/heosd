@@ -1,4 +1,23 @@
-module Heos.Discovery (discover, DiscoveryError (..), filterDatagrams, collect) where
+-- |
+-- Module      : Heos.Discovery
+-- Description : Finding HEOS devices on the local network
+-- Copyright   : (c) 2026 Cybervoid
+-- License     : MIT
+-- Maintainer  : cybervoid@shenshin.nl
+-- Stability   : experimental
+--
+-- HEOS devices answer an SSDP search. No system service is needed for
+-- it: the search is one UDP datagram to a multicast group.
+module Heos.Discovery (
+  discover,
+  DiscoveryError (..),
+
+  -- * The steps of the search
+  Datagram,
+  DiscoveryResult,
+  collect,
+  filterDatagrams,
+) where
 
 import Control.Exception (bracket, catch, throwIO)
 import Control.Monad (forever)
@@ -22,18 +41,18 @@ import Network.Socket (
 import Network.Socket.ByteString (recvFrom, sendAllTo)
 import System.Timeout (timeout)
 
+-- | The addresses of the HEOS devices found, or why there are none.
 type DiscoveryResult = Either DiscoveryError (NonEmpty HostAddress)
+
+-- | One answer to the search: its text and who sent it.
 type Datagram = (BS.ByteString, SockAddr)
 
--- | SSDP multicast group and port
 multicastAddr :: SockAddr
 multicastAddr = SockAddrInet 1900 (tupleToHostAddress (239, 255, 255, 250))
 
--- | MX: how long devices may wait before replying, in seconds
 searchDelay :: Int
 searchDelay = 1
 
--- | HEOS URN (Uniform Resource Name)
 heosDeviceType :: BS.ByteString
 heosDeviceType = "urn:schemas-denon-com:device:ACT-Denon:1"
 
@@ -52,7 +71,8 @@ mSearchData =
  where
   bsShow val = BS.pack (show val)
 
--- | Finds HEOS devices in the local network
+-- | Find the HEOS devices on the local network. Takes about a second.
+--   Throws 'DiscoveryError' when there are none.
 discover :: IO (NonEmpty HostAddress)
 discover =
   bracket open close handleSocket `catch` (throwIO . SocketFailure) >>= either throwIO pure . filterDatagrams
@@ -60,6 +80,7 @@ discover =
   open = socket AF_INET Datagram defaultProtocol
   handleSocket sock = sendAllTo sock mSearchData multicastAddr >> collect sock
 
+-- | Pick the HEOS devices out of the answers, each address once.
 filterDatagrams :: [Datagram] -> DiscoveryResult
 filterDatagrams datagrams = case (mbResults, nonEmpty others) of
   (Just res, _) -> Right . nub $ res
@@ -72,6 +93,8 @@ filterDatagrams datagrams = case (mbResults, nonEmpty others) of
   go (_, SockAddrInet _ ipV4Addr) = Just ipV4Addr
   go _ = Nothing
 
+-- | Every answer that arrives on the socket until the search time is
+--   over.
 collect :: Socket -> IO [Datagram]
 collect sock = do
   acc <- newIORef []
@@ -79,5 +102,5 @@ collect sock = do
   readIORef acc
  where
   delay = searchDelay * 1000000 + 100000
-  bufferSize = 4096 -- bytes
+  bufferSize = 4096
   go acc = recvFrom sock bufferSize >>= modifyIORef' acc . (:)

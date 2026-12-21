@@ -1,11 +1,24 @@
+-- |
+-- Module      : Heos.Device.Types
+-- Description : A connected device and what is known about it
+-- Copyright   : (c) 2026 Cybervoid
+-- License     : MIT
+-- Maintainer  : cybervoid@shenshin.nl
+-- Stability   : experimental
+--
+-- The environment of a connected device, and the state the library
+-- keeps about it.
 module Heos.Device.Types (
-  Catalogue (..),
+  -- * The device
   DeviceEnv (..),
   DeviceM,
-  DeviceState (..),
-  LiveState (..),
   onHeos,
   onAvr,
+
+  -- * Its state
+  DeviceState (..),
+  Catalogue (..),
+  LiveState (..),
 ) where
 
 import Control.Concurrent.STM (TVar)
@@ -18,28 +31,40 @@ import Heos.Logger (HasLogger (..))
 import Heos.Types (Account, MusicSource, OnOff, PlayState, Player, SearchCriterion, SourceId, Track)
 import UnliftIO (liftIO)
 
+-- | Everything known about the device.
 data DeviceState = DeviceState
   { catalogue :: Catalogue
   , live :: LiveState
   }
 
--- | What the device is: read at start-up, re-read on sources_changed and user_changed.
+-- | What the device is: read when the connection opens, and read again
+--   when the device reports that its sources or its user changed.
 data Catalogue = Catalogue
   { player :: Player
+  -- ^ The player the commands go to.
   , players :: [Player]
+  -- ^ Every player the device knows of.
   , sources :: [MusicSource]
   , criteria :: Map SourceId [SearchCriterion]
+  -- ^ How each source can be searched.
   , account :: Maybe Account
+  -- ^ The HEOS account, when signed in.
   }
 
--- | What the device is doing: read at start-up, updated from player events.
+-- | What the device is doing: read when the connection opens, and kept
+--   current from the device's events.
 data LiveState = LiveState
   { nowPlaying :: Maybe Track
+  -- ^ 'Nothing' when the player is idle.
   , volume :: Int
-  , muted :: OnOff -- separate from the volume: muted, the level is kept
+  -- ^ From 0 to 100.
+  , muted :: OnOff
+  -- ^ Muting keeps the volume level.
   , playState :: PlayState
   }
 
+-- | A connected device: the HEOS connection, the control line when it
+--   is open, and the state.
 data DeviceEnv = DeviceEnv
   { heos :: HeosEnv
   , avr :: Maybe AvrEnv
@@ -49,10 +74,14 @@ data DeviceEnv = DeviceEnv
 instance HasLogger DeviceEnv where
   loggerOf env = loggerOf env.heos
 
+-- | An action on a connected device. Run it with 'runApp'.
 type DeviceM = App DeviceEnv
 
+-- | Run an action of the HEOS connection on the device.
 onHeos :: App HeosEnv a -> App DeviceEnv a
 onHeos = within (.heos)
 
+-- | Run an action of the control line on the device; 'Nothing' when
+--   the line is not open.
 onAvr :: AvrM a -> DeviceM (Maybe a)
 onAvr act = asks (.avr) >>= traverse (\env -> liftIO (runApp env act))

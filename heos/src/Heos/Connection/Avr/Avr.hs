@@ -1,7 +1,17 @@
+-- |
+-- Module      : Heos.Connection.Avr.Avr
+-- Description : The receiver's control line
+-- Copyright   : (c) 2026 Cybervoid
+-- License     : MIT
+-- Maintainer  : cybervoid@shenshin.nl
+-- Stability   : experimental
+--
+-- The connection to the receiver's own control port (telnet), used for
+-- what HEOS cannot do: power.
 module Heos.Connection.Avr.Avr (
-  answerOf,
-  sendAvrCommand,
   withAvr,
+  sendAvrCommand,
+  answerOf,
 ) where
 
 import Control.Concurrent qualified as CC
@@ -24,12 +34,12 @@ import Network.Socket qualified as S
 import Network.Socket.ByteString qualified as BS
 import UnliftIO qualified as U
 
--- | What ends a line on the telnet wire.
+-- What ends a line on the control line.
 lineEnd :: ByteString
 lineEnd = "\r"
 
--- | Connect a socket to the amplifier's telnet port and close it when
---   the action ends. A refused connect is logged and gives 'Nothing'.
+-- A socket connected to the control port, closed when the action ends;
+-- Nothing when the port cannot be reached.
 withAvrSocket :: AvrParams -> S.HostAddress -> (Maybe S.Socket -> IO a) -> IO a
 withAvrSocket params hostAddr act = Ex.bracket (S.socket S.AF_INET S.Stream S.defaultProtocol) S.close $ \sock ->
   Ex.try @Ex.IOException (S.connect sock sockAddr) >>= \case
@@ -41,9 +51,10 @@ withAvrSocket params hostAddr act = Ex.bracket (S.socket S.AF_INET S.Stream S.de
   logAvrConnected = logAt Info $ "AVR: connected to " <> show sockAddr
   logAvrError e = logAt Warn $ "AVR: cannot connect to " <> show sockAddr <> ": " <> Ex.displayException e
 
--- | Open the telnet line and run the action over it, with the reader
---   beside it. 'Nothing' when the port refuses. If the reader dies, the
---   action is cancelled and its error comes out of here.
+-- | Open the control line to this address, run the action with it, and
+--   close it afterwards. The action gets 'Nothing' when no parameters
+--   are given or the port cannot be reached. Throws 'ConnectionLost'
+--   when the line drops while the action runs.
 withAvr :: Maybe AvrParams -> S.HostAddress -> (Maybe AvrEnv -> IO a) -> IO a
 withAvr Nothing _ act = act Nothing
 withAvr (Just params) hostAddr act = withAvrSocket params hostAddr $ \case
@@ -55,9 +66,8 @@ withAvr (Just params) hostAddr act = withAvrSocket params hostAddr $ \case
     let env = AvrEnv{socket, linesChannel, alive, lock, params}
     A.race (runApp env avrReader) (act (Just env)) >>= either absurd pure
 
--- | The only thread that reads the socket. Cuts the stream into lines
---   and broadcasts each one. On hang-up it marks the line dead and
---   throws 'ConnectionLost'.
+-- Reads the socket and hands out every line; throws ConnectionLost when
+-- the line drops.
 avrReader :: AvrM Void
 avrReader = withErrHandle `U.finally` failAll
  where
@@ -66,8 +76,8 @@ avrReader = withErrHandle `U.finally` failAll
     U.handle @_ @U.IOException (const $ U.throwIO ConnectionLost) $ readLines lineEnd chunkLength maxLineLength socket $ \bs -> U.atomically $ U.writeTChan linesChannel (decodeAvrLine bs)
   failAll = asks (.alive) >>= U.atomically . (`U.writeTVar` False)
 
--- | Send a command and wait for its answer, skipping events. Throws
---   'AvrNoReply' on timeout and 'ConnectionLost' if the line drops.
+-- | Send a command and wait for its answer. Throws 'AvrNoReply' when
+--   none comes in time, and 'ConnectionLost' when the line drops.
 sendAvrCommand :: AvrCommand a -> AvrM a
 sendAvrCommand cmd = do
   lock <- asks (.lock)
@@ -87,8 +97,8 @@ sendAvrCommand cmd = do
       Nothing -> U.throwIO ConnectionLost
       Just res -> maybe (awaitAnswer linesChan) pure (answerOf cmd res)
 
--- | Whether this line answers this command, and with what.
+-- | The answer to this command, if this line is one.
 answerOf :: AvrCommand a -> AvrResponse -> Maybe a
 answerOf GetPower (PowerStatus pw) = Just pw
-answerOf (SetPower _) (PowerStatus _) = Just () -- устройство эхом шлёт PWON / PWSTANDBY
+answerOf (SetPower _) (PowerStatus _) = Just ()
 answerOf _ _ = Nothing

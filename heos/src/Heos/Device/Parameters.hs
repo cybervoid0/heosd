@@ -1,7 +1,17 @@
+-- |
+-- Module      : Heos.Device.Parameters
+-- Description : What a connection is opened with
+-- Copyright   : (c) 2026 Cybervoid
+-- License     : MIT
+-- Maintainer  : cybervoid@shenshin.nl
+-- Stability   : experimental
+--
+-- The settings of a connection: ports, timeouts, the retry policy, the
+-- account. Start from 'defaultParams' and change what you need.
 module Heos.Device.Parameters (
-  AvrParams (..),
   DeviceParams (..),
   HeosParams (..),
+  AvrParams (..),
   defaultParams,
 ) where
 
@@ -11,43 +21,60 @@ import Heos.Time (Seconds (..), toMicros)
 import Heos.Types.System (Credentials)
 import Network.Socket (HostAddress, PortNumber)
 
--- | What a HEOS connection is opened with.
+-- | The settings of the HEOS connection.
 data HeosParams = HeosParams
   { port :: PortNumber
+  -- ^ The HEOS port of the device; 1255.
   , commandTimeout :: Seconds
-  -- ^ how long a command may wait for its reply
+  -- ^ How long a command may wait for its reply.
   , maxLineLength :: Int
-  -- ^ how many bytes the device may send without a "\r\n" before the link
+  -- ^ The longest line, in bytes, the device may send. A longer one
+  --   ends the connection.
   , logger :: Logger
   , heartbeatDelay :: Seconds
-  -- ^ pause between heartbeats on each socket
+  -- ^ The pause between heartbeats.
   , address :: Maybe HostAddress
+  -- ^ The address of the device; 'Nothing' searches the network for it.
   , retryPolicy :: RetryPolicyM IO
+  -- ^ How long to wait between attempts to connect.
   , account :: Maybe Credentials
+  -- ^ The HEOS account to sign in to when the device is signed out.
   }
 
 instance HasLogger HeosParams where
   loggerOf params = params.logger
 
--- | What the telnet connection is opened with.
+-- | The settings of the receiver's own control line (telnet), used for
+--   power.
 data AvrParams = AvrParams
   { port :: PortNumber
+  -- ^ The control port of the device; 23.
   , requestTimeout :: Seconds
+  -- ^ How long a command may wait for its answer.
   , maxLineLength :: Int
+  -- ^ The longest line, in bytes, the device may send.
   , logger :: Logger
   , chunkLength :: Int
+  -- ^ How many bytes to read from the socket at a time.
   }
 
 instance HasLogger AvrParams where
   loggerOf params = params.logger
 
+-- | The settings of a device.
 data DeviceParams = DeviceParams
   { heos :: HeosParams
   , avr :: Maybe AvrParams
+  -- ^ 'Nothing' leaves the control line closed: everything works but
+  --   power.
   }
+
 instance HasLogger DeviceParams where
   loggerOf params = loggerOf params.heos
 
+-- | Settings that fit a device on the local network: found by search,
+--   standard ports, a reply expected within 5 seconds, reconnect with
+--   growing pauses of up to a minute, no account.
 defaultParams :: Logger -> DeviceParams
 defaultParams logger =
   DeviceParams

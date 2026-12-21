@@ -1,3 +1,20 @@
+-- |
+-- Module      : Heos.Operations
+-- Description : What a device can be asked to do
+-- Copyright   : (c) 2026 Cybervoid
+-- License     : MIT
+-- Maintainer  : cybervoid@shenshin.nl
+-- Stability   : experimental
+--
+-- The everyday actions on a connected device: playback, volume, search,
+-- the queue and power. All of them address the player of the connection.
+--
+-- The getters without "ask" in the name answer from the state the
+-- library keeps current, without a round trip to the device.
+--
+-- The actions throw 'Heos.Error.CommandError' when the device refuses or
+-- does not answer, and 'Heos.Error.ConnectionError' when the connection
+-- drops.
 module Heos.Operations (
   -- * Catalogue
   getPlayers,
@@ -68,31 +85,30 @@ import UnliftIO.Exception (catch, throwIO)
 import UnliftIO.STM (atomically, readTChan, readTVarIO)
 import UnliftIO.Timeout (timeout)
 
--- * Catalogue
-
--- | All players the device knows of, from the catalogue.
+-- | Every player the device knows of.
 getPlayers :: DeviceM [Player]
 getPlayers = readState (.catalogue.players)
 
--- | All music sources, from the catalogue.
+-- | Every music source of the device.
 getSources :: DeviceM [MusicSource]
 getSources = readState (.catalogue.sources)
 
+-- | What the device is doing now: track, volume, mute and play state
+--   together.
 snapshot :: DeviceM LiveState
 snapshot = readState (.live)
 
--- * Playback
-
--- | What is playing now, from the cache; Nothing when the player is idle.
+-- | The track that is playing; 'Nothing' when the player is idle.
 getNowPlaying :: DeviceM (Maybe Track)
 getNowPlaying = readState (.live.nowPlaying)
 
--- | What is playing now, asked from the device itself. For the moment
---   right after a start: the cache follows events and may be a step behind.
+-- | The track that is playing, asked from the device itself. Use it
+--   right after starting playback, when 'getNowPlaying' may still show
+--   the previous track.
 askNowPlaying :: DeviceM (Maybe Track)
 askNowPlaying = forPlayer GetNowPlayingMedia
 
--- | Play, pause or stop, from the cache.
+-- | Whether the player plays, is paused or is stopped.
 getPlayState :: DeviceM PlayState
 getPlayState = readState (.live.playState)
 
@@ -100,15 +116,16 @@ getPlayState = readState (.live.playState)
 setPlayState :: PlayState -> DeviceM ()
 setPlayState ps = voidForPlayer (`SetPlayState` ps)
 
--- | Resume playback.
+-- | Resume playback. Switches the receiver on first if it is off.
 play :: DeviceM ()
 play = ensureOn >> setPlayState Play
 
--- | Replace the queue with this item and start playing it.
+-- | Replace the queue with this item and start playing it. Switches
+--   the receiver on first if it is off.
 playItem :: Playable -> DeviceM ()
 playItem pl = ensureOn >> enqueue AddReplaceAndPlay pl
 
--- | Replace the queue with the first item, append the rest, start playing.
+-- | Replace the queue with these items and start playing the first.
 playAll :: [Playable] -> DeviceM ()
 playAll [] = pure ()
 playAll (item : items) = playItem item >> forM_ items (enqueue AddToEnd)
@@ -129,74 +146,71 @@ next = voidForPlayer PlayNext
 prev :: DeviceM ()
 prev = voidForPlayer PlayPrevious
 
--- * Volume
-
--- | The volume level, 0 to 100, from the cache.
+-- | The volume, from 0 to 100.
 getVolume :: DeviceM Int
 getVolume = readState (.live.volume)
 
--- | Whether the sound is muted, from the cache.
+-- | Whether the sound is muted.
 getMute :: DeviceM OnOff
 getMute = readState (.live.muted)
 
--- | Set the volume level, 0 to 100.
+-- | Set the volume, from 0 to 100.
 setVolume :: Int -> DeviceM ()
 setVolume vol = voidForPlayer (`SetVolume` vol)
 
--- | Raise the volume by this step.
+-- | Raise the volume by this step, from 1 to 10.
 volumeUp :: Int -> DeviceM ()
 volumeUp vol = voidForPlayer (`VolumeUp` vol)
 
--- | Lower the volume by this step.
+-- | Lower the volume by this step, from 1 to 10.
 volumeDown :: Int -> DeviceM ()
 volumeDown vol = voidForPlayer (`VolumeDown` vol)
 
--- | Toggle mute: muted becomes unmuted and back. The level is kept.
+-- | Switch mute to the other position. The volume level is kept.
 toggleMute :: DeviceM ()
 toggleMute = voidForPlayer ToggleMute
 
--- | Mute or unmute outright, whatever the state was: On silences, Off brings
---   the sound back. The level is kept.
+-- | Mute with 'On', unmute with 'Off'. The volume level is kept.
 setMute :: OnOff -> DeviceM ()
 setMute state = voidForPlayer (`SetMute` state)
 
--- * Search
-
--- | Search one source with the criterion its catalogue entry gives for the kind.
+-- | Search a source for a text and return what of the results can be
+--   played. Get the source and the criterion from 'whereToSearch'.
 search :: SourceId -> SearchCriteriaId -> Text -> DeviceM [Found]
 search sid scid query = do
   results <- call (Search sid query scid Nothing)
   pure . mapMaybe (toFound sid) $ results
 
--- | Принимает вид поиска (артист, альбом, трек) и возвращает, где и как
---   искать: id первого доступного источника и id этого вида поиска на нём.
---   Номера у источников свои: "Artist" на Tidal одно число, на Deezer другое.
---   Nothing, если ни один источник так искать не умеет.
+-- | Where to search for this kind of item: the first source that is
+--   available, signed in and can search this way, and the criterion to
+--   pass to 'search'. 'Nothing' when no source can.
 whereToSearch :: SearchKind -> DeviceM (Maybe (SourceId, SearchCriteriaId))
 whereToSearch kind = readState (listToMaybe . searchable kind . (.catalogue))
 
--- * Queue
-
---
--- Don’t call this function sequentially.
---
--- If this function is called several times in a row without waiting for
--- `player_queue_changed` event, the Heos player is gonna crash.
+-- Adds to the queue without waiting for the device to finish. The device
+-- must report player_queue_changed before the next call, or it crashes;
+-- use enqueue.
 enqueueUnsettled :: QueueMode -> Playable -> DeviceM ()
 enqueueUnsettled qm playable = voidForPlayer $ \pid -> case playable of
   PlayTrack sid cid mid -> AddTrackToQueue pid sid cid mid qm
   PlayContainer sid cid -> AddContainerToQueue pid sid cid qm
 
--- | Add a track or a container to the queue in the given mode.
+-- | Add a track or a container to the queue, and wait until the
+--   device has taken it.
 enqueue :: QueueMode -> Playable -> DeviceM ()
 enqueue mode playable = void $ waitForEvent (\e -> e.name == "player_queue_changed") (Seconds 3) (enqueueUnsettled mode playable)
 
--- | Выполняет действие и говорит, пошёл ли после него звук.
+-- | Run an action and tell whether the player started playing after
+--   it. Waits up to 25 seconds.
+--
+-- > started <- untilPlaying (playItem album)
 untilPlaying :: DeviceM () -> DeviceM Bool
 untilPlaying = waitForEvent startedPlaying (Seconds 25)
  where
   startedPlaying e = e.name == "player_state_changed" && lookupParam "state" e.params == Just "play"
 
+-- Runs an action and waits for an event of this player that fits; False
+-- when none came in the given time.
 waitForEvent :: (HeosEvent -> Bool) -> Seconds -> DeviceM () -> DeviceM Bool
 waitForEvent wanted waitingTime action = do
   events <- onHeos subscribe
@@ -209,7 +223,7 @@ waitForEvent wanted waitingTime action = do
       let mbMsgPid = lookupParam "pid" event.params >>= fmap PlayerId . readMaybe . T.unpack
       unless (Just ownPid == mbMsgPid && wanted event) (go chan ownPid)
 
--- | The whole queue, asked from the device each time.
+-- | The whole queue, asked from the device.
 showQueue :: DeviceM [QueueItem]
 showQueue = forPlayer (`GetQueue` Nothing)
 
@@ -217,62 +231,64 @@ showQueue = forPlayer (`GetQueue` Nothing)
 clearQueue :: DeviceM ()
 clearQueue = voidForPlayer ClearQueue
 
+-- | Play the track at this place in the queue, counted from 1.
 jumpToItem :: Int -> DeviceM ()
 jumpToItem qid = voidForPlayer (`PlayQueueItem` QueueId qid)
 
+-- | Remove the tracks at these places in the queue, counted from 1.
+--   The device renumbers the queue afterwards, so remove several in
+--   one call.
+--
+-- > queueRemoveAt [6, 7]
 queueRemoveAt :: [Int] -> DeviceM ()
 queueRemoveAt qids = voidForPlayer (`RemoveFromQueue` (QueueId <$> qids))
 
--- * Power
-
--- | The amplifier's power, over telnet; AvrUnavailable without the telnet line.
+-- | Whether the receiver is on. Throws 'AvrUnavailable' when the
+--   control line is not open.
 getPower :: DeviceM OnOff
 getPower = onAvr (sendAvrCommand GetPower) >>= maybe (throwIO AvrUnavailable) pure
 
--- | Switch the amplifier on or to standby, over telnet; AvrUnavailable without the telnet line.
+-- | Switch the receiver on or to standby. Throws 'AvrUnavailable' when
+--   the control line is not open.
 setPower :: OnOff -> DeviceM ()
 setPower state = onAvr (sendAvrCommand (SetPower state)) >>= maybe (throwIO AvrUnavailable) pure
 
--- | Switch the amplifier on.
+-- | Switch the receiver on.
 turnOn :: DeviceM ()
 turnOn = setPower On
 
--- | Switch the amplifier to standby.
+-- | Switch the receiver to standby.
 turnOff :: DeviceM ()
 turnOff = setPower Off
 
--- | Switch the amplifier on if it is off, before playing. Left alone, the
---   player wakes it some seconds after the play command. Does nothing
---   without the telnet line, and a telnet failure is not a reason not to
---   play: the error is logged by the line and swallowed here.
+-- | Switch the receiver on if it is off. Never fails: without the
+--   control line, or when it does not answer, nothing happens.
 ensureOn :: DeviceM ()
 ensureOn = do
   hasLine <- asks (isJust . (.avr))
   when hasLine $
     (getPower >>= \pow -> when (pow == Off) turnOn) `catch` \(_ :: AvrError) -> pure ()
 
--- * Helper functions
-
--- | Read one field of the live state.
+-- Reads a part of the state the library keeps.
 readState :: (DeviceState -> a) -> DeviceM a
 readState pick = asks (.state) >>= fmap pick . readTVarIO
 
--- | Send a HEOS command for this device and wait for the reply.
+-- Sends a HEOS command and waits for the reply.
 call :: Command a -> DeviceM a
 call = onHeos . sendCommand
 
--- | Команда, которой первым аргументом нужен pid этого плеера: берёт pid
---   из соединения, подставляет и отправляет.
---   Пример: forPlayer (`GetQueue` Nothing), forPlayer GetVolume
+-- Sends a command that takes the player's id first, filling the id in:
+-- forPlayer GetVolume, forPlayer (`GetQueue` Nothing).
 forPlayer :: (PlayerId -> Command a) -> DeviceM a
 forPlayer cmd = onHeos getPlayerId >>= call . cmd
 
--- | То же, что 'forPlayer', но ответ отбрасывается.
+-- forPlayer, with the reply dropped.
 voidForPlayer :: (PlayerId -> Command a) -> DeviceM ()
 voidForPlayer = void . forPlayer
 
--- | Все источники, где сейчас можно искать этот вид, вместе с номером
---   поиска на каждом: для треков на Tidal это (10, 3).
+-- | Every source where this kind of item can be searched now, with the
+--   criterion to use on each. A source counts when it is available and
+--   signed in.
 searchable :: SearchKind -> Catalogue -> [(SourceId, SearchCriteriaId)]
 searchable kind cat =
   [ (s.sid, scid)

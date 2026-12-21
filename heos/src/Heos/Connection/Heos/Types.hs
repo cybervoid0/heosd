@@ -1,10 +1,19 @@
+-- |
+-- Module      : Heos.Connection.Heos.Types
+-- Description : The environment of a HEOS connection
+-- Copyright   : (c) 2026 Cybervoid
+-- License     : MIT
+-- Maintainer  : cybervoid@shenshin.nl
+-- Stability   : experimental
+--
+-- What an open HEOS connection consists of.
 module Heos.Connection.Heos.Types (
-  HeosM,
-  HeosState (..),
-  HeosSockets (..),
-  EitherEnvelope,
   HeosEnv (..),
+  HeosM,
+  HeosSockets (..),
+  HeosState (..),
   Waiting (..),
+  EitherEnvelope,
 ) where
 
 import Control.Concurrent (MVar)
@@ -19,38 +28,43 @@ import Heos.Logger (HasLogger (..))
 import Heos.Types.Player (PlayerId)
 import Network.Socket (HostAddress, Socket)
 
+-- | What a waiting command receives: its reply, or the news that the
+--   connection is gone.
 type EitherEnvelope = Either ConnectionError Envelope
 
 -- | The two TCP sockets to the device, as the vendor recommends: one
---   carries notifications, the other carries commands, so a burst of
---   events never delays a reply.
+--   for events, one for commands, so a burst of events never delays a
+--   reply.
 data HeosSockets = HeosSockets
   { address :: HostAddress
   , events :: Socket
   , commands :: Socket
   }
 
+-- | A command waiting for its reply.
 data Waiting = Waiting
   { path :: Text
+  -- ^ The command, such as @player\/get_volume@.
   , box :: TMVar EitherEnvelope
+  -- ^ Where the reply is put.
   }
 
--- | Everything the two sockets share. The cells are created once per
---   connection in 'runConnection'; both readers and every sender use them.
+-- | What the two sockets share, created once per connection.
 data HeosState = HeosState
   { events :: TChan HeosEvent
-  -- ^ broadcast: the reader writes, subscribers read their own copies via 'subscribe'
+  -- ^ Every event the device sends; read a copy of it with
+  --   'Heos.Connection.Heos.Heos.subscribe'.
   , waiting :: TVar (Map Int Waiting)
-  -- ^ commands in flight, by SEQUENCE: where the reader puts each reply
+  -- ^ The commands waiting for a reply, by sequence number.
   , nextSeq :: TVar Int
-  -- ^ the one SEQUENCE counter for this connection
+  -- ^ The sequence number of the next command.
   , sendLock :: MVar ()
-  -- ^ one command in flight at a time, across both sockets; see 'sendOn'
+  -- ^ Held while a command waits for its reply: one at a time.
   , pid :: MVar PlayerId
+  -- ^ The player the commands go to.
   }
 
--- | A live link to one HEOS device: the sockets and what they share.
---   Handed to the user's action; abstract outside this module.
+-- | An open connection to one HEOS device.
 data HeosEnv = HeosEnv
   { sockets :: HeosSockets
   , params :: HeosParams
@@ -60,4 +74,5 @@ data HeosEnv = HeosEnv
 instance HasLogger HeosEnv where
   loggerOf env = loggerOf env.params
 
+-- | An action on an open HEOS connection.
 type HeosM = App HeosEnv

@@ -1,3 +1,13 @@
+-- |
+-- Module      : Heos.Error
+-- Description : Everything the library throws
+-- Copyright   : (c) 2026 Cybervoid
+-- License     : MIT
+-- Maintainer  : cybervoid@shenshin.nl
+-- Stability   : experimental
+--
+-- The exceptions of the library, one type per layer. Each has a
+-- 'displayException' fit to show to a person.
 module Heos.Error (
   AvrError (..),
   ConnectionError (..),
@@ -11,27 +21,38 @@ import Data.Text (Text)
 import Data.Text qualified as T
 import Network.Socket (SockAddr)
 
+-- | Why no HEOS device was found on the network.
 data DiscoveryError
-  = -- socket/sendAllTo failed: no network, no route to multicast, EPERM
+  = -- | The search could not be sent: no network, or no route to the
+    --   multicast group.
     SocketFailure IOException
-  | -- not a single datagram arrived before collect timed out
+  | -- | Nothing answered the search in time.
     NoResponse
-  | -- replies arrived, but none is from ACT-Denon (foreign SSDP devices:
-    -- router, TV, Chromecast); the addresses are useful in the log
+  | -- | Something answered, but none of it is a HEOS device. Carries the
+    --   addresses that did answer.
     NoHeosDevice (NonEmpty SockAddr)
   deriving (Show, Eq)
+
 instance Exception DiscoveryError where
   displayException (SocketFailure e) = "Socket failure: " <> show e
   displayException NoResponse = "No response"
   displayException (NoHeosDevice addr) = "Found non-Heos device: " <> show addr
 
+-- | Why the link to the device is not usable.
 data ConnectionError
-  = ConnectionLost
-  | LineTooLong
-  | NoPlayers
-  | BackgroundFailure SomeException
-  | Unavailable
+  = -- | The device closed the connection, or it could not be opened.
+    ConnectionLost
+  | -- | The device sent a line longer than
+    --   'Heos.Device.Parameters.maxLineLength'.
+    LineTooLong
+  | -- | The device reports no players.
+    NoPlayers
+  | -- | A background thread of the connection died with this exception.
+    BackgroundFailure SomeException
+  | -- | There is no connection right now; the library is reconnecting.
+    Unavailable
   deriving (Show)
+
 instance Exception ConnectionError where
   displayException ConnectionLost = "Heos device closed the connection"
   displayException LineTooLong = "Heos device sent a line longer than allowed"
@@ -39,21 +60,30 @@ instance Exception ConnectionError where
   displayException (BackgroundFailure e) = "A background thread died: " <> displayException e
   displayException Unavailable = "HEOS device is not available, reconnecting"
 
+-- | Why a single command failed. The connection itself is still fine.
 data CommandError
-  = -- | eid / text
+  = -- | The device refused the command. Carries the error id and the text
+    --   of its reply, when present.
     Refused (Maybe Int) (Maybe Text)
-  | Unreadable Text -- couldn't parse the reply
-  | NoReply -- command has timed out
+  | -- | The reply could not be understood.
+    Unreadable Text
+  | -- | No reply came within 'Heos.Device.Parameters.commandTimeout'.
+    NoReply
   deriving (Show, Eq)
+
 instance Exception CommandError where
   displayException (Refused eid text) = "Heos device refused: " <> maybe "" T.unpack text <> maybe "" ((" eid=" <>) . show) eid
   displayException (Unreadable msg) = "Heos device sent an unreadable reply: " <> T.unpack msg
   displayException NoReply = "Heos device did not answer in time"
 
+-- | Why a command on the receiver's own control line (telnet) failed.
 data AvrError
-  = AvrNoReply
-  | AvrUnavailable
+  = -- | No answer came within 'Heos.Device.Parameters.requestTimeout'.
+    AvrNoReply
+  | -- | The control line is not open.
+    AvrUnavailable
   deriving (Show, Eq)
+
 instance Exception AvrError where
   displayException AvrNoReply = "Heos device did not answer via AVR in time"
   displayException AvrUnavailable = "Heos device is not reachable over AVR"

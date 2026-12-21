@@ -1,3 +1,13 @@
+-- |
+-- Module      : Heos.Device.Device
+-- Description : Connecting to a device and staying connected
+-- Copyright   : (c) 2026 Cybervoid
+-- License     : MIT
+-- Maintainer  : cybervoid@shenshin.nl
+-- Stability   : experimental
+--
+-- The entry point of the library: 'withSupervised' finds the device,
+-- connects, and connects again whenever the connection drops.
 module Heos.Device.Device (
   withSupervised,
   reconnecting,
@@ -34,28 +44,41 @@ import Network.Socket qualified as S
 import System.Timeout qualified as TO
 import UnliftIO (finally, liftIO, newTVarIO, race, readTVarIO, writeIORef)
 
+-- Whether there is a connection right now.
 data Link = Down | Up DeviceEnv
 
+-- Decides whether to try again after this exception.
 type ShouldRetry e = (Ex.Exception e) => e -> IO Bool
 
+-- | Connect to a device and keep the connection alive for as long as
+--   the given function runs. The device is found on the local network,
+--   unless the parameters name its address; when the connection drops
+--   it is opened again.
+--
+--   The function gets an action that returns the current connection.
+--   Call it before every use: after a reconnect it returns the new one.
+--   It waits for a connection for the time of
+--   'Heos.Device.Parameters.commandTimeout' and then throws
+--   'Unavailable'.
+--
+-- > withSupervised (defaultParams logger) $ \getDevice -> do
+-- >   device <- getDevice
+-- >   runApp device (setVolume 15)
 withSupervised :: DeviceParams -> (IO DeviceEnv -> IO a) -> IO a
 withSupervised params server = do
   link <- STM.newTVarIO Down
-  -- prepares supervisor action
   let supervise = withDevice params $ \dev -> (STM.atomically (STM.writeTVar link (Up dev)) >> forever (CC.threadDelay maxBound)) `Ex.finally` STM.atomically (STM.writeTVar link Down)
-      -- tries getting device from the box, and repeats if it's DOWN
       getDev =
         STM.atomically $
           STM.readTVar link >>= \case
             Up dev -> pure dev
             Down -> STM.retry
-      -- action limiting the device search time
       getDevTimeLimited = TO.timeout ms getDev >>= maybe (Ex.throwIO Unavailable) pure
-  -- concurrently runs the supervisor and the server
   A.race supervise (server getDevTimeLimited) >>= either absurd pure
  where
   ms = toMicros params.heos.commandTimeout
 
+-- reconnecting, with the address found by a search of the network.
 withDevice :: DeviceParams -> (DeviceEnv -> IO a) -> IO a
 withDevice params = reconnecting params findAddr
  where
@@ -73,6 +96,11 @@ withDevice params = reconnecting params findAddr
       1 -> logAt Info $ "Found HEOS device: " <> addr
       n -> logAt Warn $ "Found " <> show n <> " HEOS devices, taking " <> show addr
 
+-- | Run an action on a connected device, and run it again on a new
+--   connection each time the connection drops. Takes the parameters, how
+--   to find the address when the parameters do not name it, and the
+--   action. Attempts to connect follow
+--   'Heos.Device.Parameters.retryPolicy'.
 reconnecting :: DeviceParams -> IO S.HostAddress -> (DeviceEnv -> IO a) -> IO a
 reconnecting params findAddr act = go
  where
@@ -94,6 +122,8 @@ reconnecting params findAddr act = go
         , const . Handler $ checkAndLogError @CommandError
         ]
 
+-- On an open connection: opens the control line, reads the state, keeps
+-- it current, and runs the action.
 deviceInit :: DeviceParams -> IORef Bool -> (DeviceEnv -> IO a) -> HeosM a
 deviceInit params established act = do
   heos <- ask

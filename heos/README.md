@@ -40,6 +40,34 @@ main = do
             found : _ -> enqueue AddReplaceAndPlay found.target
 ```
 
+## What it can do
+
+| Group | Actions |
+| -- | -- |
+| Playback | play, pause, stop, next and previous track, what is playing now |
+| Volume | read, set, raise and lower, mute |
+| Search | find an artist, album, track or playlist in a signed-in music service |
+| Queue | add, list, jump to a track, remove tracks, clear |
+| Power | switch the receiver on or to standby |
+| Everything else | any command of the protocol can be sent with `sendCommand` |
+
+The first five groups are ready-made actions in `Heos.Operations`. The rest of
+the protocol, such as groups of players, favorites, inputs and quick selects,
+is covered by the `Command` type: build a command and send it.
+
+```haskell
+import Heos
+import Heos.Connection.Heos.Heos (getPlayerId, sendCommand)
+
+shuffleOn :: DeviceM ()
+shuffleOn = onHeos $ do
+  player <- getPlayerId
+  sendCommand (SetPlayMode player RepeatOff On)
+```
+
+The full list is in the
+[documentation on Hackage](https://hackage.haskell.org/package/heos).
+
 Start with the module `Heos`: it re-exports what an application needs. The
 other modules are exposed for those who need the lower layers, and may change
 between minor versions.

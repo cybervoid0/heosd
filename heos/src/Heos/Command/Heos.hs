@@ -1,14 +1,28 @@
 {-# LANGUAGE StandaloneDeriving #-}
 
+-- |
+-- Module      : Heos.Command.Heos
+-- Description : Every HEOS command as a typed value
+-- Copyright   : (c) 2026 Cybervoid
+-- License     : MIT
+-- Maintainer  : cybervoid@shenshin.nl
+-- Stability   : experimental
+--
+-- A command is a value of 'Command'; its type says what the reply gives.
+-- This module also writes a command as the line the device expects, and
+-- reads the reply into the promised type.
 module Heos.Command.Heos (
+  -- * Commands
   Command (..),
-  InputName (..),
-  QuickSelectId (..),
-  Range (..),
   ServiceOption (..),
+  Range (..),
+  QuickSelectId (..),
+  InputName (..),
+
+  -- * Writing a command and reading its reply
+  renderCommand,
   commandParts,
   decodeReply,
-  renderCommand,
 ) where
 
 import Data.Aeson (parseJSON)
@@ -26,113 +40,191 @@ import Heos.Types (Account (..), ContainerId, Credentials (..), GroupId, MediaId
 import Heos.Url (UrlPair, renderCommandUrl)
 import Text.Read (readMaybe)
 
--- Two parameters, not one value, so no ToParam: see AccountSignIn in commandParts.
-
+-- | A part of a list, by the positions of its first and last items,
+--   counted from 0.
 data Range = Range {start :: Int, end :: Int} deriving (Show, Eq)
+
 instance ToParam Range where
   toParam (Range start end) = toParam [start, end]
 
-newtype QuickSelectId = QuickSelectId Int deriving (Show, Eq) -- 1..6
+-- | The number of a quick select, from 1 to 6.
+newtype QuickSelectId = QuickSelectId Int deriving (Show, Eq)
+
 instance ToParam QuickSelectId where
   toParam (QuickSelectId n) = toParam n
 
-newtype InputName = InputName Text deriving (Show, Eq) -- "inputs/aux_in_1", "inputs/hdmi_arc_1", ...
+-- | The name of an input, such as @inputs\/aux_in_1@ or
+--   @inputs\/hdmi_arc_1@.
+newtype InputName = InputName Text deriving (Show, Eq)
+
 instance ToParam InputName where
   toParam (InputName name) = name
 
+-- | What a music service can be asked to do with an item (section
+--   4.4.19).
 data ServiceOption
-  = AddTrackToLibrary SourceId MediaId -- 1
-  | AddAlbumToLibrary SourceId ContainerId -- 2
-  | AddStationToLibrary SourceId MediaId -- 3
-  | AddPlaylistToLibrary SourceId ContainerId Text -- 4
-  | RemoveTrackFromLibrary SourceId MediaId -- 5
-  | RemoveAlbumFromLibrary SourceId ContainerId -- 6
-  | RemoveStationFromLibrary SourceId MediaId -- 7
-  | RemovePlaylistFromLibrary SourceId ContainerId -- 8
-  | ThumbsUp SourceId PlayerId -- 11
-  | ThumbsDown SourceId PlayerId -- 12
-  | CreateStation SourceId Text (Maybe SearchCriteriaId) (Maybe Range) -- 13
-  | AddNowPlayingToFavorites PlayerId -- 19, from the now playing screen
-  | AddStationToFavorites SourceId MediaId Text -- 19, from the browse screen
-  | RemoveFromFavorites MediaId -- 20
+  = -- | Add a track to the library.
+    AddTrackToLibrary SourceId MediaId
+  | -- | Add an album to the library.
+    AddAlbumToLibrary SourceId ContainerId
+  | -- | Add a station to the library.
+    AddStationToLibrary SourceId MediaId
+  | -- | Add a playlist to the library under this name.
+    AddPlaylistToLibrary SourceId ContainerId Text
+  | -- | Remove a track from the library.
+    RemoveTrackFromLibrary SourceId MediaId
+  | -- | Remove an album from the library.
+    RemoveAlbumFromLibrary SourceId ContainerId
+  | -- | Remove a station from the library.
+    RemoveStationFromLibrary SourceId MediaId
+  | -- | Remove a playlist from the library.
+    RemovePlaylistFromLibrary SourceId ContainerId
+  | -- | Like what this player is playing.
+    ThumbsUp SourceId PlayerId
+  | -- | Dislike what this player is playing.
+    ThumbsDown SourceId PlayerId
+  | -- | Create a station from a name.
+    CreateStation SourceId Text (Maybe SearchCriteriaId) (Maybe Range)
+  | -- | Add what this player is playing to the favorites.
+    AddNowPlayingToFavorites PlayerId
+  | -- | Add a station to the favorites under this name.
+    AddStationToFavorites SourceId MediaId Text
+  | -- | Remove a station from the favorites.
+    RemoveFromFavorites MediaId
   deriving (Show, Eq)
 
+-- | A HEOS command; the type parameter is what its reply gives. The
+--   numbers are the sections of the HEOS CLI protocol specification.
+--
+--   Playlists and history (4.4.13, 4.4.16) are read with 'BrowseSource'
+--   and 'BrowseContainer'.
 data Command a where
-  RegisterForChangeEvents :: OnOff -> Command () -- 4.1.1
-  AccountCheck :: Command (Maybe Account) -- 4.1.2
-  AccountSignIn :: Credentials -> Command (Maybe Account) -- 4.1.3
-  AccountSignOut :: Command () -- 4.1.4
-  HeartBeat :: Command () -- 4.1.5
-  Reboot :: Command () -- 4.1.6
-  PrettifyJson :: OnOff -> Command () -- 4.1.7
-  GetPlayers :: Command [Player] -- 4.2.1
-  GetPlayerInfo :: PlayerId -> Command Player -- 4.2.2
-  GetPlayState :: PlayerId -> Command PlayState -- 4.2.3
-  SetPlayState :: PlayerId -> PlayState -> Command () -- 4.2.4
-  GetNowPlayingMedia :: PlayerId -> Command (Maybe Track) -- 4.2.5
-  GetVolume :: PlayerId -> Command Int -- 4.2.6
-  SetVolume :: PlayerId -> Int -> Command () -- 4.2.7
-  VolumeUp :: PlayerId -> Int -> Command () -- 4.2.8
-  VolumeDown :: PlayerId -> Int -> Command () -- 4.2.9
-  GetMute :: PlayerId -> Command OnOff -- 4.2.10
-  SetMute :: PlayerId -> OnOff -> Command () -- 4.2.11
-  ToggleMute :: PlayerId -> Command () -- 4.2.12
-  GetPlayMode :: PlayerId -> Command (RepeatMode, OnOff) -- 4.2.13
-  SetPlayMode :: PlayerId -> RepeatMode -> OnOff -> Command () -- 4.2.14
-  GetQueue :: PlayerId -> (Maybe Range) -> Command [QueueItem] -- 4.2.15
-  PlayQueueItem :: PlayerId -> QueueId -> Command () -- 4.2.16
-  RemoveFromQueue :: PlayerId -> [QueueId] -> Command () -- 4.2.17
-  SaveQueue :: PlayerId -> Text -> Command () -- 4.2.18
-  ClearQueue :: PlayerId -> Command () -- 4.2.19
-  MoveQueue :: PlayerId -> [QueueId] -> QueueId -> Command () -- 4.2.20
-  PlayNext :: PlayerId -> Command () -- 4.2.21
-  PlayPrevious :: PlayerId -> Command () -- 4.2.22
-  SetQuickSelect :: PlayerId -> QuickSelectId -> Command () -- 4.2.23
-  PlayQuickSelect :: PlayerId -> QuickSelectId -> Command () -- 4.2.24
-  GetQuickSelects :: PlayerId -> (Maybe QuickSelectId) -> Command () -- 4.2.25
-  CheckUpdate :: PlayerId -> Command UpdateState -- 4.2.26
-  GetGroups :: Command Envelope -- 4.3.1
-  GetGroupInfo :: GroupId -> Command Envelope -- 4.3.2
-  SetGroup :: PlayerId -> [PlayerId] -> Command () -- 4.3.3, leader and members; no members ungroups
-  GetGroupVolume :: GroupId -> Command Int -- 4.3.4
-  SetGroupVolume :: GroupId -> Int -> Command () -- 4.3.5
-  GroupVolumeUp :: GroupId -> Int -> Command () -- 4.3.6
-  GroupVolumeDown :: GroupId -> Int -> Command () -- 4.3.7
-  GetGroupMute :: GroupId -> Command OnOff -- 4.3.8
-  SetGroupMute :: GroupId -> OnOff -> Command () -- 4.3.9
-  ToggleGroupMute :: GroupId -> Command () -- 4.3.10
-  {- 4.4 Browse Commands -}
-  GetMusicSources :: Command [MusicSource] -- 4.4.1
-  GetSourceInfo :: SourceId -> Command (Maybe MusicSource) -- 4.4.2
-  BrowseSource :: SourceId -> Command Envelope -- 4.4.3
-  BrowseContainer :: SourceId -> ContainerId -> (Maybe Range) -> Command Envelope -- 4.4.4
-  GetSearchCriteria :: SourceId -> Command [SearchCriterion] -- 4.4.5
-  Search :: SourceId -> Text -> SearchCriteriaId -> (Maybe Range) -> Command [SearchResult] -- 4.4.6
-  PlayStation :: PlayerId -> SourceId -> (Maybe ContainerId) -> MediaId -> Text -> Command Envelope -- 4.4.7
-  PlayPreset :: PlayerId -> Int -> Command () -- 4.4.8
-  PlayInput :: PlayerId -> (Maybe PlayerId) -> InputName -> Command () -- 4.4.9, the Maybe is spid another speaker as source)
-  PlayUrl :: PlayerId -> Text -> Command () -- 4.4.10
-  AddContainerToQueue :: PlayerId -> SourceId -> ContainerId -> QueueMode -> Command () -- 4.4.11
-  AddTrackToQueue :: PlayerId -> SourceId -> ContainerId -> MediaId -> QueueMode -> Command () -- 4.4.12
-  -- 4.4.13 Get HEOS Playlists: done with BrowseSource / BrowseContainer
-  RenamePlaylist :: SourceId -> ContainerId -> Text -> Command () -- 4.4.14
-  DeletePlaylist :: SourceId -> ContainerId -> Command () -- 4.4.15
-  -- 4.4.16 Get HEOS History: done with BrowseSource / BrowseContainer
-  RetrieveMetadata :: SourceId -> ContainerId -> Command () -- 4.4.17
-  -- 4.4.18 Get Service Options: obsolete, left out
-  SetServiceOption :: ServiceOption -> Command () -- 4.4.19
+  -- | 4.1.1. Switch the events from the device on or off.
+  RegisterForChangeEvents :: OnOff -> Command ()
+  -- | 4.1.2. The account the device is signed in to.
+  AccountCheck :: Command (Maybe Account)
+  -- | 4.1.3. Sign in to a HEOS account.
+  AccountSignIn :: Credentials -> Command (Maybe Account)
+  -- | 4.1.4. Sign out of the HEOS account.
+  AccountSignOut :: Command ()
+  -- | 4.1.5. Do nothing; shows that the connection is alive.
+  HeartBeat :: Command ()
+  -- | 4.1.6. Restart the device.
+  Reboot :: Command ()
+  -- | 4.1.7. Switch readable formatting of the replies on or off.
+  PrettifyJson :: OnOff -> Command ()
+  -- | 4.2.1. Every player the device knows of.
+  GetPlayers :: Command [Player]
+  -- | 4.2.2. One player.
+  GetPlayerInfo :: PlayerId -> Command Player
+  -- | 4.2.3. Whether the player plays, is paused or is stopped.
+  GetPlayState :: PlayerId -> Command PlayState
+  -- | 4.2.4. Play, pause or stop.
+  SetPlayState :: PlayerId -> PlayState -> Command ()
+  -- | 4.2.5. The track that is playing; 'Nothing' when none is.
+  GetNowPlayingMedia :: PlayerId -> Command (Maybe Track)
+  -- | 4.2.6. The volume, from 0 to 100.
+  GetVolume :: PlayerId -> Command Int
+  -- | 4.2.7. Set the volume, from 0 to 100.
+  SetVolume :: PlayerId -> Int -> Command ()
+  -- | 4.2.8. Raise the volume by a step from 1 to 10.
+  VolumeUp :: PlayerId -> Int -> Command ()
+  -- | 4.2.9. Lower the volume by a step from 1 to 10.
+  VolumeDown :: PlayerId -> Int -> Command ()
+  -- | 4.2.10. Whether the player is muted.
+  GetMute :: PlayerId -> Command OnOff
+  -- | 4.2.11. Mute or unmute.
+  SetMute :: PlayerId -> OnOff -> Command ()
+  -- | 4.2.12. Switch mute to the other position.
+  ToggleMute :: PlayerId -> Command ()
+  -- | 4.2.13. The repeat mode, and whether shuffle is on.
+  GetPlayMode :: PlayerId -> Command (RepeatMode, OnOff)
+  -- | 4.2.14. Set the repeat mode and shuffle.
+  SetPlayMode :: PlayerId -> RepeatMode -> OnOff -> Command ()
+  -- | 4.2.15. The queue, or a part of it.
+  GetQueue :: PlayerId -> (Maybe Range) -> Command [QueueItem]
+  -- | 4.2.16. Play a track of the queue.
+  PlayQueueItem :: PlayerId -> QueueId -> Command ()
+  -- | 4.2.17. Remove tracks from the queue.
+  RemoveFromQueue :: PlayerId -> [QueueId] -> Command ()
+  -- | 4.2.18. Save the queue as a playlist with this name.
+  SaveQueue :: PlayerId -> Text -> Command ()
+  -- | 4.2.19. Empty the queue.
+  ClearQueue :: PlayerId -> Command ()
+  -- | 4.2.20. Move tracks of the queue to a new place.
+  MoveQueue :: PlayerId -> [QueueId] -> QueueId -> Command ()
+  -- | 4.2.21. Play the next track.
+  PlayNext :: PlayerId -> Command ()
+  -- | 4.2.22. Play the previous track.
+  PlayPrevious :: PlayerId -> Command ()
+  -- | 4.2.23. Save the current state as a quick select.
+  SetQuickSelect :: PlayerId -> QuickSelectId -> Command ()
+  -- | 4.2.24. Recall a quick select.
+  PlayQuickSelect :: PlayerId -> QuickSelectId -> Command ()
+  -- | 4.2.25. Ask for the quick selects. The reply is not read yet.
+  GetQuickSelects :: PlayerId -> (Maybe QuickSelectId) -> Command ()
+  -- | 4.2.26. Whether a firmware update is waiting.
+  CheckUpdate :: PlayerId -> Command UpdateState
+  -- | 4.3.1. Every group of players, as the device sends it.
+  GetGroups :: Command Envelope
+  -- | 4.3.2. One group, as the device sends it.
+  GetGroupInfo :: GroupId -> Command Envelope
+  -- | 4.3.3. Group players under a leader; no members ungroups.
+  SetGroup :: PlayerId -> [PlayerId] -> Command ()
+  -- | 4.3.4. The volume of a group.
+  GetGroupVolume :: GroupId -> Command Int
+  -- | 4.3.5. Set the volume of a group.
+  SetGroupVolume :: GroupId -> Int -> Command ()
+  -- | 4.3.6. Raise the volume of a group by a step.
+  GroupVolumeUp :: GroupId -> Int -> Command ()
+  -- | 4.3.7. Lower the volume of a group by a step.
+  GroupVolumeDown :: GroupId -> Int -> Command ()
+  -- | 4.3.8. Whether a group is muted.
+  GetGroupMute :: GroupId -> Command OnOff
+  -- | 4.3.9. Mute or unmute a group.
+  SetGroupMute :: GroupId -> OnOff -> Command ()
+  -- | 4.3.10. Switch the mute of a group to the other position.
+  ToggleGroupMute :: GroupId -> Command ()
+  -- | 4.4.1. Every music source.
+  GetMusicSources :: Command [MusicSource]
+  -- | 4.4.2. One music source.
+  GetSourceInfo :: SourceId -> Command (Maybe MusicSource)
+  -- | 4.4.3. What a source holds, as the device sends it.
+  BrowseSource :: SourceId -> Command Envelope
+  -- | 4.4.4. What a container holds, as the device sends it.
+  BrowseContainer :: SourceId -> ContainerId -> (Maybe Range) -> Command Envelope
+  -- | 4.4.5. The ways a source can be searched.
+  GetSearchCriteria :: SourceId -> Command [SearchCriterion]
+  -- | 4.4.6. Search a source for a text.
+  Search :: SourceId -> Text -> SearchCriteriaId -> (Maybe Range) -> Command [SearchResult]
+  -- | 4.4.7. Play a station.
+  PlayStation :: PlayerId -> SourceId -> (Maybe ContainerId) -> MediaId -> Text -> Command Envelope
+  -- | 4.4.8. Play a favorite by its number.
+  PlayPreset :: PlayerId -> Int -> Command ()
+  -- | 4.4.9. Play an input. The optional player is another speaker
+  --   whose input to play.
+  PlayInput :: PlayerId -> (Maybe PlayerId) -> InputName -> Command ()
+  -- | 4.4.10. Play a stream by its address.
+  PlayUrl :: PlayerId -> Text -> Command ()
+  -- | 4.4.11. Add a container to the queue.
+  AddContainerToQueue :: PlayerId -> SourceId -> ContainerId -> QueueMode -> Command ()
+  -- | 4.4.12. Add a track to the queue.
+  AddTrackToQueue :: PlayerId -> SourceId -> ContainerId -> MediaId -> QueueMode -> Command ()
+  -- | 4.4.14. Rename a playlist.
+  RenamePlaylist :: SourceId -> ContainerId -> Text -> Command ()
+  -- | 4.4.15. Delete a playlist.
+  DeletePlaylist :: SourceId -> ContainerId -> Command ()
+  -- | 4.4.17. Ask for the metadata of an album.
+  RetrieveMetadata :: SourceId -> ContainerId -> Command ()
+  -- | 4.4.19. Ask a music service to do something with an item.
+  SetServiceOption :: ServiceOption -> Command ()
 
--- A GADT cannot take a deriving clause: each constructor fixes the
--- parameter differently, so the instance is asked for standalone.
 deriving stock instance Show (Command a)
 
--- | What to take out of the reply, by command. The type of each
---   constructor says what comes back; this is where it comes from: the
---   payload, a key of the message, or nothing at all. A reply that does not
---   fit is a 'Unreadable'.
+-- | Read the reply to a command into the type the command promises;
+--   'Unreadable' when the reply does not fit.
 decodeReply :: Envelope -> Command a -> Either CommandError a
 decodeReply env = \case
-  -- 4.1 system
   RegisterForChangeEvents{} -> pure ()
   AccountCheck -> pure . getAccount $ env
   AccountSignIn{} -> pure . getAccount $ env
@@ -140,12 +232,10 @@ decodeReply env = \case
   HeartBeat -> pure ()
   Reboot -> pure ()
   PrettifyJson{} -> pure ()
-  -- 4.2 player
   GetPlayers -> decodePayload env
   GetPlayerInfo{} -> decodePayload env
   GetPlayState{} -> fromMessage "state" fromParam env
   SetPlayState{} -> pure ()
-  -- the payload describes a track only while one is loaded: anything else is "nothing plays"
   GetNowPlayingMedia{} -> pure (env.payload >>= parseMaybe parseJSON)
   GetVolume{} -> fromMessage "level" readText env
   SetVolume{} -> pure ()
@@ -170,7 +260,6 @@ decodeReply env = \case
   CheckUpdate{} -> do
     fields <- decodePayload @(Map Text Text) env
     inPayload "update" (Map.lookup "update" fields >>= parseUpdateState)
-  -- 4.3 groups
   GetGroups -> pure env
   GetGroupInfo{} -> pure env
   SetGroup{} -> pure ()
@@ -181,7 +270,6 @@ decodeReply env = \case
   GetGroupMute{} -> fromMessage "state" fromParam env
   SetGroupMute{} -> pure ()
   ToggleGroupMute{} -> pure ()
-  -- 4.4 browse
   GetMusicSources -> decodePayload env
   GetSourceInfo{} -> decodePayload env
   BrowseSource{} -> pure env
@@ -203,10 +291,23 @@ decodeReply env = \case
   readText = readMaybe . T.unpack
   inPayload key = maybe (Left . Unreadable $ "no " <> key <> " in payload") Right
 
--- Convert all existing HEOS commands with arguments to an intermediate data representation for further rendering
+-- | The bytes to send for a command, with the line ending. Takes the
+--   sequence number that the device echoes in its reply.
+--
+-- > renderCommand 7 (SetVolume (PlayerId 1) 15)
+-- >   == "heos://player/set_volume?pid=1&level=15&SEQUENCE=7\r\n"
+renderCommand :: Int -> Command a -> ByteString
+renderCommand seqNo cmd =
+  encodeUtf8 (renderCommandUrl ("heos://" <> path) (pairs <> ["SEQUENCE" .= seqNo]) <> "\r\n")
+ where
+  (path, pairs) = commandParts cmd
+
+-- | The path of a command and its parameters.
+--
+-- > commandParts (SetVolume (PlayerId 1) 15)
+-- >   -- ("player/set_volume", pid=1, level=15)
 commandParts :: Command a -> (Text, [UrlPair])
 commandParts = \case
-  -- System commands
   RegisterForChangeEvents onOff -> ("system/register_for_change_events", ["enable" .= onOff])
   AccountCheck -> ("system/check_account", [])
   AccountSignIn (Credentials un pw) -> ("system/sign_in", ["un" .= un, "pw" .= pw])
@@ -214,7 +315,6 @@ commandParts = \case
   HeartBeat -> ("system/heart_beat", [])
   Reboot -> ("system/reboot", [])
   PrettifyJson onOff -> ("system/prettify_json_response", ["enable" .= onOff])
-  -- Player commands
   GetPlayers -> ("player/get_players", [])
   GetPlayerInfo p -> ("player/get_player_info", [pid p])
   GetPlayState p -> ("player/get_play_state", [pid p])
@@ -241,7 +341,6 @@ commandParts = \case
   PlayQuickSelect p qsid -> ("player/play_quickselect", [pid p, "id" .= qsid])
   GetQuickSelects p qsid -> ("player/get_quickselects", [pid p] <> ("id" .=? qsid))
   CheckUpdate p -> ("player/check_update", [pid p])
-  -- Group commands
   GetGroups -> ("group/get_groups", [])
   GetGroupInfo g -> ("group/get_group_info", [gid g])
   SetGroup leader members -> ("group/set_group", ["pid" .= (leader : members)])
@@ -252,7 +351,6 @@ commandParts = \case
   GetGroupMute g -> ("group/get_mute", [gid g])
   SetGroupMute g onOff -> ("group/set_mute", [gid g, "state" .= onOff])
   ToggleGroupMute g -> ("group/toggle_mute", [gid g])
-  -- Browse commands
   GetMusicSources -> ("browse/get_music_sources", [])
   GetSourceInfo s -> ("browse/get_source_info", [sid s])
   BrowseSource s -> ("browse/browse", [sid s])
@@ -273,7 +371,7 @@ commandParts = \case
   RetrieveMetadata s c -> ("browse/retrieve_metadata", [sid s, cid c])
   SetServiceOption opt -> ("browse/set_service_option", serviceOptionParams opt)
 
--- | Parameters of 4.4.19, in the order the spec examples use.
+-- The parameters of 4.4.19, in the order of the specification's examples.
 serviceOptionParams :: ServiceOption -> [UrlPair]
 serviceOptionParams = \case
   AddTrackToLibrary s m -> [sid s, option 1, mid m]
@@ -292,7 +390,6 @@ serviceOptionParams = \case
   AddStationToFavorites s m name -> [sid s, option 19, mid m, "name" .= name]
   RemoveFromFavorites m -> [option 20, mid m]
 
--- HELPERS --
 option :: Int -> UrlPair
 option n = "option" .= n
 
@@ -310,10 +407,3 @@ gid g = "gid" .= g
 
 mid :: MediaId -> UrlPair
 mid m = "mid" .= m
-
--- | Convert Sequence + Command to HEOS-style URL-encoded String
-renderCommand :: Int -> Command a -> ByteString
-renderCommand seqNo cmd =
-  encodeUtf8 (renderCommandUrl ("heos://" <> path) (pairs <> ["SEQUENCE" .= seqNo]) <> "\r\n")
- where
-  (path, pairs) = commandParts cmd

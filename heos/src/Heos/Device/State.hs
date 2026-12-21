@@ -1,9 +1,19 @@
+-- |
+-- Module      : Heos.Device.State
+-- Description : Reading the state of a device and keeping it current
+-- Copyright   : (c) 2026 Cybervoid
+-- License     : MIT
+-- Maintainer  : cybervoid@shenshin.nl
+-- Stability   : experimental
+--
+-- The state is read once when the connection opens, and then follows
+-- the events the device sends.
 module Heos.Device.State (
-  Catalogue (..),
-  DeviceState (..),
-  LiveState (..),
-  eventTracker,
   initialize,
+  eventTracker,
+  DeviceState (..),
+  Catalogue (..),
+  LiveState (..),
 ) where
 
 import Control.Monad (forM, forever)
@@ -31,7 +41,9 @@ import Heos.Url (lookupParam, renderUrlParams)
 import Text.Read (readMaybe)
 import UnliftIO (TChan, TVar, atomically, displayException, handle, modifyTVar', readTChan, throwIO, try)
 
--- | Everything known about the device, in one cell; 'eventTracker' keeps it current.
+-- | Read everything about the device: its players, sources and
+--   account, and what it is doing now. Signs in with the account of
+--   the parameters when the device is signed out.
 initialize :: HeosM DeviceState
 initialize = do
   _ <- sendEventCommand (RegisterForChangeEvents Off)
@@ -40,6 +52,7 @@ initialize = do
   _ <- sendEventCommand (RegisterForChangeEvents On)
   pure DeviceState{catalogue, live}
 
+-- Reads what the device is: account, players, sources and how to search them.
 getCatalogue :: HeosM Catalogue
 getCatalogue = do
   account <- sendCommand AccountCheck >>= maybe signIn (pure . Just)
@@ -50,6 +63,7 @@ getCatalogue = do
   criteria <- fromList <$> forM sources (\ms -> (ms.sid,) <$> sendCommand (GetSearchCriteria ms.sid))
   pure Catalogue{sources, players, criteria, account, player}
 
+-- Reads what the device is doing: track, volume, mute, play state.
 getLiveState :: HeosM LiveState
 getLiveState = do
   pid <- getPlayerId
@@ -59,6 +73,8 @@ getLiveState = do
   playState <- sendCommand (GetPlayState pid)
   pure LiveState{nowPlaying, volume, muted, playState}
 
+-- Signs in with the account of the parameters, if one is given. A refusal
+-- is logged and gives Nothing.
 signIn :: HeosM (Maybe Account)
 signIn =
   asks (.params.account) >>= \case
@@ -69,6 +85,8 @@ signIn =
         Left (Refused eid msg) -> Nothing <$ logMsg Warn ("Sign-in refused: " <> show (eid, msg) <> ", streaming is off")
         Left other -> throwIO other
 
+-- | Keep the state current: read events from the channel forever and
+--   write what they change into the state.
 eventTracker :: TChan HeosEvent -> TVar DeviceState -> HeosM Void
 eventTracker chan state =
   forever $
@@ -92,18 +110,11 @@ eventTracker chan state =
       _ -> noted event
  where
   update = atomically . modifyTVar' state
-  -- Every event but progress: that one comes every second and would bury the rest.
   noted (HeosEvent name p) = logMsg Debug ("Event " <> unpack name <> " " <> unpack (renderUrlParams p))
-
-  -- A value the tracker cannot read is not a reason to guess: the state
-  -- keeps the old one, and the log says why it did not change.
   readable :: String -> Maybe a -> (a -> HeosM ()) -> HeosM ()
   readable what value act = maybe (logMsg Warn ("Event without a readable " <> what <> ", the state is kept")) act value
-
   skipped :: String -> CommandError -> HeosM ()
   skipped what e = logMsg Warn (what <> ": " <> displayException e)
-
-  -- A failed re-read keeps the old catalogue; the link is not dropped for it.
   refreshCatalogue =
     handle (skipped "Catalogue") $
       getCatalogue >>= \catalogue -> update $ \s -> s{catalogue}
