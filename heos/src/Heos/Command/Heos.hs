@@ -94,7 +94,9 @@ data ServiceOption
   deriving (Show, Eq)
 
 -- | A HEOS command; the type parameter is what its reply gives. The
---   numbers are the sections of the HEOS CLI protocol specification.
+--   numbers are the sections of the
+--   <https://rn.dmglobal.com/usmodel/HEOS_CLI_ProtocolSpecification-Version-1.17.pdf HEOS CLI protocol specification>,
+--   version 1.17.
 --
 --   Playlists and history (4.4.13, 4.4.16) are read with 'BrowseSource'
 --   and 'BrowseContainer'.

@@ -80,6 +80,9 @@ GHC 9.12.
 Developed against a Marantz MODEL 60n. Other HEOS devices speak the same
 protocol and should work; they are not tested.
 
+The commands follow version 1.17 of the
+[HEOS CLI protocol specification](https://rn.dmglobal.com/usmodel/HEOS_CLI_ProtocolSpecification-Version-1.17.pdf).
+
 This is an unofficial library. HEOS, Denon and Marantz are trademarks of their
 owners.
 
