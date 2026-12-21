@@ -11,15 +11,14 @@ import Data.Yaml (decodeFileEither, prettyPrintParseException)
 import Heos (
   DeviceParams (..),
   HeosParams (..),
-  HeosToolSettings (..),
   Logger (..),
   Severity (..),
-  defaultMcpSettings,
   defaultParams,
   newLogger,
   toMicros,
  )
 
+import Heos.Mcp (HeosToolSettings (..), defaultMcpSettings)
 import MCP.Server (HttpConfig (..), defaultHttpConfig)
 import System.Directory (XdgDirectory (XdgConfig), doesFileExist, getXdgDirectory)
 import System.Exit (die)

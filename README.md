@@ -18,14 +18,20 @@ can turn it on, pick a source, set the volume and play music.
 - **MCP server**: a small set of tools an agent can call without knowing
   anything about HEOS.
 
+## Layout
+
+- [heos/](heos/): the library that speaks to the device. It knows nothing
+  about MCP and can be used on its own.
+- [heosd/](heosd/): the daemon and its MCP tools, built on the library.
+
 ## Building
 
 Requires GHC 9.12 and cabal 3.14 or newer (both available via
 [GHCup](https://www.haskell.org/ghcup/)).
 
 ```sh
-cabal build
-cabal test
+cabal build all
+cabal test all
 ```
 
 ## License

@@ -1,0 +1,111 @@
+cabal-version:      3.12
+name:               heosd
+version:            0.0.1
+synopsis:           A daemon that lets an AI agent play music on a HEOS device
+description:
+    Exposes a Denon or Marantz receiver as an MCP server: a small set of
+    tools an agent can call without knowing anything about HEOS. Built on
+    the @heos@ library.
+license:            MIT
+license-file:       LICENSE
+author:             Cybervoid
+maintainer:         cybervoid@shenshin.nl
+category:           Network, Sound
+build-type:         Simple
+
+source-repository head
+    type:     git
+    location: https://github.com/cybervoid0/heosd.git
+    subdir:   heosd
+
+common warnings
+    ghc-options:  -Wall
+                  -Wcompat
+                  -Wincomplete-record-updates
+                  -Wincomplete-uni-patterns
+                  -Wpartial-fields
+                  -Wredundant-constraints
+                  -Wmissing-home-modules
+
+common defaults
+    import:             warnings
+    default-language:   GHC2024
+    default-extensions: TypeFamilies
+                        DerivingStrategies
+                        -- using brackets for Text and ByteString's
+                        OverloadedStrings
+                        -- \case ->
+                        LambdaCase
+                        -- record.field
+                        OverloadedRecordDot
+                        -- allows using same field names in different records
+                        DuplicateRecordFields
+                        -- turns off laziness on records
+                        StrictData
+                        -- allows holes in signatures: func :: Int -> _
+                        PartialTypeSignatures
+                        -- (1; 3; 5) -> _
+                        OrPatterns
+    build-depends:      base ^>=4.21.0.0
+
+-- The MCP tools: what an agent sees and what each call does. A library so
+-- that both the daemon and the tests can import it.
+library
+    import:           defaults
+    hs-source-dirs:   src
+    exposed-modules:  Heos.Mcp
+    build-depends:    heos
+                    , text
+                    , mtl
+                    , mcp-server
+
+executable heosd
+    import:           defaults
+    hs-source-dirs:   app
+    main-is:          Main.hs
+    other-modules:    Remote
+                      Config
+                      Settings
+                      Server
+    build-depends:    heos
+                    , heosd
+                    , stm
+                    , async
+                    , text
+                    , aeson
+                    , yaml
+                    , filepath
+                    , retry
+                    , directory
+                    , iproute
+                    , mcp-server
+    ghc-options:      -threaded -rtsopts
+
+test-suite heosd-test
+    import:           defaults
+    type:             exitcode-stdio-1.0
+    -- The fake device and the fake amplifier are the library's test
+    -- helpers; they are shared, not copied.
+    hs-source-dirs:   test
+                      ../heos/test
+    main-is:          Main.hs
+    other-modules:    Heos.McpSpec
+                      Heos.FakeDevice
+                      Heos.FakeAmp
+    build-tool-depends: hspec-discover:hspec-discover
+    build-depends:    heos
+                    , heosd
+                    , text
+                    , bytestring
+                    , network
+                    , stm
+                    , async
+                    , retry
+                    , hspec
+                    , QuickCheck
+                    , directory
+                    , filepath
+                    , aeson
+                    , containers
+                    , mcp-server
+                    , mtl

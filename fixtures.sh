@@ -3,7 +3,7 @@ set -eu
 
 HOST=Marantz-MODEL-60n.local
 PORT=1255
-OUT=test/fixtures/streams
+OUT=heos/test/fixtures/streams
 PID=-1245882071
 
 #mkdir -p "$OUT"
