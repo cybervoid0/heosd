@@ -5,24 +5,24 @@ synopsis:           Control Denon and Marantz devices over the HEOS CLI protocol
 description:
     A client for the HEOS CLI protocol, the network control protocol of
     Denon and Marantz receivers, amplifiers and speakers.
-    .
+
     * finds devices on the local network over SSDP;
-    .
+
     * keeps one long-lived connection, with heartbeats and automatic
       reconnect;
-    .
+
     * every HEOS command is a typed Haskell value;
-    .
+
     * device events (volume, playback, queue) keep a live view of the
       device's state;
-    .
+
     * a second connection speaks the receiver's own control protocol for
       power.
-    .
+
     Start with the module "Heos": it re-exports what an application needs.
     The other modules are exposed for those who need the lower layers, and
     may change between minor versions.
-    .
+
     This is an unofficial library. HEOS, Denon and Marantz are trademarks of
     their owners.
 
@@ -32,7 +32,7 @@ author:             Cybervoid
 maintainer:         cybervoid@shenshin.nl
 copyright:          (c) 2026 Cybervoid
 category:           Network, Sound
-homepage:           https://github.com/cybervoid0/heosd
+homepage:           https://github.com/cybervoid0/heosd/tree/main/heos
 bug-reports:        https://github.com/cybervoid0/heosd/issues
 build-type:         Simple
 tested-with:        GHC ==9.12.2
