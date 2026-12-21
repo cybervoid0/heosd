@@ -36,6 +36,8 @@ module Heos.Operations (
   enqueue,
   showQueue,
   clearQueue,
+  queueRemoveAt,
+  jumpToItem,
 
   -- * Power
   getPower,
@@ -214,6 +216,12 @@ showQueue = forPlayer (`GetQueue` Nothing)
 -- | Empty the queue.
 clearQueue :: DeviceM ()
 clearQueue = voidForPlayer ClearQueue
+
+jumpToItem :: Int -> DeviceM ()
+jumpToItem qid = voidForPlayer (`PlayQueueItem` QueueId qid)
+
+queueRemoveAt :: [Int] -> DeviceM ()
+queueRemoveAt qids = voidForPlayer (`RemoveFromQueue` (QueueId <$> qids))
 
 -- * Power
 

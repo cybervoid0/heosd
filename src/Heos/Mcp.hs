@@ -48,7 +48,7 @@ import Text.Read (readMaybe)
 --   arguments; a Maybe field is optional.
 data HeosTool
   = HeosStatus
-  | HeosQueue
+  | HeosQueue {change :: Maybe QueueAction, numbers :: Maybe [Int]}
   | HeosPlayMusic {query :: Text, kind :: Maybe Kind, mode :: Maybe Mode}
   | HeosPlayFound {ids :: [Text], mode :: Maybe Mode}
   | HeosSearch {query :: Text, kind :: Maybe Kind}
@@ -69,6 +69,17 @@ data Mode = Replace | PlayNext | Append deriving (Show, Eq)
 
 -- | What to do with the playback.
 data Transport = Play | Pause | Next | Previous deriving (Show, Eq)
+
+data QueueAction = Jump | Remove | Clear deriving (Show, Eq) -- то, что видит агент
+data QueueEdit = JumpTo Int | RemoveAt [Int] | ClearAll -- то, с чем работает код
+queueEdit :: Maybe QueueAction -> Maybe [Int] -> Either Text (Maybe QueueEdit)
+queueEdit mbAction mbNums = case (mbAction, fromMaybe [] mbNums) of
+  (Nothing, _) -> Right Nothing
+  (Just Clear, _) -> Right (Just ClearAll)
+  (Just Jump, [n]) -> Right (Just (JumpTo n))
+  (Just Jump, _) -> Left "jump takes exactly one number, such as [4]."
+  (Just Remove, []) -> Left "Give numbers: the tracks' numbers as heos_queue shows them."
+  (Just Remove, ns) -> Right (Just (RemoveAt ns))
 
 data HeosToolSettings = HeosToolSettings
   { maxVolume :: Int
@@ -105,7 +116,7 @@ serverInfo =
 descriptions :: [(String, String)]
 descriptions =
   [ ("HeosStatus", "What is playing, whether it is paused or muted, and the volume. Answers at once.")
-  , ("HeosQueue", "What comes next: the track playing now, its place in the queue, and up to 10 tracks after it. For when the user asks what is next or whether something was added.")
+  , ("HeosQueue", "What comes next: the track playing now, its place in the queue, and up to 10 tracks after it. For when the user asks what is next or whether something was added. With change, edits the queue instead: jump to a track, remove some, or clear it all.")
   , ("HeosPlayMusic", "Find music and play it in one call; the best match is used. Prefer this to heos_search when the user just wants to hear something. With replace it answers only when the music has started, which takes up to 15 seconds if the amplifier was off: \"Playing\" means it plays, no need to check heos_status. The answer says how long the sound took. \"Queued, but playback has not started\" means it did not start in 25 seconds: tell the user, do not repeat the call.")
   , ("HeosPlayFound", "Play exactly what heos_search listed, by the ids at the ends of its lines. Searches nothing. Several ids, such as two albums, play one after another in the order given. With replace it answers only when the music has started, the same as heos_play_music, and names the track that began.")
   , ("HeosSearch", "Only find music, without playing it: up to 10 matches, one per line. Each line ends with its id in brackets; give that id to heos_play_found to play that very match. For when the user wants to choose.")
@@ -115,6 +126,8 @@ descriptions =
   , ("ids", "Ids from heos_search: the text inside the last brackets of a line, without the brackets, such as 10:LIBALBUM-58990510. In the order they should play")
   , ("kind", "What the query names. Default: track. With artist, playing means their most popular tracks")
   , ("mode", "replace clears the queue and plays at once (default); play_next plays after the current track; append adds to the end of the queue")
+  , ("change", "jump plays the track with that number; remove takes it out of the queue; clear empties the queue. Leave out to just see the queue")
+  , ("numbers", "Track numbers as heos_queue shows them. jump takes one, such as [4]. remove takes one or several: give them all in one call, such as [6, 7], because after a remove the numbers shift")
   , ("action", "play resumes, pause pauses, next skips forward, previous goes back")
   , ("level", "Exact volume, 0 to 100. Wins over delta")
   , ("delta", "Change from the current volume: -5 is a bit quieter, 5 a bit louder")
@@ -141,10 +154,15 @@ handleTool logger settings getDevice _ tool = logging onDevice `catches` failure
         , mutedNote muted
         , Just (volumeLine volume Nothing)
         ]
-    HeosQueue -> do
-      playing <- getNowPlaying
-      queue <- showQueue
-      pure . done $ queueText ((.qid) <$> playing) queue
+    HeosQueue mbAction mbNum -> case queueEdit mbAction mbNum of
+      Left errTxt -> pure . toolError $ errTxt
+      Right Nothing -> do
+        playing <- getNowPlaying
+        queue <- showQueue
+        pure . done $ queueText ((.qid) <$> playing) queue
+      Right (Just (JumpTo n)) -> jumpToItem n >> pure (done ("Jumped to track " <> T.show n <> "."))
+      Right (Just (RemoveAt ns)) -> queueRemoveAt ns >> pure (done ("Removed " <> T.show (length ns) <> " track(s) from queue."))
+      Right (Just ClearAll) -> clearQueue >> pure (done "Queue is now empty.")
     HeosPlayMusic{query, kind, mode} ->
       let placing = fromMaybe Replace mode
        in withSource kind $ \sid scid -> do

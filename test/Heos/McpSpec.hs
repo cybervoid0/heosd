@@ -134,6 +134,9 @@ spec = describe "Heos.Mcp" $ do
       defs <- listed
       [d.toolDefinitionName | d <- defs, T.length d.toolDefinitionDescription < 20] `shouldBe` []
 
+    -- An argument missing from 'descriptions' is not left bare: the
+    -- library puts the argument's own name there ("numbers" for numbers),
+    -- which tells the agent nothing.
     it "every argument has a description" $ do
       defs <- listed
       let undescribed =
@@ -141,7 +144,7 @@ spec = describe "Heos.Mcp" $ do
             | d <- defs
             , Just (Object ps) <- [field "properties" (toJSON d.toolDefinitionInputSchema)]
             , (arg, p) <- KM.toList ps
-            , field "description" p == Nothing
+            , field "description" p `elem` [Nothing, Just (toJSON (Key.toText arg))]
             ]
       undescribed `shouldBe` []
 
@@ -211,7 +214,7 @@ spec = describe "Heos.Mcp" $ do
   describe "heos_queue" $ do
     it "says which track plays, then the next ten, and how many more" $ do
       reply <- queued
-      (result, cmds) <- withLive reply (playingTrack 2 >=> call HeosQueue)
+      (result, cmds) <- withLive reply (playingTrack 2 >=> call (HeosQueue Nothing Nothing))
       let lines' = T.lines (said result)
       take 2 lines'
         `shouldBe` [ "Track 2 of 75 is playing: Facing East by Thievery Corporation, from The Richest Man In Babylon."
@@ -222,7 +225,7 @@ spec = describe "Heos.Mcp" $ do
 
     it "near the end, lists what is left and no more" $ do
       reply <- queued
-      (result, _) <- withLive reply (playingTrack 74 >=> call HeosQueue)
+      (result, _) <- withLive reply (playingTrack 74 >=> call (HeosQueue Nothing Nothing))
       T.lines (said result)
         `shouldBe` [ "Track 74 of 75 is playing: Rise (Reprise) by Nightmares on Wax, from Smokers Delight."
                    , "75. Gambia Via Vagator Beach by Nightmares on Wax, from Smokers Delight"
@@ -232,7 +235,7 @@ spec = describe "Heos.Mcp" $ do
     -- station): the queue is listed from its start.
     it "with nothing from the queue playing, lists it from the start" $ do
       reply <- queued
-      (result, _) <- withLive reply (call HeosQueue)
+      (result, _) <- withLive reply (call (HeosQueue Nothing Nothing))
       let lines' = T.lines (said result)
       take 2 lines'
         `shouldBe` [ "75 tracks in the queue, none of them playing."
@@ -242,9 +245,57 @@ spec = describe "Heos.Mcp" $ do
 
     it "says when the queue is empty" $ do
       let empty = scripted [("player/get_queue", "{\"heos\": {\"command\": \"player/get_queue\", \"result\": \"success\", \"message\": \"pid=1\"}, \"payload\": []}\r\n")]
-      (result, _) <- withLive empty (call HeosQueue)
+      (result, _) <- withLive empty (call (HeosQueue Nothing Nothing))
       result.toolResultIsError `shouldBe` False
       said result `shouldBe` "The queue is empty."
+
+    it "jump plays the track with the number given" $ do
+      (result, cmds) <- withLive replyTo (\d -> callJson d "heos_queue" [("change", "jump"), ("numbers", toJSON [5 :: Int])])
+      fmap said result `shouldBe` Right "Jumped to track 5."
+      sent cmds `shouldBe` [("player/play_queue", "pid=1&qid=5")]
+
+    it "remove takes the track with the number given out of the queue" $ do
+      (result, cmds) <- withLive replyTo (\d -> callJson d "heos_queue" [("change", "remove"), ("numbers", toJSON [3 :: Int])])
+      fmap said result `shouldBe` Right "Removed 1 track(s) from queue."
+      sent cmds `shouldBe` [("player/remove_from_queue", "pid=1&qid=3")]
+
+    -- One command for all of them: removed one by one, the numbers would
+    -- shift after the first and the second would hit the wrong track.
+    it "remove takes several numbers out in one command" $ do
+      (result, cmds) <- withLive replyTo (\d -> callJson d "heos_queue" [("change", "remove"), ("numbers", toJSON [6, 7 :: Int])])
+      fmap said result `shouldBe` Right "Removed 2 track(s) from queue."
+      sent cmds `shouldBe` [("player/remove_from_queue", "pid=1&qid=6,7")]
+
+    it "jump with several numbers is a tool error, and the device hears nothing" $ do
+      (result, cmds) <- withLive replyTo (\d -> callJson d "heos_queue" [("change", "jump"), ("numbers", toJSON [4, 5 :: Int])])
+      fmap (.toolResultIsError) result `shouldBe` Right True
+      sent cmds `shouldBe` []
+
+    it "remove with an empty list is a tool error too" $ do
+      (result, cmds) <- withLive replyTo (\d -> callJson d "heos_queue" [("change", "remove"), ("numbers", toJSON ([] :: [Int]))])
+      fmap (.toolResultIsError) result `shouldBe` Right True
+      sent cmds `shouldBe` []
+
+    it "clear empties the queue and needs no number" $ do
+      (result, cmds) <- withLive replyTo (\d -> callJson d "heos_queue" [("change", "clear")])
+      fmap said result `shouldBe` Right "Queue is now empty."
+      sent cmds `shouldBe` [("player/clear_queue", "pid=1")]
+
+    it "jump or remove without a number is a tool error, and the device hears nothing" $ do
+      (result, cmds) <- withLive replyTo (\d -> callJson d "heos_queue" [("change", "remove")])
+      fmap (.toolResultIsError) result `shouldBe` Right True
+      sent cmds `shouldBe` []
+
+    it "a number alone changes nothing: the queue is listed" $ do
+      reply <- queued
+      (result, cmds) <- withLive reply (\d -> callJson d "heos_queue" [("numbers", toJSON [3 :: Int])])
+      fmap (.toolResultIsError) result `shouldBe` Right False
+      sent cmds `shouldBe` [("player/get_queue", "pid=1")]
+
+    it "a number the device does not have comes back as its refusal" $ do
+      let refusing = scripted [("player/play_queue", failReply "player/play_queue" "eid=9&text=Parameter out of range")]
+      (result, _) <- withLive refusing (\d -> callJson d "heos_queue" [("change", "jump"), ("numbers", toJSON [99 :: Int])])
+      fmap (.toolResultIsError) result `shouldBe` Right True
 
   describe "heos_play_music" $ do
     it "searches, replaces the queue with the best match and says what plays" $ do

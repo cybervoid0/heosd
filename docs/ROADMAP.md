@@ -1345,7 +1345,7 @@ FakeDevice: событие `state=play` через 0,2 с — ответ «Playi
 
 #### 4 · Менять очередь
 
-- [ ] сделано
+- [x] сделано
 
 `heos_queue` получает `action` — `jump` (`play_queue`), `remove`
 (`remove_from_queue`), `clear` (`clear_queue`) — и `number`, номер в том
