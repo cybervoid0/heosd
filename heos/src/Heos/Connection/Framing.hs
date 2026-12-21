@@ -82,6 +82,9 @@ readLines lineEnd chunkLength maxLineLen sock route = go emptyPending
     chunk <- liftIO $ recv sock chunkLength
     when (BS.null chunk) $ throwIO ConnectionLost
     let (complete, pending') = feedChunk lineEnd pending chunk
-    forM_ complete route
+    forM_ complete $ \line -> do
+      when (BS.length line > maxLineLen) $
+        throwIO LineTooLong
+      route line
     when (pending'.size > maxLineLen) $ throwIO LineTooLong
     go pending'

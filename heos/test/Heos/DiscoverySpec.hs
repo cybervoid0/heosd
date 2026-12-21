@@ -77,8 +77,30 @@ foreignReply =
 
 spec :: Spec
 spec = do
+  requestSpec
   filterSpec
   collectSpec
+
+-- The search request is plain text, one header per line. The device type
+-- goes into ST as it is, without quotes: a device compares the value with
+-- its own type, and "urn:..." in quotes is a different string.
+requestSpec :: Spec
+requestSpec = describe "mSearchData" $ do
+  it "asks for the HEOS device type, without quotes" $
+    BS.lines mSearchData `shouldContain` ["ST: urn:schemas-denon-com:device:ACT-Denon:1\r"]
+
+  it "is a whole M-SEARCH request" $
+    mSearchData
+      `shouldBe` BS.intercalate
+        "\r\n"
+        [ "M-SEARCH * HTTP/1.1"
+        , "HOST: 239.255.255.250:1900"
+        , "MAN: \"ssdp:discover\""
+        , "MX: 1"
+        , "ST: urn:schemas-denon-com:device:ACT-Denon:1"
+        , ""
+        , ""
+        ]
 
 filterSpec :: Spec
 filterSpec = describe "filterDatagrams" $ do

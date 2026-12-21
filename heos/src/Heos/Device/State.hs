@@ -27,7 +27,7 @@ import Heos.Connection.Heos (getPlayerId, sendCommand, sendEventCommand)
 import Heos.Connection.Heos.Types (HeosEnv (..), HeosM)
 import Heos.Device.Parameters (HeosParams (..))
 import Heos.Device.Types (Catalogue (..), DeviceState (..), LiveState (..))
-import Heos.Envelope.Heos (HeosEvent (..))
+import Heos.Envelope.Heos (HeosEvent (..), eventPid)
 import Heos.Error (CommandError (..), ConnectionError (..))
 import Heos.Logger (Severity (..), logMsg)
 import Heos.ToParam (fromParam)
@@ -90,24 +90,30 @@ signIn =
 eventTracker :: TChan HeosEvent -> TVar DeviceState -> HeosM Void
 eventTracker chan state =
   forever $
-    atomically (readTChan chan) >>= \event@(HeosEvent name p) -> case name of
-      "player_volume_changed" -> do
-        noted event
-        readable "level" (lookupParam "level" p >>= readMaybe . unpack) $ \volume -> update $ \s -> s{live = s.live{volume}}
-        readable "mute" (lookupParam "mute" p >>= fromParam) $ \muted -> update $ \s -> s{live = s.live{muted}}
-      "player_state_changed" -> do
-        noted event
-        readable "state" (lookupParam "state" p >>= fromParam) $ \playState -> update $ \s -> s{live = s.live{playState}}
-      "player_now_playing_changed" -> do
-        pid <- getPlayerId
-        noted event
-        handle (skipped "Now playing") $ do
-          nowPlaying <- sendCommand (GetNowPlayingMedia pid)
-          update $ \s -> s{live = s.live{nowPlaying}}
-      "player_now_playing_progress" -> pure ()
-      "user_changed" -> noted event >> refreshCatalogue
-      "sources_changed" -> noted event >> refreshCatalogue
-      _ -> noted event
+    atomically (readTChan chan) >>= \event@(HeosEvent name p) -> do
+      pid <- getPlayerId
+      let isOurEvent = maybe True (== pid) (eventPid event)
+      case name of
+        -- always check (doesn't have PID in events)
+        "user_changed" -> noted event >> refreshCatalogue
+        "sources_changed" -> noted event >> refreshCatalogue
+        -- skip events from other players
+        _ | not isOurEvent -> pure ()
+        -- guaranteed to be our events
+        "player_volume_changed" -> do
+          noted event
+          readable "level" (lookupParam "level" p >>= readMaybe . unpack) $ \volume -> update $ \s -> s{live = s.live{volume}}
+          readable "mute" (lookupParam "mute" p >>= fromParam) $ \muted -> update $ \s -> s{live = s.live{muted}}
+        "player_state_changed" -> do
+          noted event
+          readable "state" (lookupParam "state" p >>= fromParam) $ \playState -> update $ \s -> s{live = s.live{playState}}
+        "player_now_playing_changed" -> do
+          noted event
+          handle (skipped "Now playing") $ do
+            nowPlaying <- sendCommand (GetNowPlayingMedia pid)
+            update $ \s -> s{live = s.live{nowPlaying}}
+        "player_now_playing_progress" -> pure ()
+        _ -> noted event
  where
   update = atomically . modifyTVar' state
   noted (HeosEvent name p) = logMsg Debug ("Event " <> unpack name <> " " <> unpack (renderUrlParams p))

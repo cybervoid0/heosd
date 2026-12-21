@@ -15,6 +15,7 @@ module Heos.Discovery (
   -- * The steps of the search
   Datagram,
   DiscoveryResult,
+  mSearchData,
   collect,
   filterDatagrams,
 ) where
@@ -56,6 +57,7 @@ searchDelay = 1
 heosDeviceType :: BS.ByteString
 heosDeviceType = "urn:schemas-denon-com:device:ACT-Denon:1"
 
+-- | The search request: one SSDP datagram asking for HEOS devices.
 mSearchData :: BS.ByteString
 mSearchData =
   BS.intercalate
@@ -64,7 +66,7 @@ mSearchData =
     , "HOST: " <> bsShow multicastAddr
     , "MAN: \"ssdp:discover\""
     , "MX: " <> bsShow searchDelay
-    , "ST: " <> bsShow heosDeviceType
+    , "ST: " <> heosDeviceType
     , ""
     , ""
     ]

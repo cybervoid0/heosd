@@ -73,6 +73,18 @@ spec = do
     it "matches the whole line, not a prefix" $
       decodeAvrLine "PWONX" `shouldBe` AvrResponseUnknown "PWONX"
 
+  -- The amplifier confirms a change of power by reporting the new state.
+  -- A report of the other state is not that confirmation: asked to switch
+  -- on, "PWSTANDBY" means it is still off.
+  describe "answerOf" $ do
+    it "takes the state it asked for as the answer to SetPower" $ do
+      Avr.answerOf (SetPower On) (PowerStatus On) `shouldBe` Just ()
+      Avr.answerOf (SetPower Off) (PowerStatus Off) `shouldBe` Just ()
+
+    it "does not take the other state as the answer to SetPower" $ do
+      Avr.answerOf (SetPower On) (PowerStatus Off) `shouldBe` Nothing
+      Avr.answerOf (SetPower Off) (PowerStatus On) `shouldBe` Nothing
+
   describe "sendAvrCommand" $ do
     it "asks PW? and reads the power status" $ do
       (status, sent) <- withAmp (replying (poweredAmp On)) $ \conn -> sendAvrCommand conn GetPower

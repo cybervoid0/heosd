@@ -18,6 +18,7 @@ module Heos.Envelope.Heos (
   -- * Replies and events
   IncomingEnvelope (..),
   HeosEvent (..),
+  eventPid,
   classifyEnvelope,
 
   -- * Reading a reply
@@ -36,6 +37,7 @@ import Data.Text (Text)
 import Data.Text qualified as T
 import GHC.Generics (Generic)
 import Heos.Error (CommandError (..))
+import Heos.Types.Player (PlayerId (..))
 import Heos.Types.System (Account (..))
 import Heos.Url (UrlParam (UrlFlag), decodeQuery, lookupFlag, lookupParam)
 import Text.Read (readMaybe)
@@ -84,6 +86,10 @@ data HeosEvent = HeosEvent
   -- ^ Its parameters, such as the player and the new level.
   }
   deriving (Show, Eq)
+
+-- | The player an event is about; Nothing for an event that names none.
+eventPid :: HeosEvent -> Maybe PlayerId
+eventPid event = lookupParam "pid" event.params >>= fmap PlayerId . readMaybe . T.unpack
 
 -- | What a line from the device is.
 data IncomingEnvelope

@@ -433,6 +433,31 @@ spec = do
         live <- awaitState state ((== Pause) . (.playState))
         live.volume `shouldBe` 10
 
+    -- A house can have several HEOS players, and each event names the one
+    -- it is about. The state is that of our player (pid -1245882071), so
+    -- the volume of player 777 is not ours: it stays 10, and the next
+    -- event of our own player is still taken.
+    it "ignores the volume of another player" $ do
+      reply <- startUpReplies
+      let events =
+            [ eventLine "player_volume_changed" "pid=777&level=99&mute=on"
+            , eventLine "player_state_changed" "pid=-1245882071&state=pause"
+            ]
+      withTracker reply events $ \state -> do
+        live <- awaitState state ((== Pause) . (.playState))
+        live.volume `shouldBe` 10
+        live.muted `shouldBe` Off
+
+    it "ignores the play state of another player" $ do
+      reply <- startUpReplies
+      let events =
+            [ eventLine "player_state_changed" "pid=777&state=play"
+            , eventLine "player_volume_changed" "pid=-1245882071&level=7&mute=off"
+            ]
+      withTracker reply events $ \state -> do
+        live <- awaitState state ((== 7) . (.volume))
+        live.playState `shouldBe` Stop
+
     it "asks the device what plays on player_now_playing_changed" $ do
       reply <- startUpReplies
       ((), commands) <- withFake reply $ \conn devEvents -> do

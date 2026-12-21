@@ -83,6 +83,28 @@ protocol and should work; they are not tested.
 This is an unofficial library. HEOS, Denon and Marantz are trademarks of their
 owners.
 
+## Security
+
+The HEOS protocol was made for a home network. It is plain TCP, with no
+encryption and no way to check that the device is the one it claims to be.
+The library follows the protocol and adds no protection of its own.
+
+What this means for the account password:
+
+* The library signs in only if you set `account`, and only when the device is
+  signed out. The sign-in command carries the password as plain text, because
+  the protocol has no other way to sign in.
+* With `address = Nothing` the device is found by a search of the network, and
+  the first one that answers is the one that receives the password.
+
+At home, where every device on the network is yours, this is the intended use
+and nothing to worry about. On a network you share with others, set `address`
+to your device, or leave `account` empty and sign in once from the HEOS app:
+the device remembers the account.
+
+Without `account` the library sends no secret at all. The password is never
+written to the log: `Credentials` shows it as hidden.
+
 ## License
 
 [MIT](LICENSE)

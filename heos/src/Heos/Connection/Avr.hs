@@ -100,5 +100,6 @@ sendAvrCommand cmd = do
 -- | The answer to this command, if this line is one.
 answerOf :: AvrCommand a -> AvrResponse -> Maybe a
 answerOf GetPower (PowerStatus pw) = Just pw
-answerOf (SetPower _) (PowerStatus _) = Just ()
+answerOf (SetPower expected) (PowerStatus actual)
+  | expected == actual = Just ()
 answerOf _ _ = Nothing

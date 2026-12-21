@@ -69,18 +69,16 @@ import Control.Monad.Reader (asks)
 import Data.Map qualified as Map
 import Data.Maybe (isJust, listToMaybe, mapMaybe)
 import Data.Text (Text)
-import Data.Text qualified as T
 import Heos.Command.Avr (AvrCommand (..))
 import Heos.Command.Heos (Command (..))
 import Heos.Connection.Avr (sendAvrCommand)
 import Heos.Connection.Heos (getPlayerId, sendCommand, subscribe)
 import Heos.Device.Types (Catalogue (..), DeviceEnv (..), DeviceM, DeviceState (..), LiveState (..), onAvr, onHeos)
-import Heos.Envelope.Heos (HeosEvent (..))
+import Heos.Envelope.Heos (HeosEvent (..), eventPid)
 import Heos.Error (AvrError (..))
 import Heos.Time (Seconds (..), toMicros)
 import Heos.Types
 import Heos.Url (lookupParam)
-import Text.Read (readMaybe)
 import UnliftIO.Exception (catch, throwIO)
 import UnliftIO.STM (atomically, readTChan, readTVarIO)
 import UnliftIO.Timeout (timeout)
@@ -219,9 +217,8 @@ waitForEvent wanted waitingTime action = do
   isJust <$> timeout (toMicros waitingTime) (go events ownPid)
  where
   go chan ownPid =
-    atomically (readTChan chan) >>= \event -> do
-      let mbMsgPid = lookupParam "pid" event.params >>= fmap PlayerId . readMaybe . T.unpack
-      unless (Just ownPid == mbMsgPid && wanted event) (go chan ownPid)
+    atomically (readTChan chan) >>= \event ->
+      unless (Just ownPid == eventPid event && wanted event) (go chan ownPid)
 
 -- | The whole queue, asked from the device.
 showQueue :: DeviceM [QueueItem]
