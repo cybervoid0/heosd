@@ -53,7 +53,7 @@ data Waiting = Waiting
 data HeosState = HeosState
   { events :: TChan HeosEvent
   -- ^ Every event the device sends; read a copy of it with
-  --   'Heos.Connection.Heos.Heos.subscribe'.
+  --   'Heos.Connection.Heos.subscribe'.
   , waiting :: TVar (Map Int Waiting)
   -- ^ The commands waiting for a reply, by sequence number.
   , nextSeq :: TVar Int

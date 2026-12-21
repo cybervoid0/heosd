@@ -1,5 +1,5 @@
 -- |
--- Module      : Heos.Device.Device
+-- Module      : Heos.Device.Supervisor
 -- Description : Connecting to a device and staying connected
 -- Copyright   : (c) 2026 Cybervoid
 -- License     : MIT
@@ -8,7 +8,7 @@
 --
 -- The entry point of the library: 'withSupervised' finds the device,
 -- connects, and connects again whenever the connection drops.
-module Heos.Device.Device (
+module Heos.Device.Supervisor (
   withSupervised,
   reconnecting,
 ) where
@@ -29,8 +29,8 @@ import Data.List.NonEmpty qualified as NE
 import Data.Text qualified as T
 import Data.Void (absurd)
 import Heos.App (runApp)
-import Heos.Connection.Avr.Avr (withAvr)
-import Heos.Connection.Heos.Heos (subscribe, withConnection)
+import Heos.Connection.Avr (withAvr)
+import Heos.Connection.Heos (subscribe, withConnection)
 import Heos.Connection.Heos.Types (HeosEnv (..), HeosM, HeosSockets (..))
 import Heos.Device.Parameters (DeviceParams (..), HeosParams (..))
 import Heos.Device.State (eventTracker, initialize)

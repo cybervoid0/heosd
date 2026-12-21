@@ -33,7 +33,7 @@
 -- Failures are thrown as the exceptions of "Heos.Error".
 --
 -- For a command "Heos.Operations" does not cover, build a 'Command' and
--- send it with 'Heos.Connection.Heos.Heos.sendCommand'.
+-- send it with 'sendCommand'.
 module Heos (
   -- * Connecting
   module Heos.Device,
@@ -41,6 +41,10 @@ module Heos (
 
   -- * Operations
   module Heos.Operations,
+
+  -- * Any other command
+  sendCommand,
+  getPlayerId,
 
   -- * Types of the protocol
   module Heos.Types,
@@ -64,6 +68,7 @@ module Heos (
 import Heos.App
 import Heos.Command.Avr
 import Heos.Command.Heos
+import Heos.Connection.Heos (getPlayerId, sendCommand)
 import Heos.Device
 import Heos.Envelope.Avr
 import Heos.Envelope.Heos

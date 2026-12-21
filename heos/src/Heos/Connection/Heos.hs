@@ -1,5 +1,5 @@
 -- |
--- Module      : Heos.Connection.Heos.Heos
+-- Module      : Heos.Connection.Heos
 -- Description : The connection to a HEOS device
 -- Copyright   : (c) 2026 Cybervoid
 -- License     : MIT
@@ -8,7 +8,7 @@
 --
 -- Opens the connection, sends commands and waits for their replies, and
 -- hands out the events the device sends.
-module Heos.Connection.Heos.Heos (
+module Heos.Connection.Heos (
   -- * Connecting
   withConnection,
 

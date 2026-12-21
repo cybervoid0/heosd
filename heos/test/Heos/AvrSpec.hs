@@ -8,18 +8,18 @@ import Control.Monad (forever, void)
 import Data.ByteString.Char8 qualified as BC
 import Data.List (isInfixOf, isPrefixOf)
 import Data.Maybe (isJust)
-import Heos.Command.Avr (AvrCommand (..), renderAvrCommand)
 import Heos.App (runApp)
+import Heos.Command.Avr (AvrCommand (..), renderAvrCommand)
+import Heos.Connection.Avr (withAvr)
+import Heos.Connection.Avr qualified as Avr
 import Heos.Connection.Avr.Types (AvrEnv)
-import Heos.Connection.Avr.Avr (withAvr)
-import Heos.Connection.Avr.Avr qualified as Avr
 import Heos.Device.Parameters (AvrParams (..))
-import Heos.Error (AvrError (..), ConnectionError (..))
 import Heos.Envelope.Avr (AvrResponse (..), decodeAvrLine)
+import Heos.Error (AvrError (..), ConnectionError (..))
 import Heos.FakeAmp (Script, ampParams, poweredAmp, replying, replyingWith, statefulAmp, withAmp, withAmpLoggingTo)
 import Heos.FakeDevice (bounded, commandPath, complaints, doing, freePort, holding, loopback, replyTo, withFakeDevice)
-import Heos.Operations (getPower, play, playAll, turnOff)
 import Heos.Logger (Logger, Severity (..), capturing)
+import Heos.Operations (getPower, play, playAll, turnOff)
 import Heos.Types (ContainerId (..), OnOff (..), Playable (..), SourceId (..))
 import Network.Socket.ByteString (recv, sendAll)
 import Test.Hspec

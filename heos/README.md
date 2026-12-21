@@ -57,7 +57,6 @@ is covered by the `Command` type: build a command and send it.
 
 ```haskell
 import Heos
-import Heos.Connection.Heos.Heos (getPlayerId, sendCommand)
 
 shuffleOn :: DeviceM ()
 shuffleOn = onHeos $ do

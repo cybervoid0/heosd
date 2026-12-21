@@ -13,10 +13,10 @@ import Data.List (isInfixOf)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (isNothing)
 import Data.Text.Encoding qualified as T
-import Heos.Command.Heos (Command (..))
 import Heos.App (runApp)
-import Heos.Connection.Heos.Heos (findBox, getPlayerId, readPid)
-import Heos.Connection.Heos.Heos qualified as Heos
+import Heos.Command.Heos (Command (..))
+import Heos.Connection.Heos (findBox, getPlayerId, readPid)
+import Heos.Connection.Heos qualified as Heos
 import Heos.Connection.Heos.Types (HeosEnv (..), HeosSockets (..), HeosState (..), Waiting (..))
 import Heos.Device.Parameters (HeosParams (..))
 import Heos.Envelope.Heos (HeosEvent (..))

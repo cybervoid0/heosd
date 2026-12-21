@@ -84,15 +84,15 @@ library
                       Heos.Command.Avr
                       Heos.Command.Heos
                       Heos.Connection.Framing
-                      Heos.Connection.Avr.Avr
+                      Heos.Connection.Avr
                       Heos.Connection.Avr.Types
-                      Heos.Connection.Heos.Heos
+                      Heos.Connection.Heos
                       Heos.Connection.Heos.Types
                       Heos.Envelope.Avr
                       Heos.Envelope.Heos
                       Heos.Error
                       Heos.Device
-                      Heos.Device.Device
+                      Heos.Device.Supervisor
                       Heos.Device.State
                       Heos.Device.Parameters
                       Heos.Device.Types

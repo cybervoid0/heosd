@@ -1,5 +1,5 @@
 -- |
--- Module      : Heos.Connection.Avr.Avr
+-- Module      : Heos.Connection.Avr
 -- Description : The receiver's control line
 -- Copyright   : (c) 2026 Cybervoid
 -- License     : MIT
@@ -8,7 +8,7 @@
 --
 -- The connection to the receiver's own control port (telnet), used for
 -- what HEOS cannot do: power.
-module Heos.Connection.Avr.Avr (
+module Heos.Connection.Avr (
   withAvr,
   sendAvrCommand,
   answerOf,

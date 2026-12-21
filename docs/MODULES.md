@@ -15,7 +15,7 @@
 1. `Heos.Mcp` получает от агента `heos_search` со словом `track`.
 2. `Heos.Operations` выбирает, где искать (`whereToSearch`), и ищет (`search`).
 3. `Heos.Command.Heos` превращает команду `Search` в строку `heos://browse/search?sid=10&…`.
-4. `Heos.Connection.Heos.Heos` отправляет строку в сокет и ждёт ответ.
+4. `Heos.Connection.Heos` отправляет строку в сокет и ждёт ответ.
 5. `Heos.Envelope.Heos` разбирает JSON ответа, `Heos.Types.Browse` даёт типы результата.
 
 ## Основа: ни от кого не зависят
@@ -111,7 +111,7 @@
 
 Порт 23 говорит иначе: ASCII-строки до `\r`, без JSON и без номеров, а
 события идут в том же потоке, что и ответы. Какая строка отвечает на какую
-команду, говорит `answerOf` в `Connection.Avr.Avr`.
+команду, говорит `answerOf` в `Connection.Avr`.
 
 ## Параметры
 
@@ -132,9 +132,9 @@
 | `Heos.Discovery` | поиск аппарата по SSDP | `discover` |
 | `Heos.Connection.Framing` | байты в строки, общий цикл чтения сокета | `readLines`, `feedChunk`, `Pending` |
 | `Heos.Connection.Heos.Types` | записи HEOS-соединения | `HeosEnv`, `HeosM`, `HeosSockets`, `HeosState`, `Waiting` |
-| `Heos.Connection.Heos.Heos` | два сокета, читатели, heartbeat, отправка команд | `withConnection`, `sendCommand`, `sendEventCommand`, `subscribe`, `getPlayerId`, `newEnv`, `serving`, `findBox` |
+| `Heos.Connection.Heos` | два сокета, читатели, heartbeat, отправка команд | `withConnection`, `sendCommand`, `sendEventCommand`, `subscribe`, `getPlayerId`, `newEnv`, `serving`, `findBox` |
 | `Heos.Connection.Avr.Types` | запись telnet-линии | `AvrEnv`, `AvrM` |
-| `Heos.Connection.Avr.Avr` | telnet-линия усилителя | `withAvr`, `sendAvrCommand`, `answerOf` |
+| `Heos.Connection.Avr` | telnet-линия усилителя | `withAvr`, `sendAvrCommand`, `answerOf` |
 
 HEOS-соединение это два сокета, как советует производитель: по одному идут
 события, по другому команды. Что у них общего:
@@ -153,8 +153,8 @@ HEOS-соединение это два сокета, как советует п
 | -- | -- | -- |
 | `Heos.Device.Types` | записи устройства и переходы между слоями | `DeviceEnv`, `DeviceM`, `DeviceState`, `Catalogue`, `LiveState`, `onHeos`, `onAvr` |
 | `Heos.Device.State` | кто читает и обновляет состояние | `initialize`, `eventTracker` |
-| `Heos.Device.Device` | как устройство живёт: подключение, повтор, надзор | `withSupervised`, `reconnecting` |
-| `Heos.Device` | фасад над `Types`, `Device`, `State` и `Parameters` | своих нет |
+| `Heos.Device.Supervisor` | как устройство живёт: подключение, повтор, надзор | `withSupervised`, `reconnecting` |
+| `Heos.Device` | фасад над `Types`, `Supervisor`, `State` и `Parameters` | своих нет |
 
 `DeviceEnv` это три поля: HEOS-соединение, telnet-линия (может не быть) и
 ячейка `TVar DeviceState`. Состояние состоит из двух частей:
@@ -216,7 +216,7 @@ HEOS-соединение это два сокета, как советует п
 
 | модуль | что реэкспортирует |
 | -- | -- |
-| `Heos` | `App`, `Types`, `Command.*`, `Envelope.*`, `Error`, `Logger`, `Time`, `ToParam`, `Device`, `Operations` и `lookupParam` |
+| `Heos` | `App`, `Types`, `Command.*`, `Envelope.*`, `Error`, `Logger`, `Time`, `ToParam`, `Device`, `Operations`, а также `sendCommand`, `getPlayerId` и `lookupParam` |
 
 Для потребителей библиотеки: `import Heos` без списка. Внутри библиотеки
 его никто не импортирует, иначе цикл. В фасад не входят `Connection.*`,
