@@ -54,6 +54,7 @@ data HeosTool
   | HeosSearch {query :: Text, kind :: Maybe Kind}
   | HeosTransport {action :: Transport}
   | HeosVolume {level :: Maybe Int, delta :: Maybe Int, muted :: Maybe Bool}
+  | HeosPower {power :: Power}
   deriving (Show, Eq)
 
 -- The enumerations below reach the agent as lists of allowed strings, the
@@ -69,6 +70,8 @@ data Mode = Replace | PlayNext | Append deriving (Show, Eq)
 
 -- | What to do with the playback.
 data Transport = Play | Pause | Next | Previous deriving (Show, Eq)
+
+data Power = On | Off | Read deriving (Show, Eq)
 
 data QueueAction = Jump | Remove | Clear deriving (Show, Eq) -- то, что видит агент
 data QueueEdit = JumpTo Int | RemoveAt [Int] | ClearAll -- то, с чем работает код
@@ -101,7 +104,7 @@ serverInfo =
     { serverName = "heosd"
     , serverVersion = "0.0.1"
     , serverInstructions =
-        "Plays music at home on a Marantz amplifier with HEOS. To play something, call heos_play_music \
+        "Plays music at home on a HEOS device. To play something, call heos_play_music \
         \with what the user asked for. When the user wants to choose, or the best match was the wrong one, \
         \call heos_search, then heos_play_found with the ids of the lines chosen. Both play tools wait until \
         \the music has really started, so their answer needs no checking. heos_status \
@@ -117,11 +120,12 @@ descriptions :: [(String, String)]
 descriptions =
   [ ("HeosStatus", "What is playing, whether it is paused or muted, and the volume. Answers at once.")
   , ("HeosQueue", "What comes next: the track playing now, its place in the queue, and up to 10 tracks after it. For when the user asks what is next or whether something was added. With change, edits the queue instead: jump to a track, remove some, or clear it all.")
-  , ("HeosPlayMusic", "Find music and play it in one call; the best match is used. Prefer this to heos_search when the user just wants to hear something. With replace it answers only when the music has started, which takes up to 15 seconds if the amplifier was off: \"Playing\" means it plays, no need to check heos_status. The answer says how long the sound took. \"Queued, but playback has not started\" means it did not start in 25 seconds: tell the user, do not repeat the call.")
+  , ("HeosPlayMusic", "Find music and play it in one call; the best match is used. Prefer this to heos_search when the user just wants to hear something. With replace it answers only when the music has started, which takes up to 15 seconds if the device was off: \"Playing\" means it plays, no need to check heos_status. The answer says how long the sound took. \"Queued, but playback has not started\" means it did not start in 25 seconds: tell the user, do not repeat the call.")
   , ("HeosPlayFound", "Play exactly what heos_search listed, by the ids at the ends of its lines. Searches nothing. Several ids, such as two albums, play one after another in the order given. With replace it answers only when the music has started, the same as heos_play_music, and names the track that began.")
   , ("HeosSearch", "Only find music, without playing it: up to 10 matches, one per line. Each line ends with its id in brackets; give that id to heos_play_found to play that very match. For when the user wants to choose.")
-  , ("HeosTransport", "Resume, pause, skip to the next track or go back to the previous one. play answers only when the music has started, which takes several seconds if the amplifier was asleep: \"Playing.\" means it plays, no need to check heos_status.")
+  , ("HeosTransport", "Resume, pause, skip to the next track or go back to the previous one. play answers only when the music has started, which takes several seconds if the device was asleep: \"Playing.\" means it plays, no need to check heos_status.")
   , ("HeosVolume", "Set, change or mute the volume. With no arguments, tells the current level and whether it is muted.")
+  , ("HeosPower", "Switch the device on or to standby, or tell which of the two it is. Not needed before playing: heos_play_music, heos_play_found and heos_transport play switch it on themselves. For when the user asks to turn it off or on, or whether it is on. Answers when the device has confirmed the change.")
   , ("query", "What to look for, in the user's words: an artist, album, song or playlist name")
   , ("ids", "Ids from heos_search: the text inside the last brackets of a line, without the brackets, such as 10:LIBALBUM-58990510. In the order they should play")
   , ("kind", "What the query names. Default: track. With artist, playing means their most popular tracks")
@@ -132,6 +136,7 @@ descriptions =
   , ("level", "Exact volume, 0 to 100. Wins over delta")
   , ("delta", "Change from the current volume: -5 is a bit quieter, 5 a bit louder")
   , ("muted", "true silences the sound, false brings it back; the level is kept")
+  , ("power", "on switches the device on; off puts it to standby, which stops the music; read changes nothing and tells whether it is on")
   ]
 
 -- | Run one tool call. The device is asked for on every call: between two
@@ -166,7 +171,7 @@ handleTool logger settings getDevice _ tool = logging onDevice `catches` failure
     HeosPlayMusic{query, kind, mode} ->
       let placing = fromMaybe Replace mode
        in withSource kind $ \sid scid -> do
-            -- Wake the amplifier before the search, not after: its relays
+            -- Wake the device before the search, not after: its relays
             -- take seconds, and the search runs meanwhile. Only when the
             -- music is to start now; queued music can wait.
             when (placing == Replace) ensureOn
@@ -192,7 +197,7 @@ handleTool logger settings getDevice _ tool = logging onDevice `catches` failure
           found -> pure . done . T.intercalate "\n" . map listed . take searchResAmount $ found
     HeosTransport{action} ->
       done <$> case action of
-        -- Resuming takes a while when the amplifier was asleep: about 6 s
+        -- Resuming takes a while when the device was asleep: about 6 s
         -- as measured. So the answer waits for the device to say it plays,
         -- the same as the play tools. When it plays already no such event
         -- will come, so there is nothing to wait for.
@@ -217,6 +222,11 @@ handleTool logger settings getDevice _ tool = logging onDevice `catches` failure
         [ muteLine <$> muted <|> mutedNote muteState
         , Just . volumeLine (fromMaybe volume target) $ requested
         ]
+    HeosPower{power} ->
+      done <$> case power of
+        On -> turnOn >> pure "Turned power on."
+        Off -> turnOff >> pure "Turned power off."
+        Read -> getPower >>= \p -> pure $ "Device is " <> bool "in standby mode." "on." (p == H.On)
 
 -- | Search where the kind can be searched: the first signed-in source that
 --   offers it. None is a tool error: the agent cannot fix it by retrying.
@@ -270,8 +280,8 @@ failures =
       Refused _ text -> failed $ "The player refused: " <> fromMaybe "no reason given" text <> "."
       Unreadable what -> failed $ "The player answered with something heosd could not read: " <> what
   , Handler $ \case
-      AvrNoReply -> failed "The amplifier did not answer over telnet; it may be off the network. Nothing was changed."
-      AvrUnavailable -> failed "heosd has no telnet line to the amplifier, so it cannot switch it on or off."
+      AvrNoReply -> failed "The device did not answer over telnet; it may be off the network. Nothing was changed."
+      AvrUnavailable -> failed "heosd has no telnet line to the device, so it cannot switch it on or off."
   ]
  where
   failed = pure . toolError

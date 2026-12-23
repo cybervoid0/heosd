@@ -59,6 +59,11 @@ call = callWith limits
 callWith :: HeosToolSettings -> HeosTool -> DeviceEnv -> IO ToolResult
 callWith held tool dev = handleTool mempty held (pure dev) anonymousContext tool
 
+-- heos_power as the agent calls it: askPower "on" is {"power": "on"}. A call
+-- the server could not read fails the test.
+askPower :: Text -> DeviceEnv -> IO ToolResult
+askPower value d = callJson d "heos_power" [("power", String value)] >>= either fail pure
+
 -- The device as the tracker leaves it after mute=on came in.
 mutedDevice :: DeviceEnv -> IO DeviceEnv
 mutedDevice = withLiveState (\l -> l{D.muted = On})
@@ -123,10 +128,10 @@ field _ _ = Nothing
 spec :: Spec
 spec = describe "Heos.Mcp" $ do
   describe "what the agent sees" $ do
-    it "seven tools, named in snake_case" $ do
+    it "eight tools, named in snake_case" $ do
       defs <- listed
       map (.toolDefinitionName) defs
-        `shouldMatchList` ["heos_status", "heos_queue", "heos_play_music", "heos_play_found", "heos_search", "heos_transport", "heos_volume"]
+        `shouldMatchList` ["heos_status", "heos_queue", "heos_play_music", "heos_play_found", "heos_search", "heos_transport", "heos_volume", "heos_power"]
 
     -- A tool without a description is a guess for the agent: the derive
     -- falls back to the constructor's name.
@@ -485,7 +490,7 @@ spec = describe "Heos.Mcp" $ do
       result.toolResultIsError `shouldBe` True
       cmds `shouldBe` []
 
-    it "wakes the amplifier when the music is to start now" $ do
+    it "wakes the device when the music is to start now" $ do
       amp <- statefulAmp Off
       ((result, cmds), lines') <- withAmp (replyingWith amp) $ \conn ->
         withFakeDevice (Just conn) replyTo (call (HeosPlayFound [kidA] Nothing))
@@ -493,7 +498,7 @@ spec = describe "Heos.Mcp" $ do
       take 2 lines' `shouldBe` ["PW?", "PWON"]
       map fst (added cmds) `shouldBe` ["browse/add_to_queue"]
 
-    it "leaves the amplifier alone when the music only goes to the queue" $ do
+    it "leaves the device alone when the music only goes to the queue" $ do
       amp <- statefulAmp Off
       (_, lines') <- withAmp (replyingWith amp) $ \conn ->
         withFakeDevice (Just conn) replyTo (call (HeosPlayFound [kidA, okComputer] (Just PlayNext)))
@@ -556,6 +561,42 @@ spec = describe "Heos.Mcp" $ do
       said result `shouldBe` "Playing."
       sent cmds `shouldBe` [("player/set_play_state", "pid=1&state=play")]
 
+  -- The device here is the fake amplifier on the telnet line: it answers
+  -- PWON or PWSTANDBY and remembers what it was switched to.
+  describe "heos_power" $ do
+    it "on switches the device on" $ do
+      amp <- statefulAmp Off
+      ((result, _), lines') <- withAmp (replyingWith amp) $ \conn ->
+        withFakeDevice (Just conn) replyTo (askPower "on")
+      said result `shouldBe` "Turned power on."
+      lines' `shouldBe` ["PWON"]
+
+    it "off puts it to standby" $ do
+      amp <- statefulAmp On
+      ((result, _), lines') <- withAmp (replyingWith amp) $ \conn ->
+        withFakeDevice (Just conn) replyTo (askPower "off")
+      said result `shouldBe` "Turned power off."
+      lines' `shouldBe` ["PWSTANDBY"]
+
+    it "read tells the state and changes nothing" $ do
+      amp <- statefulAmp Off
+      ((result, cmds), lines') <- withAmp (replyingWith amp) $ \conn ->
+        withFakeDevice (Just conn) replyTo (askPower "read")
+      said result `shouldBe` "Device is in standby mode."
+      lines' `shouldBe` ["PW?"]
+      cmds `shouldBe` []
+
+    it "read says when it is on" $ do
+      amp <- statefulAmp On
+      ((result, _), _) <- withAmp (replyingWith amp) $ \conn ->
+        withFakeDevice (Just conn) replyTo (askPower "read")
+      said result `shouldBe` "Device is on."
+
+    it "without a telnet line it is a tool error" $ do
+      (result, cmds) <- withLive replyTo (askPower "on")
+      result.toolResultIsError `shouldBe` True
+      cmds `shouldBe` []
+
   -- The cached volume is 15.
   describe "heos_volume" $ do
     it "with no arguments says the level, and that it is muted" $ do
@@ -610,10 +651,10 @@ spec = describe "Heos.Mcp" $ do
       said result `shouldBe` "Sound on. Volume 15."
       sent cmds `shouldBe` [("player/set_mute", "pid=1&state=off")]
 
-  -- heos_play_music wakes the amplifier before it searches: the relays take
+  -- heos_play_music wakes the device before it searches: the relays take
   -- some fifteen seconds, the search two of them, and so the search runs
-  -- while the amplifier wakes. The play itself asks once more and finds it on.
-  describe "heos_play_music wakes the amplifier before the search" $ do
+  -- while the device wakes. The play itself asks once more and finds it on.
+  describe "heos_play_music wakes the device before the search" $ do
     it "switches it on, then searches and plays" $ do
       amp <- statefulAmp Off
       found <- searchReplying <$> fixture "search_ok_computer.json"
@@ -623,8 +664,8 @@ spec = describe "Heos.Mcp" $ do
       lines' `shouldBe` ["PW?", "PWON", "PW?"]
       map commandPath cmds `shouldBe` ["browse/search", "browse/add_to_queue"]
 
-    -- The price of waking first: when nothing is found, the amplifier is on
-    -- for nothing. Fifteen seconds now against an amplifier left on.
+    -- The price of waking first: when nothing is found, the device is on
+    -- for nothing. Fifteen seconds now against a device left on.
     it "has switched it on even when the search finds nothing" $ do
       amp <- statefulAmp Off
       let nothing = searchReplying emptySearch
