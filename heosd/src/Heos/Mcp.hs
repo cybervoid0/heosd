@@ -120,7 +120,7 @@ descriptions =
   , ("HeosPlayMusic", "Find music and play it in one call; the best match is used. Prefer this to heos_search when the user just wants to hear something. With replace it answers only when the music has started, which takes up to 15 seconds if the amplifier was off: \"Playing\" means it plays, no need to check heos_status. The answer says how long the sound took. \"Queued, but playback has not started\" means it did not start in 25 seconds: tell the user, do not repeat the call.")
   , ("HeosPlayFound", "Play exactly what heos_search listed, by the ids at the ends of its lines. Searches nothing. Several ids, such as two albums, play one after another in the order given. With replace it answers only when the music has started, the same as heos_play_music, and names the track that began.")
   , ("HeosSearch", "Only find music, without playing it: up to 10 matches, one per line. Each line ends with its id in brackets; give that id to heos_play_found to play that very match. For when the user wants to choose.")
-  , ("HeosTransport", "Resume, pause, skip to the next track or go back to the previous one.")
+  , ("HeosTransport", "Resume, pause, skip to the next track or go back to the previous one. play answers only when the music has started, which takes several seconds if the amplifier was asleep: \"Playing.\" means it plays, no need to check heos_status.")
   , ("HeosVolume", "Set, change or mute the volume. With no arguments, tells the current level and whether it is muted.")
   , ("query", "What to look for, in the user's words: an artist, album, song or playlist name")
   , ("ids", "Ids from heos_search: the text inside the last brackets of a line, without the brackets, such as 10:LIBALBUM-58990510. In the order they should play")
@@ -192,7 +192,15 @@ handleTool logger settings getDevice _ tool = logging onDevice `catches` failure
           found -> pure . done . T.intercalate "\n" . map listed . take searchResAmount $ found
     HeosTransport{action} ->
       done <$> case action of
-        Play -> play >> pure "Playing."
+        -- Resuming takes a while when the amplifier was asleep: about 6 s
+        -- as measured. So the answer waits for the device to say it plays,
+        -- the same as the play tools. When it plays already no such event
+        -- will come, so there is nothing to wait for.
+        Play -> do
+          LiveState{playState} <- snapshot
+          if playState == H.Play
+            then play >> pure "Playing."
+            else bool "Sent, but playback has not started." "Playing." <$> untilPlaying play
         Pause -> pause >> pure "Paused."
         Next -> next >> pure "Skipped to the next track."
         Previous -> prev >> pure "Back to the previous track."

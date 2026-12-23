@@ -6,7 +6,7 @@
 module Heos.McpSpec (spec) where
 
 import Control.Exception (throwIO)
-import Control.Monad ((>=>))
+import Control.Monad (when, (>=>))
 import Data.Aeson (Value (..), toJSON)
 import Data.Aeson.Key qualified as Key
 import Data.Aeson.KeyMap qualified as KM
@@ -20,12 +20,12 @@ import Heos.Device (Catalogue (..), DeviceEnv)
 import Heos.Device qualified as D (LiveState (..))
 import Heos.Error (ConnectionError (..))
 import Heos.FakeAmp (replyingWith, statefulAmp, withAmp)
-import Heos.FakeDevice (commandPath, emptySearch, failReply, fixture, doing, replyTo, scripted, sent, withCatalogue, withFakeDevice, withLive, withLiveState)
+import Heos.FakeDevice (commandPath, doing, emptySearch, eventLine, failReply, fixture, replyTo, scripted, sent, withCatalogue, withFakeDevice, withFakeDeviceAfter, withLive, withLiveState)
 import Heos.Logger (Severity (..), capturing)
 import Heos.Mcp
 import Heos.Operations (getSources)
 import Heos.Types (ContainerId (..), MediaId (..), MusicSource (..), OnOff (..), Playable (..), QueueId (..), SourceId (..))
-import Heos.Types qualified as H (Track (..))
+import Heos.Types qualified as H (PlayState (..), Track (..))
 import MCP.Server (Content (..), ToolCallHandler, ToolDefinition (..), ToolListHandler, ToolResult (..), anonymousContext)
 import MCP.Server.Derive (deriveToolHandlerWithDescription)
 import Test.Hspec
@@ -514,7 +514,8 @@ spec = describe "Heos.Mcp" $ do
         `shouldBe` "10:LIBALBUM-58990510:58990516"
 
     it "reads back as what it was written from" $
-      forAll genPlayable $ \p -> decodePlayable (renderPlayable p) === Just p
+      forAll genPlayable $
+        \p -> decodePlayable (renderPlayable p) === Just p
 
     it "two parts are a container, three a track" $ do
       decodePlayable "10:LIBALBUM-1" `shouldBe` Just (PlayContainer (SourceId 10) (ContainerId "LIBALBUM-1"))
@@ -541,6 +542,17 @@ spec = describe "Heos.Mcp" $ do
 
     it "play resumes" $ do
       (result, cmds) <- withLive replyTo (call (HeosTransport Play))
+      said result `shouldBe` "Playing."
+      sent cmds `shouldBe` [("player/set_play_state", "pid=1&state=play")]
+
+    -- A paused device: the answer comes only after the device said it plays.
+    it "play on a paused device waits for the device to say it plays" $ do
+      let starts sendEvent line =
+            when (commandPath line == "player/set_play_state") $
+              sendEvent (eventLine "player_state_changed" "pid=1&state=play")
+      (result, cmds) <-
+        withFakeDeviceAfter starts Nothing replyTo $
+          withLiveState (\l -> l{D.playState = H.Pause}) >=> call (HeosTransport Play)
       said result `shouldBe` "Playing."
       sent cmds `shouldBe` [("player/set_play_state", "pid=1&state=play")]
 
