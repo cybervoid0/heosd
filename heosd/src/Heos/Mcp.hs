@@ -125,7 +125,7 @@ descriptions =
   , ("HeosSearch", "Only find music, without playing it: up to 10 matches, one per line. Each line ends with its id in brackets; give that id to heos_play_found to play that very match. For when the user wants to choose.")
   , ("HeosTransport", "Resume, pause, skip to the next track or go back to the previous one. play answers only when the music has started, which takes several seconds if the device was asleep: \"Playing.\" means it plays, no need to check heos_status.")
   , ("HeosVolume", "Set, change or mute the volume. With no arguments, tells the current level and whether it is muted.")
-  , ("HeosPower", "Switch the device on or to standby, or tell which of the two it is. Not needed before playing: heos_play_music, heos_play_found and heos_transport play switch it on themselves. For when the user asks to turn it off or on, or whether it is on. Answers when the device has confirmed the change.")
+  , ("HeosPower", "Switch the device on or to standby, or tell which of the two it is. Not needed before playing: heos_play_music, heos_play_found and heos_transport play switch it on themselves. For when the user asks to turn it off or on, or whether it is on. Answers when the device has confirmed the change. After a switch the device is busy for about 15 seconds and takes no other power command: do not switch it again right away.")
   , ("query", "What to look for, in the user's words: an artist, album, song or playlist name")
   , ("ids", "Ids from heos_search: the text inside the last brackets of a line, without the brackets, such as 10:LIBALBUM-58990510. In the order they should play")
   , ("kind", "What the query names. Default: track. With artist, playing means their most popular tracks")
@@ -280,7 +280,7 @@ failures =
       Refused _ text -> failed $ "The player refused: " <> fromMaybe "no reason given" text <> "."
       Unreadable what -> failed $ "The player answered with something heosd could not read: " <> what
   , Handler $ \case
-      AvrNoReply -> failed "The device did not answer over telnet; it may be off the network. Nothing was changed."
+      AvrNoReply -> failed "The device did not answer over telnet. It may still be switching on or off, which takes about 15 seconds: wait and try again. If it keeps happening, it may be off the network."
       AvrUnavailable -> failed "heosd has no telnet line to the device, so it cannot switch it on or off."
   ]
  where
