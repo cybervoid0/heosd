@@ -29,7 +29,7 @@ import Heos.Connection.Avr.Types (AvrEnv, AvrM)
 import Heos.Connection.Heos.Types (HeosEnv)
 import Heos.Logger (HasLogger (..))
 import Heos.Types (Account, MusicSource, OnOff, PlayState, Player, SearchCriterion, SourceId, Track)
-import UnliftIO (liftIO)
+import UnliftIO (MVar, liftIO)
 
 -- | Everything known about the device.
 data DeviceState = DeviceState
@@ -69,6 +69,8 @@ data DeviceEnv = DeviceEnv
   { heos :: HeosEnv
   , avr :: Maybe AvrEnv
   , state :: TVar DeviceState
+  , queueLock :: MVar ()
+  -- ^ Held while one addition to the queue waits for the device to confirm it.
   }
 
 instance HasLogger DeviceEnv where

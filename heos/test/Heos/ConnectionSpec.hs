@@ -1,7 +1,7 @@
 module Heos.ConnectionSpec (spec) where
 
 import Control.Concurrent (forkIO, newEmptyMVar, putMVar, takeMVar, threadDelay)
-import Control.Concurrent.Async (concurrently, withAsync)
+import Control.Concurrent.Async (concurrently, race, withAsync)
 import Control.Concurrent.STM (TChan, TVar, atomically, check, modifyTVar', newEmptyTMVarIO, newTVarIO, readTChan, readTVar, readTVarIO)
 import Control.Exception (SomeException, bracket, try)
 import Control.Monad (forever)
@@ -15,6 +15,7 @@ import Data.Maybe (isNothing)
 import Data.Text.Encoding qualified as T
 import Heos.App (runApp)
 import Heos.Command.Heos (Command (..))
+import Heos.Connection.Framing (readLines)
 import Heos.Connection.Heos (findBox, getPlayerId, readPid)
 import Heos.Connection.Heos qualified as Heos
 import Heos.Connection.Heos.Types (HeosEnv (..), HeosSockets (..), HeosState (..), Waiting (..))
@@ -240,6 +241,14 @@ spec = do
           let msg = "pid=1&level=9&pad=" <> BC.replicate 20000 'x'
           sendAll theirs (eventLine "player_volume_changed" msg)
           nextEvent ch `shouldReturn` HeosEvent "player_volume_changed" (decodeQuery (T.decodeUtf8 msg))
+
+    -- One byte per recv forces CR and LF into separate chunks.
+    it "accepts a line at maxLineLength when CRLF is split across reads" $
+      withSocketPair $ \(ours, theirs) -> do
+        received <- newEmptyMVar
+        sendAll theirs "1234\r\n"
+        let reader = readLines "\r\n" 1 4 ours (putMVar received)
+        timeout 1000000 (race reader (takeMVar received)) `shouldReturn` Just (Right "1234")
 
     -- Without a cap, a device that never sends "\r\n" would grow the
     -- reader's buffer forever. Past maxLineLength the link counts as broken.

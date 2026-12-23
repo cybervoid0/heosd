@@ -79,6 +79,7 @@ import Heos.Error (AvrError (..))
 import Heos.Time (Seconds (..), toMicros)
 import Heos.Types
 import Heos.Url (lookupParam)
+import UnliftIO.Concurrent (withMVar)
 import UnliftIO.Exception (catch, throwIO)
 import UnliftIO.STM (atomically, readTChan, readTVarIO)
 import UnliftIO.Timeout (timeout)
@@ -185,18 +186,15 @@ search sid scid query = do
 whereToSearch :: SearchKind -> DeviceM (Maybe (SourceId, SearchCriteriaId))
 whereToSearch kind = readState (listToMaybe . searchable kind . (.catalogue))
 
--- Adds to the queue without waiting for the device to finish. The device
--- must report player_queue_changed before the next call, or it crashes;
--- use enqueue.
-enqueueUnsettled :: QueueMode -> Playable -> DeviceM ()
-enqueueUnsettled qm playable = voidForPlayer $ \pid -> case playable of
-  PlayTrack sid cid mid -> AddTrackToQueue pid sid cid mid qm
-  PlayContainer sid cid -> AddContainerToQueue pid sid cid qm
-
 -- | Add a track or a container to the queue, and wait until the
 --   device has taken it.
 enqueue :: QueueMode -> Playable -> DeviceM ()
-enqueue mode playable = void $ waitForEvent (\e -> e.name == "player_queue_changed") (Seconds 3) (enqueueUnsettled mode playable)
+enqueue mode playable = do
+  lock <- asks (.queueLock)
+  withMVar lock $ \_ ->
+    void . waitForEvent (\e -> e.name == "player_queue_changed") (Seconds 3) . voidForPlayer $ \pid -> case playable of
+      PlayTrack sid cid mid -> AddTrackToQueue pid sid cid mid mode
+      PlayContainer sid cid -> AddContainerToQueue pid sid cid mode
 
 -- | Run an action and tell whether the player started playing after
 --   it. Waits up to 25 seconds.

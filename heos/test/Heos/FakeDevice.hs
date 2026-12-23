@@ -35,7 +35,7 @@ module Heos.FakeDevice (
   holding,
 ) where
 
-import Control.Concurrent (putMVar)
+import Control.Concurrent (newMVar, putMVar)
 import Control.Concurrent.Async (withAsync)
 import Control.Concurrent.STM (atomically, modifyTVar', newTVarIO, readTVarIO)
 import Control.Exception (bracket, throwIO)
@@ -221,12 +221,13 @@ withFakeDeviceAfter after avr reply act =
       seen <- newTVarIO []
       catalogue <- recordedCatalogue
       state <- newTVarIO DeviceState{catalogue, live = cachedState}
+      queueLock <- newMVar ()
       let record line = atomically (modifyTVar' seen (line :))
       withAsync (answering (const (pure ())) devEvents) $ \_ ->
         withAsync (answeringThen reply record (after (sendAll devEvents)) devCommands) $ \_ -> do
           let sockets = HeosSockets loopback ourEvents ourCommands
           result <- connectedAs (PlayerId 1) params sockets $ \heos ->
-            act DeviceEnv{heos, avr, state}
+            act DeviceEnv{heos, avr, state, queueLock}
           commands <- reverse <$> readTVarIO seen
           pure (result, commands)
  where

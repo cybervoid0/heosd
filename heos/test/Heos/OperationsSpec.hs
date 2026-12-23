@@ -5,7 +5,8 @@
 --   ConnectionSpec's job. The telnet side is AvrSpec's.
 module Heos.OperationsSpec (spec) where
 
-import Control.Concurrent (forkIO, threadDelay)
+import Control.Concurrent (forkIO, newEmptyMVar, putMVar, takeMVar, threadDelay)
+import Control.Concurrent.Async (wait, withAsync)
 import Control.Monad (void, when, (>=>))
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
@@ -18,6 +19,7 @@ import Heos.Error (AvrError (..), CommandError (..))
 import Heos.FakeDevice (commandPath, commandQuery, dropSeq, eventLine, failReply, fixture, replyTo, scripted, sent, withCatalogue, doing, withFakeDeviceAfter, withLive)
 import Heos.Operations
 import Heos.Types
+import System.Timeout (timeout)
 import Test.Hspec
 
 isUnreadable :: CommandError -> Bool
@@ -109,6 +111,25 @@ spec = describe "Heos.Operations" $ do
                        , "asked pid=1&sid=10&cid=b&aid=3"
                        , "in place pid=1&sid=10&cid=b&aid=3"
                        ]
+
+    it "holds a concurrent enqueue until the first queue change" $ do
+      requests <- newEmptyMVar
+      let device sendEvent line = when (commandPath line == "browse/add_to_queue") $
+            putMVar requests (dropSeq (commandQuery line), sendEvent (eventLine "player_queue_changed" "pid=1"))
+          add env cid = doing (enqueue AddToEnd (PlayContainer (SourceId 10) (ContainerId cid))) env
+          nextChange = snd <$> takeMVar requests
+      -- The fake has replied with success, but we control when each change arrives.
+      let runBoth env = withAsync (add env "a") $ \first -> do
+            settleFirst <- nextChange
+            withAsync (add env "b") $ \second -> do
+              timeout 200000 (fst <$> takeMVar requests) `shouldReturn` Nothing
+              settleFirst
+              settleSecond <- nextChange
+              settleSecond
+              wait first >> wait second
+      -- Finish before enqueue's three-second fallback can mask a missing event.
+      result <- timeout 2000000 (withFakeDeviceAfter device Nothing replyTo runBoth)
+      fmap fst result `shouldBe` Just ()
 
     -- The event may be lost, or events may be off. After the command
     -- timeout the dangerous second is long over: go on, do not fail.

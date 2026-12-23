@@ -86,5 +86,5 @@ readLines lineEnd chunkLength maxLineLen sock route = go emptyPending
       when (BS.length line > maxLineLen) $
         throwIO LineTooLong
       route line
-    when (pending'.size > maxLineLen) $ throwIO LineTooLong
+    when (pending'.size > (maxLineLen + BS.length lineEnd - 1)) $ throwIO LineTooLong
     go pending'

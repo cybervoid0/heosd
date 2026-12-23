@@ -42,7 +42,7 @@ import Heos.Time (toMicros)
 import Heos.Types (Account (..), Player (..))
 import Network.Socket qualified as S
 import System.Timeout qualified as TO
-import UnliftIO (finally, liftIO, newTVarIO, race, readTVarIO, writeIORef)
+import UnliftIO (finally, liftIO, newMVar, newTVarIO, race, readTVarIO, writeIORef)
 
 -- Whether there is a connection right now.
 data Link = Down | Up DeviceEnv
@@ -130,7 +130,8 @@ deviceInit params established act = do
   liftIO . withAvr params.avr heos.sockets.address $ \avrEnv -> runApp heos $ do
     chan <- subscribe
     state <- initialize >>= newTVarIO
-    let devEnv = DeviceEnv{heos, avr = avrEnv, state}
+    queueLock <- newMVar ()
+    let devEnv = DeviceEnv{heos, avr = avrEnv, state, queueLock}
         inDevice = liftIO . runApp devEnv
     inDevice initLog
     writeIORef established True
