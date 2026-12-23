@@ -1,6 +1,6 @@
 # Revision history for heos
 
-## 0.1.0.0 -- 2026-12-22
+## 0.1.0.0 -- 2026-12-23
 
 * First version: discovery over SSDP, a supervised connection with
   heartbeats and reconnect, typed commands and events, a live view of the
