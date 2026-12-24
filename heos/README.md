@@ -37,7 +37,7 @@ main = do
         Just (source, criterion) ->
           search source criterion "Kind of Blue" >>= \case
             [] -> pure ()
-            found : _ -> enqueue AddReplaceAndPlay found.target
+            found : _ -> playItem found.target
 ```
 
 ## What it can do
