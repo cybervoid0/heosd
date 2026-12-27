@@ -18,7 +18,7 @@ import Heos (
   toMicros,
  )
 
-import Heos.Mcp (HeosToolSettings (..), defaultMcpSettings)
+import Heosd.Mcp (HeosToolSettings (..), defaultMcpSettings)
 import MCP.Server (HttpConfig (..), defaultHttpConfig)
 import System.Directory (XdgDirectory (XdgConfig), doesFileExist, getXdgDirectory)
 import System.Exit (die)

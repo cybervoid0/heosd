@@ -3,8 +3,10 @@
 -- | The MCP tools over a fake device. Two layers: what the agent sees and
 --   sends (the derived schema and argument decoding, the same derive line
 --   the server uses), and what each call does on the wire and says back.
-module Heos.McpSpec (spec) where
+module Heosd.McpSpec (spec) where
 
+import Control.Concurrent (MVar, newMVar, readMVar, threadDelay)
+import Control.Concurrent.Async (Async, async, cancel, poll, wait)
 import Control.Exception (throwIO)
 import Control.Monad (when, (>=>))
 import Data.Aeson (Value (..), toJSON)
@@ -14,28 +16,30 @@ import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
 import Data.List (isPrefixOf)
 import Data.Map qualified as Map
+import Data.Maybe (isJust, isNothing)
 import Data.Text (Text)
 import Data.Text qualified as T
+import Data.Time (addUTCTime, getCurrentTime)
 import Heos.Device (Catalogue (..), DeviceEnv)
 import Heos.Device qualified as D (LiveState (..))
 import Heos.Error (ConnectionError (..))
 import Heos.FakeAmp (replyingWith, statefulAmp, withAmp)
 import Heos.FakeDevice (commandPath, doing, emptySearch, eventLine, failReply, fixture, replyTo, scripted, sent, withCatalogue, withFakeDevice, withFakeDeviceAfter, withLive, withLiveState)
 import Heos.Logger (Severity (..), capturing)
-import Heos.Mcp
 import Heos.Operations (getSources)
 import Heos.Types (ContainerId (..), MediaId (..), MusicSource (..), OnOff (..), Playable (..), QueueId (..), SourceId (..))
 import Heos.Types qualified as H (PlayState (..), Track (..))
+import Heosd.Mcp
 import MCP.Server (Content (..), ToolCallHandler, ToolDefinition (..), ToolListHandler, ToolResult (..), anonymousContext)
 import MCP.Server.Derive (deriveToolHandlerWithDescription)
 import Test.Hspec
 import Test.QuickCheck (Gen, choose, elements, forAll, listOf1, oneof, (===))
 
 -- The tools exactly as the server derives them, over the given device.
-toolsFor :: IO DeviceEnv -> (ToolListHandler, ToolCallHandler)
-toolsFor getDevice = $(deriveToolHandlerWithDescription ''HeosTool 'handle descriptions)
+toolsFor :: MVar (Maybe HeosdTimer) -> IO DeviceEnv -> (ToolListHandler, ToolCallHandler)
+toolsFor timer getDevice = $(deriveToolHandlerWithDescription ''HeosTool 'handle descriptions)
  where
-  handle = handleTool mempty limits getDevice
+  handle = handleTool mempty limits getDevice timer
 
 -- What the tools are held to in these tests: no louder than 40, no more
 -- than 10 search results.
@@ -44,12 +48,15 @@ limits = HeosToolSettings{maxVolume = 40, searchResAmount = 10}
 
 -- The tool definitions as the agent gets them in tools/list.
 listed :: IO [ToolDefinition]
-listed = fst (toolsFor (fail "tools/list must not touch the device")) anonymousContext
+listed = do
+  timer <- noTimer
+  fst (toolsFor timer (fail "tools/list must not touch the device")) anonymousContext
 
 -- A call the way the agent makes it: a tool name and JSON arguments.
 callJson :: DeviceEnv -> Text -> [(Text, Value)] -> IO (Either String ToolResult)
-callJson dev name args =
-  either (Left . show) Right <$> snd (toolsFor (pure dev)) anonymousContext name (Map.fromList args)
+callJson dev name args = do
+  timer <- noTimer
+  either (Left . show) Right <$> snd (toolsFor timer (pure dev)) anonymousContext name (Map.fromList args)
 
 -- A call with the arguments already decoded.
 call :: HeosTool -> DeviceEnv -> IO ToolResult
@@ -57,7 +64,28 @@ call = callWith limits
 
 -- The same call under other limits.
 callWith :: HeosToolSettings -> HeosTool -> DeviceEnv -> IO ToolResult
-callWith held tool dev = handleTool mempty held (pure dev) anonymousContext tool
+callWith held tool dev = do
+  timer <- noTimer
+  handleTool mempty held (pure dev) timer anonymousContext tool
+
+-- No sleep timer set, as when the daemon starts.
+noTimer :: IO (MVar (Maybe HeosdTimer))
+noTimer = newMVar Nothing
+
+-- A call that shares its sleep timer with other calls, as they do in the
+-- daemon.
+callSharing :: MVar (Maybe HeosdTimer) -> HeosTool -> DeviceEnv -> IO ToolResult
+callSharing timer tool dev = handleTool mempty limits (pure dev) timer anonymousContext tool
+
+-- A timer whose thread is this one, due in so many seconds from now.
+timerDue :: Int -> Async () -> IO (MVar (Maybe HeosdTimer))
+timerDue seconds thread = do
+  now <- getCurrentTime
+  newMVar (Just HeosdTimer{thread, endsAt = addUTCTime (fromIntegral seconds) now})
+
+-- A timer thread that is still waiting: far longer than a test runs.
+waiting :: IO (Async ())
+waiting = async (threadDelay 600_000_000)
 
 -- heos_power as the agent calls it: askPower "on" is {"power": "on"}. A call
 -- the server could not read fails the test.
@@ -126,12 +154,12 @@ field name (Object o) = KM.lookup (Key.fromText name) o
 field _ _ = Nothing
 
 spec :: Spec
-spec = describe "Heos.Mcp" $ do
+spec = describe "Heosd.Mcp" $ do
   describe "what the agent sees" $ do
-    it "eight tools, named in snake_case" $ do
+    it "nine tools, named in snake_case" $ do
       defs <- listed
       map (.toolDefinitionName) defs
-        `shouldMatchList` ["heos_status", "heos_queue", "heos_play_music", "heos_play_found", "heos_search", "heos_transport", "heos_volume", "heos_power"]
+        `shouldMatchList` ["heos_status", "heos_queue", "heos_play_music", "heos_play_found", "heos_search", "heos_transport", "heos_volume", "heos_power", "heos_sleep"]
 
     -- A tool without a description is a guess for the agent: the derive
     -- falls back to the constructor's name.
@@ -597,6 +625,81 @@ spec = describe "Heos.Mcp" $ do
       result.toolResultIsError `shouldBe` True
       cmds `shouldBe` []
 
+  -- The shortest timer is a minute, so the fade itself is not run here:
+  -- these tests are about setting the timer, asking about it and cancelling.
+  describe "heos_sleep" $ do
+    it "sets a timer, and the device hears nothing yet" $ do
+      timer <- noTimer
+      (result, cmds) <- withLive replyTo (callSharing timer (HeosSleep 30))
+      result.toolResultIsError `shouldBe` False
+      said result `shouldSatisfy` ("30 min" `T.isInfixOf`)
+      cmds `shouldBe` []
+      Just set <- readMVar timer
+      poll set.thread >>= (`shouldSatisfy` isNothing)
+      cancel set.thread
+
+    it "is read from {\"minutes\": 0}" $ do
+      (result, _) <- withLive replyTo (\d -> callJson d "heos_sleep" [("minutes", Number 0)])
+      ((.toolResultIsError) <$> result) `shouldBe` Right False
+
+    it "heos_status tells how long is left" $ do
+      timer <- noTimer
+      (result, _) <- withLive replyTo $ \d -> callSharing timer (HeosSleep 30) d >> callSharing timer HeosStatus d
+      said result `shouldSatisfy` ("Sleep in 30 min." `T.isSuffixOf`)
+      readMVar timer >>= mapM_ (cancel . (.thread))
+
+    -- 61 seconds are more than a minute, so they read as 2.
+    it "heos_status rounds the time left up" $ do
+      thread <- waiting
+      timer <- timerDue 61 thread
+      (result, _) <- withLive replyTo (callSharing timer HeosStatus)
+      said result `shouldSatisfy` ("Sleep in 2 min." `T.isSuffixOf`)
+      cancel thread
+
+    it "heos_status says when the music is fading out" $ do
+      thread <- waiting
+      timer <- timerDue (-5) thread
+      (result, _) <- withLive replyTo (callSharing timer HeosStatus)
+      said result `shouldSatisfy` ("fading out now." `T.isSuffixOf`)
+      cancel thread
+
+    it "heos_status is silent about a timer that has finished" $ do
+      thread <- async (pure ())
+      wait thread
+      timer <- timerDue (-60) thread
+      (result, _) <- withLive replyTo (callSharing timer HeosStatus)
+      said result `shouldNotSatisfy` ("Sleep" `T.isInfixOf`)
+
+    it "0 stops the timer's thread and forgets it" $ do
+      thread <- waiting
+      timer <- timerDue 600 thread
+      (result, cmds) <- withLive replyTo (callSharing timer (HeosSleep 0))
+      result.toolResultIsError `shouldBe` False
+      cmds `shouldBe` []
+      poll thread >>= (`shouldSatisfy` isJust)
+      isNothing <$> readMVar timer `shouldReturn` True
+
+    it "0 without a timer is not an error" $ do
+      (result, _) <- withLive replyTo (call (HeosSleep 0))
+      result.toolResultIsError `shouldBe` False
+
+    it "a new timer stops the thread of the old one" $ do
+      old <- waiting
+      timer <- timerDue 600 old
+      _ <- withLive replyTo (callSharing timer (HeosSleep 30))
+      poll old >>= (`shouldSatisfy` isJust)
+      Just new <- readMVar timer
+      poll new.thread >>= (`shouldSatisfy` isNothing)
+      cancel new.thread
+
+    it "a negative number is a tool error, and the timer set before stays" $ do
+      thread <- waiting
+      timer <- timerDue 600 thread
+      (result, _) <- withLive replyTo (callSharing timer (HeosSleep (-5)))
+      result.toolResultIsError `shouldBe` True
+      poll thread >>= (`shouldSatisfy` isNothing)
+      cancel thread
+
   -- The cached volume is 15.
   describe "heos_volume" $ do
     it "with no arguments says the level, and that it is muted" $ do
@@ -684,7 +787,8 @@ spec = describe "Heos.Mcp" $ do
 
   describe "failures" $ do
     it "no device yet is a tool error that says to try again" $ do
-      result <- handleTool mempty limits (throwIO Unavailable) anonymousContext HeosStatus
+      timer <- noTimer
+      result <- handleTool mempty limits (throwIO Unavailable) timer anonymousContext HeosStatus
       result.toolResultIsError `shouldBe` True
       said result `shouldSatisfy` ("reconnecting" `T.isInfixOf`)
 
@@ -694,7 +798,8 @@ spec = describe "Heos.Mcp" $ do
   describe "log" $ do
     it "a call is logged at Info with the tool and its arguments" $ do
       (spy, logged) <- capturing
-      _ <- withLive replyTo (\d -> handleTool spy limits (pure d) anonymousContext (HeosVolume (Just 30) Nothing Nothing))
+      timer <- noTimer
+      _ <- withLive replyTo (\d -> handleTool spy limits (pure d) timer anonymousContext (HeosVolume (Just 30) Nothing Nothing))
       entries <- logged
       [msg | (Info, msg) <- entries, "MCP " `isPrefixOf` msg]
         `shouldSatisfy` any ("MCP HeosVolume {level = Just 30" `isPrefixOf`)
@@ -703,7 +808,8 @@ spec = describe "Heos.Mcp" $ do
     -- the device is in the log too.
     it "a call without a device is logged at Warn, and answered as a tool error" $ do
       (spy, logged) <- capturing
-      result <- handleTool spy limits (throwIO Unavailable) anonymousContext HeosStatus
+      timer <- noTimer
+      result <- handleTool spy limits (throwIO Unavailable) timer anonymousContext HeosStatus
       result.toolResultIsError `shouldBe` True
       entries <- logged
       [msg | (Warn, msg) <- entries] `shouldSatisfy` any ("MCP HeosStatus has failed" `isPrefixOf`)

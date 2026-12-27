@@ -53,11 +53,14 @@ common defaults
 library
     import:           defaults
     hs-source-dirs:   src
-    exposed-modules:  Heos.Mcp
+    exposed-modules:  Heosd.Mcp
     build-depends:    heos
                     , text
                     , mtl
                     , mcp-server
+                    , time
+                    , async
+                    , unliftio
 
 executable heosd
     import:           defaults
@@ -89,13 +92,14 @@ test-suite heosd-test
     hs-source-dirs:   test
                       ../heos/test
     main-is:          Main.hs
-    other-modules:    Heos.McpSpec
+    other-modules:    Heosd.McpSpec
                       Heos.FakeDevice
                       Heos.FakeAmp
     build-tool-depends: hspec-discover:hspec-discover
     build-depends:    heos
                     , heosd
                     , text
+                    , time
                     , bytestring
                     , network
                     , stm

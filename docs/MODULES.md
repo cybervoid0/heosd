@@ -6,13 +6,13 @@
 
 Репозиторий состоит из двух пакетов. `heos/` это библиотека: она говорит с
 аппаратом и про MCP не знает, её можно подключить отдельно. `heosd/` это
-демон: инструменты агента (`heosd/src/Heos/Mcp.hs`), программа (`heosd/app/`)
+демон: инструменты агента (`heosd/src/Heosd/Mcp.hs`), программа (`heosd/app/`)
 и их тесты; он зависит от библиотеки. Всё, что ниже до раздела про MCP,
 лежит в `heos/src/`.
 
 Путь одной просьбы сверху вниз по слоям, на примере «найди трек»:
 
-1. `Heos.Mcp` получает от агента `heos_search` со словом `track`.
+1. `Heosd.Mcp` получает от агента `heos_search` со словом `track`.
 2. `Heos.Operations` выбирает, где искать (`whereToSearch`), и ищет (`search`).
 3. `Heos.Command.Heos` превращает команду `Search` в строку `heos://browse/search?sid=10&…`.
 4. `Heos.Connection.Heos` отправляет строку в сокет и ждёт ответ.
@@ -202,7 +202,7 @@ HEOS-соединение это два сокета, как советует п
 
 | модуль | что в нём | главное |
 | -- | -- | -- |
-| `Heos.Mcp` | инструменты агента и их ответы словами | `HeosTool`, `handleTool`, `serverInfo`, `descriptions` |
+| `Heosd.Mcp` | инструменты агента и их ответы словами | `HeosTool`, `handleTool`, `serverInfo`, `descriptions` |
 
 Один конструктор `HeosTool` это один инструмент: `heos_status`,
 `heos_queue`, `heos_play_music`, `heos_search`, `heos_play_found`,
@@ -232,7 +232,7 @@ HEOS-соединение это два сокета, как советует п
 | модуль | что в нём |
 | -- | -- |
 | `Config` | форма YAML-файла; каждая секция необязательна |
-| `Settings` | читает `~/.config/heosd/config.yaml`, накладывает на `defaultParams` (из библиотеки) и `defaultMcpSettings` (из `Heos.Mcp`), создаёт журнал |
+| `Settings` | читает `~/.config/heosd/config.yaml`, накладывает на `defaultParams` (из библиотеки) и `defaultMcpSettings` (из `Heosd.Mcp`), создаёт журнал |
 | `Server` | запускает MCP-сервер по HTTP поверх `withSupervised` |
 | `Remote` | консольный стенд для ручной проверки; из `Main` сейчас не вызывается |
 | `Main` | `loadSettings >>= serve` |

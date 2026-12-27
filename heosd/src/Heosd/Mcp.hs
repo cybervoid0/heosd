@@ -12,9 +12,10 @@
 -- Nothing here knows about HTTP or Template Haskell. The server (in app/)
 -- turns 'HeosTool' into tool definitions with one derive line, passing
 -- 'descriptions' and 'handleTool' with its device.
-module Heos.Mcp (
+module Heosd.Mcp (
   HeosTool (..),
   HeosToolSettings (..),
+  HeosdTimer (..),
   Kind (..),
   Mode (..),
   Transport (..),
@@ -27,21 +28,25 @@ module Heos.Mcp (
 ) where
 
 import Control.Applicative ((<|>))
-import Control.Exception (Exception (displayException), Handler (..), catches)
+import Control.Concurrent (readMVar, threadDelay)
+import Control.Concurrent.Async (Async)
+import Control.Exception (Handler (..), catches)
 import Control.Monad (forM_, mfilter, when)
 import Control.Monad.Reader (ReaderT (runReaderT), liftIO)
 import Data.Bool (bool)
-import Data.Maybe (catMaybes, fromMaybe)
+import Data.Maybe (catMaybes, fromMaybe, isJust)
 import Data.Text (Text)
 import Data.Text qualified as T
+import Data.Time (UTCTime, addUTCTime, diffUTCTime, getCurrentTime)
 import Heos.App (runApp)
 import Heos.Device (DeviceEnv, DeviceM, LiveState (..))
 import Heos.Error (AvrError (..), CommandError (..), ConnectionError (..))
-import Heos.Logger (Logger, loggedInfo, timed)
+import Heos.Logger (Logger (logAt), Severity (Warn), loggedInfo, timed)
 import Heos.Operations
 import Heos.Types qualified as H
 import MCP.Server (ClientContext, Content (..), McpServerInfo (..), ToolResult, toolError, toolResult)
 import Text.Read (readMaybe)
+import UnliftIO (MVar, async, cancel, displayException, finally, handleAny, modifyMVar_, poll)
 
 -- | One constructor per tool. The name becomes the tool's name in
 --   snake_case (HeosPlayMusic is heos_play_music), the fields its
@@ -55,6 +60,7 @@ data HeosTool
   | HeosTransport {action :: Transport}
   | HeosVolume {level :: Maybe Int, delta :: Maybe Int, muted :: Maybe Bool}
   | HeosPower {power :: Power}
+  | HeosSleep {minutes :: Int}
   deriving (Show, Eq)
 
 -- The enumerations below reach the agent as lists of allowed strings, the
@@ -72,6 +78,8 @@ data Mode = Replace | PlayNext | Append deriving (Show, Eq)
 data Transport = Play | Pause | Next | Previous deriving (Show, Eq)
 
 data Power = On | Off | Read deriving (Show, Eq)
+
+data HeosdTimer = HeosdTimer {thread :: Async (), endsAt :: UTCTime}
 
 data QueueAction = Jump | Remove | Clear deriving (Show, Eq) -- то, что видит агент
 data QueueEdit = JumpTo Int | RemoveAt [Int] | ClearAll -- то, с чем работает код
@@ -126,6 +134,7 @@ descriptions =
   , ("HeosTransport", "Resume, pause, skip to the next track or go back to the previous one. play answers only when the music has started, which takes several seconds if the device was asleep: \"Playing.\" means it plays, no need to check heos_status.")
   , ("HeosVolume", "Set, change or mute the volume. With no arguments, tells the current level and whether it is muted.")
   , ("HeosPower", "Switch the device on or to standby, or tell which of the two it is. Not needed before playing: heos_play_music, heos_play_found and heos_transport play switch it on themselves. For when the user asks to turn it off or on, or whether it is on. Answers when the device has confirmed the change. After a switch the device is busy for about 15 seconds and takes no other power command: do not switch it again right away.")
+  , ("HeosSleep", "Stop the music after some minutes: a sleep timer. When the time is up, the volume fades out over 30 seconds, the music stops, and the volume goes back to what it was. For when the user wants to fall asleep to music or asks to turn it off later. Answers at once, there is no need to wait. A new call replaces the timer set before; 0 cancels it. heos_status tells how long is left.")
   , ("query", "What to look for, in the user's words: an artist, album, song or playlist name")
   , ("ids", "Ids from heos_search: the text inside the last brackets of a line, without the brackets, such as 10:LIBALBUM-58990510. In the order they should play")
   , ("kind", "What the query names. Default: track. With artist, playing means their most popular tracks")
@@ -137,12 +146,13 @@ descriptions =
   , ("delta", "Change from the current volume: -5 is a bit quieter, 5 a bit louder")
   , ("muted", "true silences the sound, false brings it back; the level is kept")
   , ("power", "on switches the device on; off puts it to standby, which stops the music; read changes nothing and tells whether it is on")
+  , ("minutes", "in how many minutes the music starts to fade out, such as 30; 0 cancels the timer")
   ]
 
 -- | Run one tool call. The device is asked for on every call: between two
 --   calls the link may have dropped and come back as a new device.
-handleTool :: Logger -> HeosToolSettings -> IO DeviceEnv -> ClientContext -> HeosTool -> IO ToolResult
-handleTool logger settings getDevice _ tool = logging onDevice `catches` failures
+handleTool :: Logger -> HeosToolSettings -> IO DeviceEnv -> MVar (Maybe HeosdTimer) -> ClientContext -> HeosTool -> IO ToolResult
+handleTool logger settings getDevice timerVar _ tool = logging onDevice `catches` failures
  where
   HeosToolSettings{searchResAmount, maxVolume} = settings
   -- Единственный вход в DeviceM: устройство берётся заново на каждый вызов.
@@ -154,10 +164,12 @@ handleTool logger settings getDevice _ tool = logging onDevice `catches` failure
   run = \case
     HeosStatus -> do
       LiveState{nowPlaying, volume, muted, playState} <- snapshot
+      sleepNote <- liftIO $ readMVar timerVar >>= maybe (pure Nothing) timerNote
       pure . done . T.unwords . catMaybes $
         [ Just (nowLine playState nowPlaying)
         , mutedNote muted
         , Just (volumeLine volume Nothing)
+        , sleepNote
         ]
     HeosQueue mbAction mbNum -> case queueEdit mbAction mbNum of
       Left errTxt -> pure . toolError $ errTxt
@@ -227,6 +239,56 @@ handleTool logger settings getDevice _ tool = logging onDevice `catches` failure
         On -> turnOn >> pure "Turned power on."
         Off -> turnOff >> pure "Turned power off."
         Read -> getPower >>= \p -> pure $ "Device is " <> bool "in standby mode." "on." (p == H.On)
+    HeosSleep{minutes} -> case compare minutes 0 of
+      -- Informs the agent that the minutes value below 0 is illegal
+      LT -> pure . toolError $ "Minutes cannot be negative: give a number such as 30, or 0 to cancel the timer."
+      -- By providing 0 (minutes), the agent can cancel the currently running timer
+      EQ -> do
+        modifyMVar_ timerVar $ \oldMb -> do
+          forM_ oldMb (cancel . (.thread))
+          pure Nothing
+        pure . done $ "Sleep timer was disabled."
+      -- By providing minutes > 0 the agent cancels the running timer and sets a new one
+      GT -> do
+        now <- liftIO getCurrentTime
+        let endsAt = addUTCTime (fromIntegral (minutes * 60)) now
+        modifyMVar_ timerVar $ \oldMb -> do
+          -- shut down old timer
+          forM_ oldMb (cancel . (.thread))
+          -- run new thread
+          thread <- liftIO . async $ handleAny logFailure runThread
+          -- putting new timer to MVar
+          pure $ Just HeosdTimer{thread, endsAt}
+        pure . done $ "Music will fade out and stop in " <> T.show minutes <> " min. Call again with 0 to cancel."
+       where
+        runThread = do
+          threadDelay (minutes * 60 * 1_000_000)
+          dev <- getDevice
+          runApp dev $ do
+            LiveState{volume, playState} <- snapshot
+            when (playState == H.Play) $ (fade volume >> stop) `finally` setVolume volume
+
+        logFailure e = logger.logAt Warn $ "Sleep timer has failed with: " <> displayException e
+
+fade :: Int -> DeviceM ()
+fade vol = forM_ [vol - 1, vol - 2 .. 0] $ \v -> do
+  setVolume v
+  liftIO $ threadDelay delay
+ where
+  delay = 30_000_000 `div` vol
+
+-- | What heos_status says about the timer: "Sleep in 12 min.", or nothing
+--   when it has already finished.
+timerNote :: HeosdTimer -> IO (Maybe Text)
+timerNote timer = do
+  finished <- isJust <$> poll timer.thread
+  now <- getCurrentTime
+  let left = ceiling (diffUTCTime timer.endsAt now / 60) :: Int
+  pure $ if finished then Nothing else Just (note left)
+ where
+  note left
+    | left > 0 = "Sleep in " <> T.show left <> " min."
+    | otherwise = "Sleep timer: fading out now."
 
 -- | Search where the kind can be searched: the first signed-in source that
 --   offers it. None is a tool error: the agent cannot fix it by retrying.
