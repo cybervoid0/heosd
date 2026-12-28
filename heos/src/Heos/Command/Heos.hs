@@ -36,7 +36,7 @@ import Data.Text.Encoding (encodeUtf8)
 import Heos.Envelope.Heos (Envelope (..), decodePayload, fromMessage, getAccount)
 import Heos.Error (CommandError (..))
 import Heos.ToParam (ToParam (..), fromParam, (.=), (.=?))
-import Heos.Types (Account (..), ContainerId, Credentials (..), GroupId, MediaId, MusicSource, OnOff, PlayState, Player, PlayerId, QueueId, QueueItem, QueueMode, RepeatMode, SearchCriteriaId, SearchCriterion, SearchResult, SourceId, Track, UpdateState, parseUpdateState)
+import Heos.Types (Account (..), ContainerId, Credentials (..), GroupId, MediaId, MusicSource, OnOff, PlayState, Player, PlayerId, QueueId, QueueItem, QueueMode, RepeatMode, SearchCriteriaId, SearchCriterion, SearchResult, SourceId (..), Track, UpdateState, parseUpdateState)
 import Heos.Url (UrlPair, renderCommandUrl)
 import Text.Read (readMaybe)
 
@@ -212,6 +212,8 @@ data Command a where
   AddContainerToQueue :: PlayerId -> SourceId -> ContainerId -> QueueMode -> Command ()
   -- | 4.4.12. Add a track to the queue.
   AddTrackToQueue :: PlayerId -> SourceId -> ContainerId -> MediaId -> QueueMode -> Command ()
+  -- | 4.4.13. The saved playlists.
+  GetPlaylists :: Command [SearchResult]
   -- | 4.4.14. Rename a playlist.
   RenamePlaylist :: SourceId -> ContainerId -> Text -> Command ()
   -- | 4.4.15. Delete a playlist.
@@ -284,6 +286,7 @@ decodeReply env = \case
   PlayUrl{} -> pure ()
   AddContainerToQueue{} -> pure ()
   AddTrackToQueue{} -> pure ()
+  GetPlaylists{} -> decodePayload env
   RenamePlaylist{} -> pure ()
   DeletePlaylist{} -> pure ()
   RetrieveMetadata{} -> pure ()
@@ -368,6 +371,9 @@ commandParts = \case
     ("browse/add_to_queue", [pid p, sid s, cid c, "aid" .= aid])
   AddTrackToQueue p s c m aid ->
     ("browse/add_to_queue", [pid p, sid s, cid c, mid m, "aid" .= aid])
+  GetPlaylists ->
+    let playlistSource = SourceId 1025
+     in ("browse/browse", [sid playlistSource])
   RenamePlaylist s c name -> ("browse/rename_playlist", [sid s, cid c, "name" .= name])
   DeletePlaylist s c -> ("browse/delete_playlist", [sid s, cid c])
   RetrieveMetadata s c -> ("browse/retrieve_metadata", [sid s, cid c])
