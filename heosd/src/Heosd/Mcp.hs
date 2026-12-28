@@ -31,7 +31,7 @@ import Control.Applicative ((<|>))
 import Control.Concurrent (readMVar, threadDelay)
 import Control.Concurrent.Async (Async)
 import Control.Exception (Handler (..), catches)
-import Control.Monad (forM_, mfilter, when)
+import Control.Monad (forM_, mfilter)
 import Control.Monad.Reader (ReaderT (runReaderT), liftIO)
 import Data.Bool (bool)
 import Data.Maybe (catMaybes, fromMaybe, isJust)
@@ -39,14 +39,15 @@ import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Time (UTCTime, addUTCTime, diffUTCTime, getCurrentTime)
 import Heos.App (runApp)
-import Heos.Device (DeviceEnv, DeviceM, LiveState (..))
+import Heos.Device (DeviceEnv, DeviceM)
 import Heos.Error (AvrError (..), CommandError (..), ConnectionError (..))
 import Heos.Logger (Logger (logAt), Severity (Warn), loggedInfo, timed)
 import Heos.Operations
+import Heos.Time (Seconds (..))
 import Heos.Types qualified as H
 import MCP.Server (ClientContext, Content (..), McpServerInfo (..), ToolResult, toolError, toolResult)
 import Text.Read (readMaybe)
-import UnliftIO (MVar, async, cancel, displayException, finally, handleAny, modifyMVar_, poll)
+import UnliftIO (MVar, async, cancel, displayException, handleAny, modifyMVar_, poll)
 
 -- | One constructor per tool. The name becomes the tool's name in
 --   snake_case (HeosPlayMusic is heos_play_music), the fields its
@@ -169,7 +170,10 @@ handleTool logger settings getDevice timerVar _ tool = logging onDevice `catches
   run :: HeosTool -> DeviceM ToolResult
   run = \case
     HeosStatus -> do
-      LiveState{nowPlaying, volume, muted, playState} <- snapshot
+      nowPlaying <- getNowPlaying
+      volume <- getVolume
+      muted <- getMute
+      playState <- getPlayState
       sleepNote <- liftIO $ readMVar timerVar >>= maybe (pure Nothing) timerNote
       repeatNote <- getPlayMode
       pure . done . T.unwords . catMaybes $
@@ -183,54 +187,40 @@ handleTool logger settings getDevice timerVar _ tool = logging onDevice `catches
       Left errTxt -> pure . toolError $ errTxt
       Right Nothing -> do
         playing <- getNowPlaying
+        playState <- getPlayState
         queue <- showQueue
-        pure . done $ queueText ((.qid) <$> playing) queue
+        pure . done $ queueText playState ((.qid) <$> playing) queue
       Right (Just (JumpTo n)) -> jumpToItem n >> pure (done ("Jumped to track " <> T.show n <> "."))
       Right (Just (RemoveAt ns)) -> queueRemoveAt ns >> pure (done ("Removed " <> T.show (length ns) <> " track(s) from queue."))
       Right (Just ClearAll) -> clearQueue >> pure (done "Queue is now empty.")
     HeosPlayMusic{query, kind, mode} ->
-      let placing = fromMaybe Replace mode
-       in withSource kind $ \sid scid -> do
-            -- Wake the device before the search, not after: its relays
-            -- take seconds, and the search runs meanwhile. Only when the
-            -- music is to start now; queued music can wait.
-            when (placing == Replace) ensureOn
-            search sid scid query >>= \case
-              [] -> pure . toolError $ nothingFound query
-              best : _ -> done <$> start placing [best.target] (pure (describe best))
+      search (searchKind kind) query >>= \case
+        [] -> pure . toolError $ nothingFound query
+        best : _ -> done <$> start (fromMaybe Replace mode) [best.target] (pure (describe best))
     HeosPlayFound{ids, mode} ->
       let placing = fromMaybe Replace mode
        in case traverse decodePlayable ids of
             Nothing -> pure $ toolError "One of the ids is not an id from heos_search. Nothing was queued."
             Just [] -> pure $ toolError "No ids given."
             Just ps -> do
-              when (placing == Replace) ensureOn
               -- The ids name albums and tracks, not their titles. When the
               -- music starts now, the track that began says what plays.
               let count = T.show (length ps) <> " item(s)"
                   nowOr fallback = maybe fallback (\t -> trackLine t.song t.artist t.album) <$> askNowPlaying
               done <$> start placing ps (if placing == Replace then nowOr count else pure count)
     HeosSearch{query, kind} ->
-      withSource kind $ \sid scid ->
-        search sid scid query >>= \case
-          [] -> pure . done $ nothingFound query
-          found -> pure . done . T.intercalate "\n" . map listed . take searchResAmount $ found
+      search (searchKind kind) query >>= \case
+        [] -> pure . done $ nothingFound query
+        found -> pure . done . T.intercalate "\n" . map listed . take searchResAmount $ found
     HeosTransport{action} ->
       done <$> case action of
-        -- Resuming takes a while when the device was asleep: about 6 s
-        -- as measured. So the answer waits for the device to say it plays,
-        -- the same as the play tools. When it plays already no such event
-        -- will come, so there is nothing to wait for.
-        Play -> do
-          LiveState{playState} <- snapshot
-          if playState == H.Play
-            then play >> pure "Playing."
-            else bool "Sent, but playback has not started." "Playing." <$> untilPlaying play
+        Play -> bool "Sent, but playback has not started." "Playing." <$> play
         Pause -> pause >> pure "Paused."
         Next -> next >> pure "Skipped to the next track."
         Previous -> prev >> pure "Back to the previous track."
     HeosVolume{level, delta, muted} -> do
-      LiveState{volume, muted = muteState} <- snapshot
+      volume <- getVolume
+      muteState <- getMute
       -- Computed here rather than sent as volume_up/volume_down: the device
       -- takes steps of 1 to 10 only, and an agent may well ask for 20.
       let requested = level <|> (volume +) <$> delta
@@ -272,13 +262,11 @@ handleTool logger settings getDevice timerVar _ tool = logging onDevice `catches
         runThread = do
           threadDelay (minutes * 60 * 1_000_000)
           dev <- getDevice
-          runApp dev $ do
-            LiveState{volume, playState} <- snapshot
-            when (playState == H.Play) $ (fade volume >> stop) `finally` setVolume volume
+          runApp dev $ fadeOut (Seconds 30)
 
         logFailure e = logger.logAt Warn $ "Sleep timer has failed with: " <> displayException e
     HeosPlayMode{repeat = newRepeat, shuffle = newShuffle} -> do
-      LiveState{repeatMode, shuffle} <- snapshot
+      (repeatMode, shuffle) <- getPlayMode
       let mode = maybe repeatMode toRepeatMode newRepeat
           order = fromMaybe shuffle newShuffle
       setPlayMode mode order
@@ -302,13 +290,6 @@ playModeNote mode shuffle = T.unwords [repeatPart, shufflePart]
     H.RepeatOne -> "Repeating this track."
     H.RepeatOff -> "Repeat off."
 
-fade :: Int -> DeviceM ()
-fade vol = forM_ [vol - 1, vol - 2 .. 0] $ \v -> do
-  setVolume v
-  liftIO $ threadDelay delay
- where
-  delay = 30_000_000 `div` vol
-
 -- | What heos_status says about the timer: "Sleep in 12 min.", or nothing
 --   when it has already finished.
 timerNote :: HeosdTimer -> IO (Maybe Text)
@@ -322,16 +303,6 @@ timerNote timer = do
     | left > 0 = "Sleep in " <> T.show left <> " min."
     | otherwise = "Sleep timer: fading out now."
 
--- | Search where the kind can be searched: the first signed-in source that
---   offers it. None is a tool error: the agent cannot fix it by retrying.
-withSource :: Maybe Kind -> (H.SourceId -> H.SearchCriteriaId -> DeviceM ToolResult) -> DeviceM ToolResult
-withSource kind act =
-  whereToSearch sk >>= \case
-    Nothing -> pure $ toolError "No signed-in music service on the player can search for that."
-    Just (sid, scid) -> act sid scid
- where
-  sk = searchKind (fromMaybe Track kind)
-
 -- | Put the found music where the mode says, in the order given, and say
 --   what was done. `naming` names the music: "Mir by OTT", "2 item(s)".
 --   It runs after the music is in place, so it may ask what began to play.
@@ -340,23 +311,21 @@ withSource kind act =
 start :: Mode -> [H.Playable] -> DeviceM Text -> DeviceM Text
 start mode ps naming = case mode of
   Replace -> do
-    (playing, ms) <- timed . untilPlaying $ do
-      forM_ (take 1 ps) playItem
-      forM_ (drop 1 ps) (enqueue H.AddToEnd)
+    (playing, ms) <- timed (playAll ps)
     what <- naming
     let seconds = T.show (round (fromIntegral ms / 1000 :: Double) :: Int)
     pure $
       if playing
         then "Playing " <> what <> ". Sound after " <> seconds <> " s."
         else "Queued, but playback has not started after " <> seconds <> " s: " <> what <> "."
-  -- С последнего к первому: каждый встаёт сразу за играющим.
-  PlayNext -> forM_ (reverse ps) (enqueue H.AddPlayNext) >> said "Will play next: "
-  Append -> forM_ ps (enqueue H.AddToEnd) >> said "Added to the end of the queue: "
+  PlayNext -> queueNext ps >> said "Will play next: "
+  Append -> queueLast ps >> said "Added to the end of the queue: "
  where
   said verb = (\what -> verb <> what <> ".") <$> naming
 
-searchKind :: Kind -> H.SearchKind
-searchKind = \case
+-- | What to search for; a track when the agent did not say.
+searchKind :: Maybe Kind -> H.SearchKind
+searchKind kind = case fromMaybe Track kind of
   Artist -> H.ArtistKind
   Album -> H.AlbumKind
   Track -> H.TrackKind
@@ -373,6 +342,7 @@ failures =
       NoReply -> failed "The player did not answer in time. It may be busy or still waking up; try again."
       Refused _ text -> failed $ "The player refused: " <> fromMaybe "no reason given" text <> "."
       Unreadable what -> failed $ "The player answered with something heosd could not read: " <> what
+      NowhereToSearch -> failed "No signed-in music service on the player can search for that."
   , Handler $ \case
       AvrNoReply -> failed "The device did not answer over telnet. It may still be switching on or off, which takes about 15 seconds: wait and try again. If it keeps happening, it may be off the network."
       AvrUnavailable -> failed "heosd has no telnet line to the device, so it cannot switch it on or off."
@@ -411,14 +381,18 @@ trackLine song artist album = song <> part " by " artist <> part ", from " album
 --   next, numbered as the device numbers it. What was played is left out,
 --   and so is everything past 'queueShown': a queue of whole albums runs
 --   to hundreds of tracks, and the agent pays for every line.
-queueText :: Maybe H.QueueId -> [H.QueueItem] -> Text
-queueText _ [] = "The queue is empty."
-queueText current items = T.intercalate "\n" (header : map numbered shown <> more)
+queueText :: H.PlayState -> Maybe H.QueueId -> [H.QueueItem] -> Text
+queueText _ _ [] = "The queue is empty."
+queueText playState current items = T.intercalate "\n" (header : map numbered shown <> more)
  where
   total = length items
   (header, upcoming) = case break (\i -> Just i.qid == current) items of
-    (_, now : rest) -> ("Track " <> number now <> " of " <> T.show total <> " is playing: " <> itemLine now <> ".", rest)
+    (_, now : rest) -> ("Track " <> number now <> " of " <> T.show total <> doing <> itemLine now <> ".", rest)
     _ -> (T.show total <> " tracks in the queue, none of them playing.", items)
+  doing = case playState of
+    H.Play -> " is playing: "
+    H.Pause -> " is paused: "
+    H.Stop -> " is stopped: "
   (shown, hidden) = splitAt queueShown upcoming
   more = ["And " <> T.show (length hidden) <> " more." | not (null hidden)]
   numbered i = number i <> ". " <> itemLine i

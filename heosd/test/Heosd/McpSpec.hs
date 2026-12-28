@@ -273,6 +273,15 @@ spec = describe "Heosd.Mcp" $ do
       map (T.takeWhile (/= '.')) (drop 1 lines') `shouldBe` map (T.pack . show) [3 .. 12 :: Int] <> ["And 63 more"]
       sent cmds `shouldBe` [("player/get_queue", "pid=1")]
 
+    -- Found in a live test: the device was in standby, and the queue still
+    -- said its first track "is playing".
+    forM_ [(H.Pause, "is paused"), (H.Stop, "is stopped")] $ \(state, words') ->
+      it ("says the track " <> T.unpack words' <> " when it does not play") $ do
+        reply <- queued
+        (result, _) <- withLive reply (playingTrack 2 >=> withLiveState (\l -> l{D.playState = state}) >=> call (HeosQueue Nothing Nothing))
+        take 1 (T.lines (said result))
+          `shouldBe` ["Track 2 of 75 " <> words' <> ": Facing East by Thievery Corporation, from The Richest Man In Babylon."]
+
     it "near the end, lists what is left and no more" $ do
       reply <- queued
       (result, _) <- withLive reply (playingTrack 74 >=> call (HeosQueue Nothing Nothing))
@@ -389,6 +398,7 @@ spec = describe "Heosd.Mcp" $ do
       let noCriteria = withCatalogue (\c -> c{criteria = Map.empty})
       (result, cmds) <- withLive replyTo (noCriteria >=> call (HeosPlayMusic "x" Nothing Nothing))
       result.toolResultIsError `shouldBe` True
+      said result `shouldBe` "No signed-in music service on the player can search for that."
       cmds `shouldBe` []
 
     -- The live failure, end to end: after a reconnect the catalogue had
@@ -540,7 +550,7 @@ spec = describe "Heosd.Mcp" $ do
       ((result, cmds), lines') <- withAmp (replyingWith amp) $ \conn ->
         withFakeDevice (Just conn) replyTo (call (HeosPlayFound [kidA] Nothing))
       result.toolResultIsError `shouldBe` False
-      take 2 lines' `shouldBe` ["PW?", "PWON"]
+      lines' `shouldBe` ["PW?", "PWON"]
       map fst (added cmds) `shouldBe` ["browse/add_to_queue"]
 
     it "leaves the device alone when the music only goes to the queue" $ do
@@ -803,28 +813,23 @@ spec = describe "Heosd.Mcp" $ do
       said result `shouldBe` "Sound on. Volume 15."
       sent cmds `shouldBe` [("player/set_mute", "pid=1&state=off")]
 
-  -- heos_play_music wakes the device before it searches: the relays take
-  -- some fifteen seconds, the search two of them, and so the search runs
-  -- while the device wakes. The play itself asks once more and finds it on.
-  describe "heos_play_music wakes the device before the search" $ do
-    it "switches it on, then searches and plays" $ do
+  describe "heos_play_music wakes the device to play" $ do
+    it "searches, then switches it on and plays" $ do
       amp <- statefulAmp Off
       found <- searchReplying <$> fixture "search_ok_computer.json"
       ((result, cmds), lines') <- withAmp (replyingWith amp) $ \conn ->
         withFakeDevice (Just conn) found (call (HeosPlayMusic "Ok Computer" Nothing Nothing))
       result.toolResultIsError `shouldBe` False
-      lines' `shouldBe` ["PW?", "PWON", "PW?"]
+      lines' `shouldBe` ["PW?", "PWON"]
       map commandPath cmds `shouldBe` ["browse/search", "browse/add_to_queue"]
 
-    -- The price of waking first: when nothing is found, the device is on
-    -- for nothing. Fifteen seconds now against a device left on.
-    it "has switched it on even when the search finds nothing" $ do
+    it "leaves it off when the search finds nothing" $ do
       amp <- statefulAmp Off
       let nothing = searchReplying emptySearch
       ((result, _), lines') <- withAmp (replyingWith amp) $ \conn ->
         withFakeDevice (Just conn) nothing (call (HeosPlayMusic "zzz" Nothing Nothing))
       result.toolResultIsError `shouldBe` True
-      lines' `shouldBe` ["PW?", "PWON"]
+      lines' `shouldBe` []
 
     -- Music put in the queue does not play yet: no reason to wake anything.
     it "leaves it alone when the music only goes to the queue" $ do

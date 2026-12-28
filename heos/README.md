@@ -30,24 +30,22 @@ main = do
   -- link drops. getDevice gives the current connection.
   withSupervised (defaultParams logger) $ \getDevice -> do
     device <- getDevice
-    runApp device $ do
+    started <- runApp device $ do
       setVolume 15
-      whereToSearch AlbumKind >>= \case
-        Nothing -> pure () -- no signed-in music service that can search
-        Just (source, criterion) ->
-          search source criterion "Kind of Blue" >>= \case
-            [] -> pure ()
-            found : _ -> playItem found.target
+      search AlbumKind "Kind of Blue" >>= \case
+        [] -> pure False
+        found : _ -> playAll [found.target]
+    putStrLn $ if started then "Playing" else "Nothing plays"
 ```
 
 ## What it can do
 
 | Group | Actions |
 | -- | -- |
-| Playback | play, pause, stop, next and previous track, what is playing now |
+| Playback | play, pause, stop, fade out, next and previous track, repeat and shuffle, what is playing now |
 | Volume | read, set, raise and lower, mute |
 | Search | find an artist, album, track or playlist in a signed-in music service |
-| Queue | add, list, jump to a track, remove tracks, clear |
+| Queue | add next or last, list, jump to a track, remove tracks, clear |
 | Power | switch the receiver on or to standby |
 | Everything else | any command of the protocol can be sent with `sendCommand` |
 

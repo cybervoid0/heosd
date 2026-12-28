@@ -13,7 +13,7 @@
 Путь одной просьбы сверху вниз по слоям, на примере «найди трек»:
 
 1. `Heosd.Mcp` получает от агента `heos_search` со словом `track`.
-2. `Heos.Operations` выбирает, где искать (`whereToSearch`), и ищет (`search`).
+2. `Heos.Operations` ищет (`search`): сам выбирает источник, который это умеет.
 3. `Heos.Command.Heos` превращает команду `Search` в строку `heos://browse/search?sid=10&…`.
 4. `Heos.Connection.Heos` отправляет строку в сокет и ждёт ответ.
 5. `Heos.Envelope.Heos` разбирает JSON ответа, `Heos.Types.Browse` даёт типы результата.
@@ -35,7 +35,7 @@
 
 - `DiscoveryError`: аппарат не нашёлся в сети.
 - `ConnectionError`: связь с аппаратом потеряна или её нет (`ConnectionLost`, `NoPlayers`, `Unavailable`…).
-- `CommandError`: что стало с отправленной командой: `Refused` (аппарат отказал), `Unreadable` (ответ не разобрать), `NoReply` (молчит).
+- `CommandError`: что стало с отправленной командой: `Refused` (аппарат отказал), `Unreadable` (ответ не разобрать), `NoReply` (молчит), `NowhereToSearch` (искать негде, команда не отправлена).
 - `AvrError`: то же для telnet-линии усилителя.
 
 `HasLogger` достаёт журнал из любого значения, у которого он один:
@@ -182,19 +182,24 @@ HEOS-соединение это два сокета, как советует п
 
 Операции бывают двух видов, и по имени это не видно, только по реализации:
 
-- Читают из состояния (`readState`), аппарат не спрашивают: `getPlayers`, `getSources`, `getNowPlaying`, `getPlayState`, `getVolume`, `getMute`, `whereToSearch`.
-- Отправляют команду (`call`, для своего плеера `forPlayer`): `play`, `setVolume`, `search`, `playItem`, `enqueue`, `showQueue`…
+- Читают из состояния (`readState`), аппарат не спрашивают: `getPlayers`, `getSources`, `getNowPlaying`, `getPlayState`, `getVolume`, `getMute`, `getPlayMode`.
+- Отправляют команду (`call`, для своего плеера `forPlayer`): `play`, `playAll`, `setVolume`, `search`, `queueNext`, `queueLast`, `showQueue`…
 
-Поиск идёт в два шага. `whereToSearch` по виду (`TrackKind`) отдаёт пару
-«источник и его номер поиска», для треков на Tidal это `(10, 3)`, или
-`Nothing`, если искать негде. `search` с этой парой отправляет команду.
-Взять номер больше неоткуда, поэтому вызвать `search` для источника,
-который искать не умеет, не получится.
+Одно действие — одна функция. Служебное лежит в конце модуля, под чертой
+`Internal`, и наружу не выходит.
+
+`search` сам находит источник: по виду (`TrackKind`) `searchable` из
+`Heos.Device.State` даёт пары «источник и его номер поиска», для треков на
+Tidal это `(10, 3)`, и берётся первая. Если искать негде, `search` бросает
+`NowhereToSearch`.
+
+`play` и `playAll` сами включают усилитель, ждут, пока музыка заиграет, до
+25 секунд, и возвращают, заиграла ли она.
 
 Питание идёт по telnet: HEOS не умеет включить усилитель. `getPower`,
-`turnOn`, `turnOff` без telnet-линии бросают `AvrUnavailable`. `ensureOn`
-включает усилитель перед игрой и ошибки telnet проглатывает: это не повод
-не играть.
+`turnOn`, `turnOff` без telnet-линии бросают `AvrUnavailable`. Внутренняя
+`ensureOn` включает усилитель перед игрой и ошибки telnet проглатывает: это
+не повод не играть.
 
 ## MCP: что видит агент
 

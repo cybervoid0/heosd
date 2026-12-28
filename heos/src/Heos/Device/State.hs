@@ -11,6 +11,7 @@
 module Heos.Device.State (
   initialize,
   eventTracker,
+  searchable,
   DeviceState (..),
   Catalogue (..),
   LiveState (..),
@@ -20,6 +21,8 @@ import Control.Monad (forM, forever)
 import Control.Monad.Reader (asks)
 import Data.List (find)
 import Data.Map.Strict (fromList)
+import Data.Map.Strict qualified as Map
+import Data.Maybe (isJust)
 import Data.Text (unpack)
 import Data.Void (Void)
 import Heos.Command.Heos (Command (..))
@@ -36,6 +39,10 @@ import Heos.Types (
   MusicSource (..),
   OnOff (..),
   Player (..),
+  SearchCriteriaId,
+  SearchKind,
+  SourceId,
+  criterionFor,
  )
 import Heos.Url (lookupParam, renderUrlParams)
 import Text.Read (readMaybe)
@@ -131,3 +138,15 @@ eventTracker chan state =
   refreshCatalogue =
     handle (skipped "Catalogue") $
       getCatalogue >>= \catalogue -> update $ \s -> s{catalogue}
+
+-- | Every source where this kind of item can be searched now, with the
+--   criterion to use on each. A source counts when it is available and
+--   signed in.
+searchable :: SearchKind -> Catalogue -> [(SourceId, SearchCriteriaId)]
+searchable kind cat =
+  [ (s.sid, scid)
+  | s <- cat.sources
+  , s.available
+  , isJust s.serviceUsername
+  , Just scid <- [Map.lookup s.sid cat.criteria >>= criterionFor kind]
+  ]

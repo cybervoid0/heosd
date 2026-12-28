@@ -16,73 +16,67 @@
 -- does not answer, and 'Heos.Error.ConnectionError' when the connection
 -- drops.
 module Heos.Operations (
-  -- * Catalogue
-  getPlayers,
-  getSources,
-  snapshot,
-
   -- * Playback
-  getNowPlaying,
-  getPlayState,
-  setPlayState,
-  getPlayMode,
-  setPlayMode,
   play,
-  playItem,
   playAll,
   pause,
   stop,
   next,
   prev,
-  untilPlaying,
+  fadeOut,
+  getPlayState,
+  getNowPlaying,
   askNowPlaying,
+  getPlayMode,
+  setPlayMode,
 
   -- * Volume
   getVolume,
-  getMute,
   setVolume,
   volumeUp,
   volumeDown,
-  toggleMute,
+  getMute,
   setMute,
+  toggleMute,
 
   -- * Search
   search,
-  whereToSearch,
-  searchable,
 
   -- * Queue
-  enqueue,
   showQueue,
-  clearQueue,
-  queueRemoveAt,
+  queueNext,
+  queueLast,
   jumpToItem,
+  queueRemoveAt,
+  clearQueue,
 
   -- * Power
   getPower,
-  setPower,
   turnOn,
   turnOff,
-  ensureOn,
+
+  -- * Catalogue
+  getPlayers,
+  getSources,
 ) where
 
 import Control.Monad (forM_, unless, void, when)
 import Control.Monad.Reader (asks)
-import Data.Map qualified as Map
-import Data.Maybe (isJust, listToMaybe, mapMaybe)
+import Data.Maybe (isJust, mapMaybe)
 import Data.Text (Text)
 import Heos.Command.Avr (AvrCommand (..))
 import Heos.Command.Heos (Command (..))
 import Heos.Connection.Avr (sendAvrCommand)
 import Heos.Connection.Heos (getPlayerId, sendCommand, subscribe)
+import Heos.Device.State (searchable)
 import Heos.Device.Types (Catalogue (..), DeviceEnv (..), DeviceM, DeviceState (..), LiveState (..), onAvr, onHeos)
 import Heos.Envelope.Heos (HeosEvent (..), eventPid)
-import Heos.Error (AvrError (..))
+import Heos.Error (AvrError (..), CommandError (..))
 import Heos.Time (Seconds (..), toMicros)
 import Heos.Types
 import Heos.Url (lookupParam)
-import UnliftIO.Concurrent (withMVar)
-import UnliftIO.Exception (catch, throwIO)
+import UnliftIO.Concurrent (threadDelay, withMVar)
+import UnliftIO.Exception (catch, finally, throwIO)
 import UnliftIO.STM (atomically, readTChan, readTVarIO)
 import UnliftIO.Timeout (timeout)
 
@@ -93,11 +87,6 @@ getPlayers = readState (.catalogue.players)
 -- | Every music source of the device.
 getSources :: DeviceM [MusicSource]
 getSources = readState (.catalogue.sources)
-
--- | What the device is doing now: track, volume, mute and play state
---   together.
-snapshot :: DeviceM LiveState
-snapshot = readState (.live)
 
 -- | The track that is playing; 'Nothing' when the player is idle.
 getNowPlaying :: DeviceM (Maybe Track)
@@ -113,18 +102,12 @@ askNowPlaying = forPlayer GetNowPlayingMedia
 getPlayState :: DeviceM PlayState
 getPlayState = readState (.live.playState)
 
--- | Set the player to play, pause or stop.
-setPlayState :: PlayState -> DeviceM ()
-setPlayState ps = voidForPlayer (`SetPlayState` ps)
-
 -- | Whether the queue repeats, and whether it plays in random order
 --   ('On' is random).
 --
 -- > (RepeatAll, Off)  -- the whole queue over and over, in its own order
 getPlayMode :: DeviceM (RepeatMode, OnOff)
-getPlayMode = do
-  LiveState{repeatMode, shuffle} <- snapshot
-  pure (repeatMode, shuffle)
+getPlayMode = readState (\s -> (s.live.repeatMode, s.live.shuffle))
 
 -- | Set both at once: how the queue repeats, and whether it plays in
 --   random order. To change only one, read the other with
@@ -134,19 +117,26 @@ getPlayMode = do
 setPlayMode :: RepeatMode -> OnOff -> DeviceM ()
 setPlayMode mode shuffle = voidForPlayer $ \pid -> SetPlayMode pid mode shuffle
 
--- | Resume playback. Switches the receiver on first if it is off.
-play :: DeviceM ()
-play = ensureOn >> setPlayState Play
+-- | Resume playback, and wait until the music plays. 'False' when it has
+--   not started in 25 seconds. Switches the receiver on first if it is off.
+play :: DeviceM Bool
+play = do
+  state <- getPlayState
+  -- A device that plays already sends no event about it.
+  if state == Play then True <$ resume else untilPlaying resume
+ where
+  resume = ensureOn >> setPlayState Play
 
--- | Replace the queue with this item and start playing it. Switches
---   the receiver on first if it is off.
-playItem :: Playable -> DeviceM ()
-playItem pl = ensureOn >> enqueue AddReplaceAndPlay pl
-
--- | Replace the queue with these items and start playing the first.
-playAll :: [Playable] -> DeviceM ()
-playAll [] = pure ()
-playAll (item : items) = playItem item >> forM_ items (enqueue AddToEnd)
+-- | Replace the queue with these items, start the first, and wait until
+--   the music plays. 'False' when it has not started in 25 seconds, or
+--   when the list is empty. Switches the receiver on first if it is off.
+--
+-- > started <- playAll [album.target]
+playAll :: [Playable] -> DeviceM Bool
+playAll [] = pure False
+playAll (item : items) = do
+  ensureOn
+  untilPlaying $ enqueue AddReplaceAndPlay item >> queueLast items
 
 -- | Stop playback.
 stop :: DeviceM ()
@@ -163,6 +153,18 @@ next = voidForPlayer PlayNext
 -- | Go back to the previous track in the queue.
 prev :: DeviceM ()
 prev = voidForPlayer PlayPrevious
+
+-- | Fade the music out over this time, stop it, and put the volume back
+--   to what it was. Does nothing when no music plays.
+--
+-- > fadeOut (Seconds 30)
+fadeOut :: Seconds -> DeviceM ()
+fadeOut duration = do
+  state <- getPlayState
+  volume <- getVolume
+  let quieter level = setVolume level >> threadDelay (toMicros duration `div` volume)
+  when (state == Play) $
+    (mapM_ quieter [volume - 1, volume - 2 .. 0] >> stop) `finally` setVolume volume
 
 -- | The volume, from 0 to 100.
 getVolume :: DeviceM Int
@@ -192,54 +194,32 @@ toggleMute = voidForPlayer ToggleMute
 setMute :: OnOff -> DeviceM ()
 setMute state = voidForPlayer (`SetMute` state)
 
--- | Search a source for a text and return what of the results can be
---   played. Get the source and the criterion from 'whereToSearch'.
-search :: SourceId -> SearchCriteriaId -> Text -> DeviceM [Found]
-search sid scid query = do
-  results <- call (Search sid query scid Nothing)
-  pure . mapMaybe (toFound sid) $ results
-
--- | Where to search for this kind of item: the first source that is
---   available, signed in and can search this way, and the criterion to
---   pass to 'search'. 'Nothing' when no source can.
-whereToSearch :: SearchKind -> DeviceM (Maybe (SourceId, SearchCriteriaId))
-whereToSearch kind = readState (listToMaybe . searchable kind . (.catalogue))
-
--- | Add a track or a container to the queue, and wait until the
---   device has taken it.
-enqueue :: QueueMode -> Playable -> DeviceM ()
-enqueue mode playable = do
-  lock <- asks (.queueLock)
-  withMVar lock $ \_ ->
-    void . waitForEvent (\e -> e.name == "player_queue_changed") (Seconds 3) . voidForPlayer $ \pid -> case playable of
-      PlayTrack sid cid mid -> AddTrackToQueue pid sid cid mid mode
-      PlayContainer sid cid -> AddContainerToQueue pid sid cid mode
-
--- | Run an action and tell whether the player started playing after
---   it. Waits up to 25 seconds.
+-- | Search by name for an artist, album, track or playlist, and return
+--   what of the results can be played. Searches the first music service
+--   that is signed in and can search this way; throws 'NowhereToSearch'
+--   when there is none.
 --
--- > started <- untilPlaying (playItem album)
-untilPlaying :: DeviceM () -> DeviceM Bool
-untilPlaying = waitForEvent startedPlaying (Seconds 25)
- where
-  startedPlaying e = e.name == "player_state_changed" && lookupParam "state" e.params == Just "play"
-
--- Runs an action and waits for an event of this player that fits; False
--- when none came in the given time.
-waitForEvent :: (HeosEvent -> Bool) -> Seconds -> DeviceM () -> DeviceM Bool
-waitForEvent wanted waitingTime action = do
-  events <- onHeos subscribe
-  ownPid <- onHeos getPlayerId
-  action
-  isJust <$> timeout (toMicros waitingTime) (go events ownPid)
- where
-  go chan ownPid =
-    atomically (readTChan chan) >>= \event ->
-      unless (Just ownPid == eventPid event && wanted event) (go chan ownPid)
+-- > albums <- search AlbumKind "Kind of Blue"
+search :: SearchKind -> Text -> DeviceM [Found]
+search kind query =
+  readState (searchable kind . (.catalogue)) >>= \case
+    [] -> throwIO NowhereToSearch
+    (sid, scid) : _ -> mapMaybe (toFound sid) <$> call (Search sid query scid Nothing)
 
 -- | The whole queue, asked from the device.
 showQueue :: DeviceM [QueueItem]
 showQueue = forPlayer (`GetQueue` Nothing)
+
+-- | Put these items right after the track that is playing, in the order
+--   given.
+queueNext :: [Playable] -> DeviceM ()
+-- Each one lands right after the playing track and pushes the earlier ones
+-- back, so the last is sent first.
+queueNext items = forM_ (reverse items) (enqueue AddPlayNext)
+
+-- | Put these items at the end of the queue, in the order given.
+queueLast :: [Playable] -> DeviceM ()
+queueLast items = forM_ items (enqueue AddToEnd)
 
 -- | Empty the queue.
 clearQueue :: DeviceM ()
@@ -262,26 +242,62 @@ queueRemoveAt qids = voidForPlayer (`RemoveFromQueue` (QueueId <$> qids))
 getPower :: DeviceM OnOff
 getPower = onAvr (sendAvrCommand GetPower) >>= maybe (throwIO AvrUnavailable) pure
 
--- | Switch the receiver on or to standby. Throws 'AvrUnavailable' when
---   the control line is not open.
-setPower :: OnOff -> DeviceM ()
-setPower state = onAvr (sendAvrCommand (SetPower state)) >>= maybe (throwIO AvrUnavailable) pure
-
--- | Switch the receiver on.
+-- | Switch the receiver on. Throws 'AvrUnavailable' when the control line
+--   is not open.
 turnOn :: DeviceM ()
 turnOn = setPower On
 
--- | Switch the receiver to standby.
+-- | Switch the receiver to standby. Throws 'AvrUnavailable' when the
+--   control line is not open.
 turnOff :: DeviceM ()
 turnOff = setPower Off
 
--- | Switch the receiver on if it is off. Never fails: without the
---   control line, or when it does not answer, nothing happens.
+-- Internal ---------------------------------------------------------------
+
+-- Sets the player to play, pause or stop.
+setPlayState :: PlayState -> DeviceM ()
+setPlayState ps = voidForPlayer (`SetPlayState` ps)
+
+-- Switches the receiver on or to standby.
+setPower :: OnOff -> DeviceM ()
+setPower state = onAvr (sendAvrCommand (SetPower state)) >>= maybe (throwIO AvrUnavailable) pure
+
+-- Switches the receiver on if it is off. Never fails: without the control
+-- line, or when it does not answer, nothing happens.
 ensureOn :: DeviceM ()
 ensureOn = do
   hasLine <- asks (isJust . (.avr))
   when hasLine $
     (getPower >>= \pow -> when (pow == Off) turnOn) `catch` \(_ :: AvrError) -> pure ()
+
+-- Adds one item to the queue, and waits until the device has taken it.
+enqueue :: QueueMode -> Playable -> DeviceM ()
+enqueue mode playable = do
+  lock <- asks (.queueLock)
+  withMVar lock $ \_ ->
+    void . waitForEvent (\e -> e.name == "player_queue_changed") (Seconds 3) . voidForPlayer $ \pid -> case playable of
+      PlayTrack sid cid mid -> AddTrackToQueue pid sid cid mid mode
+      PlayContainer sid cid -> AddContainerToQueue pid sid cid mode
+
+-- Runs an action and tells whether the player started playing after it.
+-- Waits up to 25 seconds. When it plays already no event comes: see 'play'.
+untilPlaying :: DeviceM () -> DeviceM Bool
+untilPlaying = waitForEvent startedPlaying (Seconds 25)
+ where
+  startedPlaying e = e.name == "player_state_changed" && lookupParam "state" e.params == Just "play"
+
+-- Runs an action and waits for an event of this player that fits; False
+-- when none came in the given time.
+waitForEvent :: (HeosEvent -> Bool) -> Seconds -> DeviceM () -> DeviceM Bool
+waitForEvent wanted waitingTime action = do
+  events <- onHeos subscribe
+  ownPid <- onHeos getPlayerId
+  action
+  isJust <$> timeout (toMicros waitingTime) (go events ownPid)
+ where
+  go chan ownPid =
+    atomically (readTChan chan) >>= \event ->
+      unless (Just ownPid == eventPid event && wanted event) (go chan ownPid)
 
 -- Reads a part of the state the library keeps.
 readState :: (DeviceState -> a) -> DeviceM a
@@ -299,15 +315,3 @@ forPlayer cmd = onHeos getPlayerId >>= call . cmd
 -- forPlayer, with the reply dropped.
 voidForPlayer :: (PlayerId -> Command a) -> DeviceM ()
 voidForPlayer = void . forPlayer
-
--- | Every source where this kind of item can be searched now, with the
---   criterion to use on each. A source counts when it is available and
---   signed in.
-searchable :: SearchKind -> Catalogue -> [(SourceId, SearchCriteriaId)]
-searchable kind cat =
-  [ (s.sid, scid)
-  | s <- cat.sources
-  , s.available
-  , isJust s.serviceUsername
-  , Just scid <- [Map.lookup s.sid cat.criteria >>= criterionFor kind]
-  ]

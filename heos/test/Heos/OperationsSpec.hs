@@ -10,29 +10,22 @@ import Control.Concurrent.Async (wait, withAsync)
 import Control.Monad (void, when, (>=>))
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
-import GHC.Clock (getMonotonicTime)
+import Data.ByteString.Char8 qualified as BC
 import Data.IORef (atomicModifyIORef', newIORef, readIORef)
 import Data.Map qualified as Map
 import Data.Text qualified as T
-import Heos.Device (Catalogue (..))
+import GHC.Clock (getMonotonicTime)
+import Heos.Device (Catalogue (..), LiveState (..))
 import Heos.Error (AvrError (..), CommandError (..))
-import Heos.FakeDevice (commandPath, commandQuery, dropSeq, eventLine, failReply, fixture, replyTo, scripted, sent, withCatalogue, doing, withFakeDeviceAfter, withLive)
+import Heos.FakeDevice (commandPath, commandQuery, doing, dropSeq, eventLine, failReply, fixture, replyTo, scripted, sent, withCatalogue, withFakeDeviceAfter, withLive, withLiveState)
 import Heos.Operations
+import Heos.Time (Seconds (..))
 import Heos.Types
 import System.Timeout (timeout)
 import Test.Hspec
 
 isUnreadable :: CommandError -> Bool
 isUnreadable = \case Unreadable _ -> True; _ -> False
-
--- Tidal on the recorded device, and its own numbers for two kinds of
--- search, as the search_criteria fixture lists them.
-tidal :: SourceId
-tidal = SourceId 10
-
-tracks, playlists :: SearchCriteriaId
-tracks = SearchCriteriaId 3
-playlists = SearchCriteriaId 6
 
 spec :: Spec
 spec = describe "Heos.Operations" $ do
@@ -73,19 +66,26 @@ spec = describe "Heos.Operations" $ do
       (_, cmds) <- withLive replyTo (doing (next >> prev))
       map fst (sent cmds) `shouldBe` ["player/play_next", "player/play_previous"]
 
-    it "enqueue of a track sends sid, cid, mid and the mode" $ do
-      (_, cmds) <- withLive replyTo (doing (enqueue AddToEnd (PlayTrack (SourceId 10) (ContainerId "SEARCHED_TRACKS-x") (MediaId "5"))))
+    it "queueLast of a track sends sid, cid, mid and the mode" $ do
+      (_, cmds) <- withLive replyTo (doing (queueLast [PlayTrack (SourceId 10) (ContainerId "SEARCHED_TRACKS-x") (MediaId "5")]))
       sent cmds `shouldBe` [("browse/add_to_queue", "pid=1&sid=10&cid=SEARCHED_TRACKS-x&mid=5&aid=3")]
 
-    it "enqueue of a container sends sid and cid, no mid" $ do
-      (_, cmds) <- withLive replyTo (doing (enqueue AddPlayNow (PlayContainer (SourceId 10) (ContainerId "77"))))
-      sent cmds `shouldBe` [("browse/add_to_queue", "pid=1&sid=10&cid=77&aid=1")]
+    it "queueLast of a container sends sid and cid, no mid" $ do
+      (_, cmds) <- withLive replyTo (doing (queueLast [PlayContainer (SourceId 10) (ContainerId "77")]))
+      sent cmds `shouldBe` [("browse/add_to_queue", "pid=1&sid=10&cid=77&aid=3")]
+
+    -- Each one lands right after the playing track, so to end up as a, b
+    -- they go out as b, a.
+    it "queueNext sends the last item first" $ do
+      let item n = PlayContainer (SourceId 10) (ContainerId n)
+      (_, cmds) <- withLive replyTo (doing (queueNext [item "a", item "b"]))
+      map snd (sent cmds) `shouldBe` ["pid=1&sid=10&cid=b&aid=2", "pid=1&sid=10&cid=a&aid=2"]
 
     -- What the device answered on a bare album_id as cid: the refusal must
     -- reach the caller as the device's own eid and text, not as a quiet ().
-    it "a refused playItem throws the device's error" $ do
+    it "a refused playAll throws the device's error" $ do
       let refused = scripted [("browse/add_to_queue", failReply "browse/add_to_queue" "eid=14&text=cannot play")]
-      withLive refused (doing (playItem (PlayContainer (SourceId 10) (ContainerId "443242286"))))
+      withLive refused (doing (playAll [PlayContainer (SourceId 10) (ContainerId "443242286")]))
         `shouldThrow` (== Refused (Just 14) (Just "cannot play"))
 
     -- The first replaces the queue and starts, the rest line up behind it.
@@ -94,11 +94,63 @@ spec = describe "Heos.Operations" $ do
       (_, cmds) <- withLive replyTo (doing (playAll [item "a", item "b", item "c"]))
       map snd (sent cmds) `shouldBe` ["pid=1&sid=10&cid=a&aid=4", "pid=1&sid=10&cid=b&aid=3", "pid=1&sid=10&cid=c&aid=3"]
 
+    it "playAll of nothing sends nothing and says it did not start" $ do
+      (started, cmds) <- withLive replyTo (doing (playAll []))
+      started `shouldBe` False
+      cmds `shouldBe` []
+
+  -- 'play' answers when the music plays, not when the command went out.
+  describe "play waits for the music" $ do
+    it "on a paused device, until the device says it plays" $ do
+      let device sendEvent line =
+            when (commandPath line == "player/set_play_state")
+              $ void . forkIO
+              $ threadDelay 200000 >> sendEvent (eventLine "player_state_changed" "pid=1&state=play")
+      began <- getMonotonicTime
+      (started, _) <- withFakeDeviceAfter device Nothing replyTo (withLiveState (\l -> l{playState = Pause}) >=> doing play)
+      ended <- getMonotonicTime
+      started `shouldBe` True
+      (ended - began) `shouldSatisfy` (>= 0.19)
+
+    -- No event comes from a device that plays already: waiting for one
+    -- would take the whole 25 seconds and end in False.
+    it "on a device that plays already, answers at once" $ do
+      let silent _ _ = pure ()
+      result <- timeout 2000000 (withFakeDeviceAfter silent Nothing replyTo (doing play))
+      fmap fst result `shouldBe` Just True
+
+  -- The cached volume is 15.
+  describe "fadeOut" $ do
+    it "steps down to silence, stops, and puts the volume back" $ do
+      (_, cmds) <- withLive replyTo (doing (fadeOut (Seconds 0.15)))
+      let level n = ("player/set_volume", "pid=1&level=" <> BC.pack (show (n :: Int)))
+      sent cmds `shouldBe` map level [14, 13 .. 0] <> [("player/set_play_state", "pid=1&state=stop"), level 15]
+
+    it "takes the time it is given" $ do
+      began <- getMonotonicTime
+      _ <- withLive replyTo (doing (fadeOut (Seconds 0.3)))
+      ended <- getMonotonicTime
+      (ended - began) `shouldSatisfy` (>= 0.29)
+
+    it "puts the volume back even when the device refuses to stop" $ do
+      let refused = scripted [("player/set_play_state", failReply "player/set_play_state" "eid=13&text=busy")]
+      (_, cmds) <- withLive refused $ \d ->
+        doing (fadeOut (Seconds 0.01)) d `shouldThrow` (== Refused (Just 13) (Just "busy"))
+      last (sent cmds) `shouldBe` ("player/set_volume", "pid=1&level=15")
+
+    it "does nothing when no music plays" $ do
+      (_, cmds) <- withLive replyTo (withLiveState (\l -> l{playState = Pause}) >=> doing (fadeOut (Seconds 0.01)))
+      cmds `shouldBe` []
+
+    it "at volume 0 only stops" $ do
+      (_, cmds) <- withLive replyTo (withLiveState (\l -> l{volume = 0}) >=> doing (fadeOut (Seconds 0.01)))
+      sent cmds `shouldBe` [("player/set_play_state", "pid=1&state=stop"), ("player/set_volume", "pid=1&level=0")]
+
   -- Found on the real amplifier: it answers add_to_queue with success in
   -- 2 ms, puts the album in place some 0.8 s later and then sends
   -- player_queue_changed. A second add_to_queue in between, even 0.3 s
   -- after the first, restarts its HEOS module: the link drops, the queue
-  -- is not replaced, nothing plays. So enqueue returns only after the event.
+  -- is not replaced, nothing plays. So each item waits for the event.
   describe "the queue settles before the next command" $ do
     it "the second item is sent only after the device said the first is in place" $ do
       seen <- newIORef []
@@ -121,11 +173,12 @@ spec = describe "Heos.Operations" $ do
                        , "in place pid=1&sid=10&cid=b&aid=3"
                        ]
 
-    it "holds a concurrent enqueue until the first queue change" $ do
+    it "holds a concurrent addition until the first queue change" $ do
       requests <- newEmptyMVar
-      let device sendEvent line = when (commandPath line == "browse/add_to_queue") $
-            putMVar requests (dropSeq (commandQuery line), sendEvent (eventLine "player_queue_changed" "pid=1"))
-          add env cid = doing (enqueue AddToEnd (PlayContainer (SourceId 10) (ContainerId cid))) env
+      let device sendEvent line =
+            when (commandPath line == "browse/add_to_queue") $
+              putMVar requests (dropSeq (commandQuery line), sendEvent (eventLine "player_queue_changed" "pid=1"))
+          add env cid = doing (queueLast [PlayContainer (SourceId 10) (ContainerId cid)]) env
           nextChange = snd <$> takeMVar requests
       -- The fake has replied with success, but we control when each change arrives.
       let runBoth env = withAsync (add env "a") $ \first -> do
@@ -136,7 +189,7 @@ spec = describe "Heos.Operations" $ do
               settleSecond <- nextChange
               settleSecond
               wait first >> wait second
-      -- Finish before enqueue's three-second fallback can mask a missing event.
+      -- Finish before the three-second fallback can mask a missing event.
       result <- timeout 2000000 (withFakeDeviceAfter device Nothing replyTo runBoth)
       fmap fst result `shouldBe` Just ()
 
@@ -145,21 +198,21 @@ spec = describe "Heos.Operations" $ do
     it "a device that never says so does not stop the rest" $ do
       let silent _ _ = pure ()
           item n = PlayContainer (SourceId 10) (ContainerId n)
-      (_, cmds) <- withFakeDeviceAfter silent Nothing replyTo (doing (enqueue AddToEnd (item "a") >> enqueue AddToEnd (item "b")))
+      (_, cmds) <- withFakeDeviceAfter silent Nothing replyTo (doing (queueLast [item "a", item "b"]))
       map snd (sent cmds) `shouldBe` ["pid=1&sid=10&cid=a&aid=3", "pid=1&sid=10&cid=b&aid=3"]
 
     -- Measured on the amplifier: after "replace and play" the old track
     -- stops at once and the new one starts about a second later, while
-    -- the rest of the list is still being queued. untilPlaying listens
+    -- the rest of the list is still being queued. playAll listens
     -- from before the first command, so that start is not missed.
-    it "untilPlaying hears a start that came while the rest was being queued" $ do
+    it "playAll hears a start that came while the rest was being queued" $ do
       let device sendEvent line = when (commandPath line == "browse/add_to_queue") $ do
             let first = "aid=4" `BS.isInfixOf` line
             when first $ sendEvent (eventLine "player_state_changed" "pid=1&state=stop")
             sendEvent (eventLine "player_queue_changed" "pid=1")
             when first $ sendEvent (eventLine "player_state_changed" "pid=1&state=play")
           item n = PlayContainer (SourceId 10) (ContainerId n)
-      (playing, cmds) <- withFakeDeviceAfter device Nothing replyTo (doing (untilPlaying (playAll [item "a", item "b", item "c"])))
+      (playing, cmds) <- withFakeDeviceAfter device Nothing replyTo (doing (playAll [item "a", item "b", item "c"]))
       playing `shouldBe` True
       length (sent cmds) `shouldBe` 3
 
@@ -171,7 +224,7 @@ spec = describe "Heos.Operations" $ do
             void . forkIO $ threadDelay 200000 >> sendEvent (eventLine "player_queue_changed" "pid=1")
           item = PlayContainer (SourceId 10) (ContainerId "a")
       began <- getMonotonicTime
-      _ <- withFakeDeviceAfter other Nothing replyTo (doing (enqueue AddToEnd item))
+      _ <- withFakeDeviceAfter other Nothing replyTo (doing (queueLast [item]))
       ended <- getMonotonicTime
       (ended - began) `shouldSatisfy` (>= 0.19)
 
@@ -181,7 +234,7 @@ spec = describe "Heos.Operations" $ do
           silent _ _ = pure ()
       started <- newIORef (0 :: Int)
       _ <- forkIO (threadDelay 500000 >> atomicModifyIORef' started (const (1, ())))
-      withFakeDeviceAfter silent Nothing refused (doing (enqueue AddToEnd (PlayContainer (SourceId 10) (ContainerId "x"))))
+      withFakeDeviceAfter silent Nothing refused (doing (queueLast [PlayContainer (SourceId 10) (ContainerId "x")]))
         `shouldThrow` (== Refused (Just 14) (Just "cannot play"))
       readIORef started `shouldReturn` 0
 
@@ -232,73 +285,47 @@ spec = describe "Heos.Operations" $ do
     -- A reply the handler cannot make sense of is Unreadable, not a
     -- silent default: here the device answered the search without results.
     it "a reply without payload where one is expected is Unreadable" $
-      withLive replyTo (doing (search tidal tracks "x")) `shouldThrow` isUnreadable
+      withLive replyTo (doing (search TrackKind "x")) `shouldThrow` isUnreadable
 
   describe "search" $ do
     -- Where a search can go is known since start-up: in the recorded
     -- catalogue only Tidal is available, signed in and lists the criteria
-    -- (TuneIn listed none). Each kind gets Tidal's own number for it.
-    it "whereToSearch gives each kind its own number on the source" $ do
-      (places, cmds) <- withLive replyTo (doing ((,) <$> whereToSearch TrackKind <*> whereToSearch PlaylistKind))
-      places `shouldBe` (Just (tidal, tracks), Just (tidal, playlists))
-      cmds `shouldBe` []
-
-    -- What broke live: the link came back while the device's online
-    -- services were still starting, the catalogue had the five local
-    -- sources only, and the search kept saying "nothing can search" after
-    -- Tidal was back. The catalogue changes while the device lives, so the
-    -- answer is read from it on every call, not from start-up.
-    it "whereToSearch follows a catalogue changed after start-up" $ do
-      let offline c = c{sources = [s | s <- c.sources, s.sid /= SourceId 10]}
-      (places, _) <- withLive replyTo $ \d -> do
-        full <- doing getSources d
-        without <- withCatalogue offline d >>= doing (whereToSearch TrackKind)
-        with <- withCatalogue (\c -> c{sources = full}) d >>= doing (whereToSearch TrackKind)
-        pure (without, with)
-      places `shouldBe` (Nothing, Just (tidal, tracks))
-
-    -- The search goes straight to the device with the source and the
-    -- number it is given, nothing looked up on the way. A found song is played
-    -- out of its album container (LIBALBUM-<album_id> on Tidal): the
+    -- (TuneIn listed none). Each kind gets Tidal's own number for it: 3 for
+    -- tracks, 6 for playlists. Nothing is asked on the way. A found song is
+    -- played out of its album container (LIBALBUM-<album_id> on Tidal): the
     -- SEARCHED_TRACKS- container the spec describes the MODEL 60n rejects.
-    it "searches the source with the number it is given and returns playable tracks" $ do
+    it "searches the source that can, and returns playable tracks" $ do
       results <- fixture "search_ok_computer.json"
-      (found, cmds) <-
-        withLive
-          (scripted [("browse/search", results)])
-          (doing (search tidal tracks "Ok Computer"))
+      (found, cmds) <- withLive (scripted [("browse/search", results)]) (doing (search TrackKind "Ok Computer"))
       sent cmds `shouldBe` [("browse/search", "sid=10&search=Ok Computer&scid=3")]
       length found `shouldBe` 50
       map (.target) found
         `shouldSatisfy` all (\case PlayTrack (SourceId 10) (ContainerId cid) _ -> "LIBALBUM-" `T.isPrefixOf` cid; _ -> False)
 
-    -- The two halves together, the way the MCP tools use them: the kind
-    -- becomes the number the device listed for it (6 for playlists on
-    -- Tidal), not a fixed one.
-    it "a search by kind goes out with the number whereToSearch found" $ do
+    it "each kind goes out with the source's own number for it" $ do
       results <- fixture "search_ok_computer.json"
-      (_, cmds) <-
-        withLive
-          (scripted [("browse/search", results)])
-          (doing (whereToSearch PlaylistKind >>= traverse (\(sid, scid) -> search sid scid "chill")))
+      (_, cmds) <- withLive (scripted [("browse/search", results)]) (doing (search PlaylistKind "chill"))
       map snd (sent cmds) `shouldBe` ["sid=10&search=chill&scid=6"]
 
-  -- Where to search: the caller says what to look for (a track), the
-  -- catalogue says where and how: the first source that can, and that
-  -- source's own number for the kind. For tracks on Tidal: 10 and 3.
-  describe "whereToSearch" $ do
-    it "picks the source and its number from the catalogue, without asking the device" $ do
-      (place, cmds) <- withLive replyTo (doing (whereToSearch TrackKind))
-      place `shouldBe` Just (tidal, tracks)
+    it "throws NowhereToSearch when no source can search, and sends nothing" $ do
+      let noCriteria = withCatalogue (\c -> c{criteria = Map.empty})
+      (_, cmds) <- withLive replyTo $ \d ->
+        (noCriteria d >>= doing (search TrackKind "x")) `shouldThrow` (== NowhereToSearch)
       cmds `shouldBe` []
 
-    -- Nothing to search with is an ordinary answer, not a broken reply:
-    -- the caller says so in its own words.
-    it "gives nothing when no source can search" $ do
-      let noCriteria = withCatalogue (\c -> c{criteria = Map.empty})
-      (place, cmds) <- withLive replyTo (noCriteria >=> doing (whereToSearch TrackKind))
-      place `shouldBe` Nothing
-      cmds `shouldBe` []
+    -- What broke live: the link came back while the device's online
+    -- services were still starting, the catalogue had the five local
+    -- sources only, and the search kept saying "nothing can search" after
+    -- Tidal was back. The catalogue changes while the device lives, so it
+    -- is read on every call, not at start-up.
+    it "follows a catalogue changed after start-up" $ do
+      results <- fixture "search_ok_computer.json"
+      let offline c = c{sources = [s | s <- c.sources, s.sid /= SourceId 10]}
+      (found, _) <- withLive (scripted [("browse/search", results)]) $ \d -> do
+        full <- doing getSources d
+        (withCatalogue offline d >>= doing (search TrackKind "x")) `shouldThrow` (== NowhereToSearch)
+        withCatalogue (\c -> c{sources = full}) d >>= doing (search TrackKind "x")
+      length found `shouldBe` 50
 
   -- No telnet line: a power command fails with its own error, not with
   -- AvrNoReply, which would say the amplifier was asked and kept quiet.

@@ -21,14 +21,12 @@
 -- >   logger <- newLogger stderr Warn
 -- >   withSupervised (defaultParams logger) $ \getDevice -> do
 -- >     device <- getDevice
--- >     runApp device $ do
+-- >     started <- runApp device $ do
 -- >       setVolume 15
--- >       whereToSearch AlbumKind >>= \case
--- >         Nothing -> pure ()
--- >         Just (source, criterion) ->
--- >           search source criterion "Kind of Blue" >>= \case
--- >             [] -> pure ()
--- >             found : _ -> playItem found.target
+-- >       search AlbumKind "Kind of Blue" >>= \case
+-- >         [] -> pure False
+-- >         found : _ -> playAll [found.target]
+-- >     putStrLn $ if started then "Playing" else "Nothing plays"
 --
 -- Failures are thrown as the exceptions of "Heos.Error".
 --

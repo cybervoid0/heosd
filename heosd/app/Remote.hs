@@ -1,6 +1,6 @@
 module Remote (remote) where
 
-import Control.Exception (Exception (displayException), Handler (Handler), catches, throwIO)
+import Control.Exception (Exception (displayException), Handler (Handler), catches)
 import Control.Monad.IO.Class (liftIO)
 import Data.Maybe (fromMaybe)
 import Data.Text (Text)
@@ -20,15 +20,19 @@ remote params = do
 
   run :: String -> DeviceM ()
   run = \case
-    ('s' : rest) -> findMany TrackKind (trim rest) >>= mapM_ (printTable . foundToRow)
+    ('s' : rest) -> search TrackKind (trim rest) >>= mapM_ (printTable . foundToRow)
     ('p' : 't' : query) -> find TrackKind (trim query)
     ('p' : 'a' : query) -> find AlbumKind (trim query)
     line -> fromMaybe (say help) $ lookup line keys
 
-  find kind query = do
-    found <- findOne kind query
-    printTable . foundToRow $ found
-    playItem found.target
+  find kind query =
+    search kind query >>= \case
+      [] -> say "Nothing found"
+      found : _ -> do
+        printTable . foundToRow $ found
+        playAll [found.target] >>= sayStarted
+
+  sayStarted started = say $ if started then "Playing" else "Playback has not started"
 
   foundToRow f = (Just f.name, f.artist, f.album)
 
@@ -52,7 +56,7 @@ remote params = do
     , ("on", turnOn)
     , ("+", volumeUp 1)
     , ("-", volumeDown 1)
-    , (">", play)
+    , (">", play >>= sayStarted)
     , ("||", pause)
     , ("[]", stop)
     , (">>", next)
@@ -85,17 +89,3 @@ parseRow (track, artist, album) = T.intercalate " ‧ " . map joinPair $ table
 
 trim :: String -> Text
 trim = T.strip . T.pack
-
--- | Search without naming the source: findSource picks it.
-findMany :: SearchKind -> Text -> DeviceM [Found]
-findMany kind query =
-  whereToSearch kind >>= \case
-    Just (sourceId, scid) -> search sourceId scid query
-    Nothing -> pure mempty
-
--- | The first result of findMany; Unreadable when nothing is found.
-findOne :: SearchKind -> Text -> DeviceM Found
-findOne kind query =
-  findMany kind query >>= \case
-    [] -> liftIO (throwIO (Unreadable "Search result is empty"))
-    (track : _) -> pure track
