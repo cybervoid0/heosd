@@ -19,7 +19,6 @@ import Heos.Error (AvrError (..), CommandError (..))
 import Heos.FakeDevice (commandPath, commandQuery, doing, dropSeq, eventLine, failReply, fixture, replyTo, scripted, sent, withCatalogue, withFakeDeviceAfter, withLive, withLiveState)
 import Heos.Internal (Catalogue (..), LiveState (..))
 import Heos.Operations
-import Heos.Time (Seconds (..))
 import Heos.Types
 import System.Timeout (timeout)
 import Test.Hspec
@@ -122,28 +121,28 @@ spec = describe "Heos.Operations" $ do
   -- The cached volume is 15.
   describe "fadeOut" $ do
     it "steps down to silence, stops, and puts the volume back" $ do
-      (_, cmds) <- withLive replyTo (doing (fadeOut (Seconds 0.15)))
+      (_, cmds) <- withLive replyTo (doing (fadeOut 0.15))
       let level n = ("player/set_volume", "pid=1&level=" <> BC.pack (show (n :: Int)))
       sent cmds `shouldBe` map level [14, 13 .. 0] <> [("player/set_play_state", "pid=1&state=stop"), level 15]
 
     it "takes the time it is given" $ do
       began <- getMonotonicTime
-      _ <- withLive replyTo (doing (fadeOut (Seconds 0.3)))
+      _ <- withLive replyTo (doing (fadeOut 0.3))
       ended <- getMonotonicTime
       (ended - began) `shouldSatisfy` (>= 0.29)
 
     it "puts the volume back even when the device refuses to stop" $ do
       let refused = scripted [("player/set_play_state", failReply "player/set_play_state" "eid=13&text=busy")]
       (_, cmds) <- withLive refused $ \d ->
-        doing (fadeOut (Seconds 0.01)) d `shouldThrow` (== Refused (Just 13) (Just "busy"))
+        doing (fadeOut 0.01) d `shouldThrow` (== Refused (Just 13) (Just "busy"))
       last (sent cmds) `shouldBe` ("player/set_volume", "pid=1&level=15")
 
     it "does nothing when no music plays" $ do
-      (_, cmds) <- withLive replyTo (withLiveState (\l -> l{playState = Pause}) >=> doing (fadeOut (Seconds 0.01)))
+      (_, cmds) <- withLive replyTo (withLiveState (\l -> l{playState = Pause}) >=> doing (fadeOut 0.01))
       cmds `shouldBe` []
 
     it "at volume 0 only stops" $ do
-      (_, cmds) <- withLive replyTo (withLiveState (\l -> l{volume = 0}) >=> doing (fadeOut (Seconds 0.01)))
+      (_, cmds) <- withLive replyTo (withLiveState (\l -> l{volume = 0}) >=> doing (fadeOut 0.01))
       sent cmds `shouldBe` [("player/set_play_state", "pid=1&state=stop"), ("player/set_volume", "pid=1&level=0")]
 
   -- Found on the real amplifier: it answers add_to_queue with success in

@@ -24,7 +24,6 @@ import Data.ByteString.Char8 qualified as BC
 import Heos.FakeDevice (loopback)
 import Heos.Internal (AvrEnv, AvrParams (..), withAvr)
 import Heos.Logger (Logger)
-import Heos.Time (Seconds (..))
 import Heos.Types (OnOff (..))
 import Network.Socket (
   Family (AF_INET),
@@ -48,7 +47,7 @@ import Network.Socket.ByteString (recv, sendAll)
 -- Short enough to fail a test rather than hang it; the device answers at
 -- once when it answers at all.
 ampParams :: PortNumber -> AvrParams
-ampParams port = AvrParams{port, requestTimeout = Seconds 0.2, maxLineLength = 1024, chunkLength = 256, logger = mempty}
+ampParams port = AvrParams{port, requestTimeout = 0.2, maxLineLength = 1024, chunkLength = 256, logger = mempty}
 
 -- What the amplifier does with its end of the socket once the daemon has
 -- connected. Gets the log to record what the daemon sent.

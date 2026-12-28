@@ -1,6 +1,6 @@
 module Settings (loadSettings, AppSettings (..)) where
 
-import Config (Address (..), Config (..), DeviceConfig (..), McpConfig (..), RetryConfig (..), ServerConfig (..), Volume (..))
+import Config (Address (..), Config (..), DeviceConfig (..), McpConfig (..), RetryConfig (..), Seconds (..), ServerConfig (..), Volume (..))
 import Control.Applicative ((<|>))
 import Control.Retry (capDelay, exponentialBackoff)
 import Data.Functor ((<&>))
@@ -48,8 +48,8 @@ fromConfig cfg logger =
   devParams
     { heos =
         devParams.heos
-          { commandTimeout = fromMaybe devParams.heos.commandTimeout (dev >>= (.commandTimeout))
-          , heartbeatDelay = fromMaybe devParams.heos.heartbeatDelay (dev >>= (.heartbeatDelay))
+          { commandTimeout = maybe devParams.heos.commandTimeout getSeconds (dev >>= (.commandTimeout))
+          , heartbeatDelay = maybe devParams.heos.heartbeatDelay getSeconds (dev >>= (.heartbeatDelay))
           , retryPolicy = maybe devParams.heos.retryPolicy getRetryPolicy (dev >>= (.retry))
           , account = cfg.account <|> devParams.heos.account
           , address = ((dev >>= (.address)) <&> toHostAddress . (.ipv4)) <|> devParams.heos.address
@@ -61,7 +61,8 @@ fromConfig cfg logger =
   avrEnabled = fromMaybe True (cfg.device >>= (.avr))
   devParams = defaultParams logger
   dev = cfg.device
-  getRetryPolicy (RetryConfig base cap) = (capDelay . toMicros) cap $ (exponentialBackoff . toMicros) base
+  getRetryPolicy (RetryConfig base cap) = capDelay (micros cap) $ exponentialBackoff (micros base)
+  micros = toMicros . getSeconds
 
 serverConfig :: Config -> HttpConfig
 serverConfig cfg =

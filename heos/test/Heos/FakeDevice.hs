@@ -51,7 +51,6 @@ import Data.Maybe (fromMaybe)
 import Heos.App (runApp)
 import Heos.Internal (AvrEnv, Catalogue (..), DeviceEnv (..), DeviceM, DeviceState (..), Envelope, HeosEnv (..), HeosParams (..), HeosSockets (..), HeosState (..), LiveState (..), decodePayload, emptyPending, feedChunk, newEnv, serving)
 import Heos.Logger (Severity (..))
-import Heos.Time (Seconds (..))
 import Heos.Types (OnOff (..), PlayState (..), PlayerId (..), RepeatMode (..), SourceId (..))
 import Network.Socket (
   Family (AF_INET, AF_UNIX),
@@ -226,7 +225,7 @@ withFakeDeviceAfter after avr reply act =
           pure (result, commands)
  where
   withPair = bracket (socketPair AF_UNIX Stream 0) (\(a, b) -> close a >> close b)
-  params = HeosParams{commandTimeout = Seconds 1, heartbeatDelay = Seconds 3600, maxLineLength = 64 * 1024, port = 1255, retryPolicy = constantDelay 10000, account = Nothing, address = Nothing, logger = mempty}
+  params = HeosParams{commandTimeout = 1, heartbeatDelay = 3600, maxLineLength = 64 * 1024, port = 1255, retryPolicy = constantDelay 10000, account = Nothing, address = Nothing, logger = mempty}
 
 -- | The live state as the tracker left it in 'withFakeDevice'.
 cachedState :: LiveState

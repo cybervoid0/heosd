@@ -1,5 +1,12 @@
 # Revision history for heos
 
+## Unreleased
+
+* Durations are `NominalDiffTime` from the `time` package instead of the
+  library's own `Seconds`, which is gone. A plain number is seconds:
+  `fadeOut 30`, `commandTimeout = 5`.
+* `toMicros` takes a `NominalDiffTime`.
+
 ## 0.2.0.0 -- 2026-12-28
 
 `Heos.Operations` is smaller: one function for each thing a device can do.

@@ -81,6 +81,7 @@ executable heosd
                     , retry
                     , directory
                     , iproute
+                    , time
                     , mcp-server
     ghc-options:      -threaded -rtsopts
 
@@ -88,11 +89,15 @@ test-suite heosd-test
     import:           defaults
     type:             exitcode-stdio-1.0
     -- The fake device and the fake amplifier are the library's test
-    -- helpers; they are shared, not copied.
+    -- helpers; they are shared, not copied. From app only Config is
+    -- taken, to test how the config is read.
     hs-source-dirs:   test
                       ../heos/test
+                      app
     main-is:          Main.hs
     other-modules:    Heosd.McpSpec
+                      Heosd.ConfigSpec
+                      Config
                       Heos.FakeDevice
                       Heos.FakeAmp
     build-tool-depends: hspec-discover:hspec-discover
@@ -109,6 +114,8 @@ test-suite heosd-test
                     , QuickCheck
                     , directory
                     , filepath
+                    , yaml
+                    , iproute
                     , aeson
                     , containers
                     , mcp-server

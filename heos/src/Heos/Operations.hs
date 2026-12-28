@@ -64,6 +64,7 @@ import Control.Monad (forM_, unless, void, when)
 import Control.Monad.Reader (asks)
 import Data.Maybe (isJust, mapMaybe)
 import Data.Text (Text)
+import Data.Time (NominalDiffTime)
 import Heos.Command.Avr (AvrCommand (..))
 import Heos.Command.Heos (Command (..))
 import Heos.Connection.Avr (sendAvrCommand)
@@ -72,7 +73,7 @@ import Heos.Device.State (searchable)
 import Heos.Device.Types (Catalogue (..), DeviceEnv (..), DeviceM, DeviceState (..), LiveState (..), onAvr, onHeos)
 import Heos.Envelope.Heos (HeosEvent (..), eventPid)
 import Heos.Error (AvrError (..), CommandError (..))
-import Heos.Time (Seconds (..), toMicros)
+import Heos.Time (toMicros)
 import Heos.Types
 import Heos.Url (lookupParam)
 import UnliftIO.Concurrent (threadDelay, withMVar)
@@ -157,8 +158,8 @@ prev = voidForPlayer PlayPrevious
 -- | Fade the music out over this time, stop it, and put the volume back
 --   to what it was. Does nothing when no music plays.
 --
--- > fadeOut (Seconds 30)
-fadeOut :: Seconds -> DeviceM ()
+-- > fadeOut 30  -- seconds
+fadeOut :: NominalDiffTime -> DeviceM ()
 fadeOut duration = do
   state <- getPlayState
   volume <- getVolume
@@ -275,20 +276,20 @@ enqueue :: QueueMode -> Playable -> DeviceM ()
 enqueue mode playable = do
   lock <- asks (.queueLock)
   withMVar lock $ \_ ->
-    void . waitForEvent (\e -> e.name == "player_queue_changed") (Seconds 3) . voidForPlayer $ \pid -> case playable of
+    void . waitForEvent (\e -> e.name == "player_queue_changed") 3 . voidForPlayer $ \pid -> case playable of
       PlayTrack sid cid mid -> AddTrackToQueue pid sid cid mid mode
       PlayContainer sid cid -> AddContainerToQueue pid sid cid mode
 
 -- Runs an action and tells whether the player started playing after it.
 -- Waits up to 25 seconds. When it plays already no event comes: see 'play'.
 untilPlaying :: DeviceM () -> DeviceM Bool
-untilPlaying = waitForEvent startedPlaying (Seconds 25)
+untilPlaying = waitForEvent startedPlaying 25
  where
   startedPlaying e = e.name == "player_state_changed" && lookupParam "state" e.params == Just "play"
 
 -- Runs an action and waits for an event of this player that fits; False
 -- when none came in the given time.
-waitForEvent :: (HeosEvent -> Bool) -> Seconds -> DeviceM () -> DeviceM Bool
+waitForEvent :: (HeosEvent -> Bool) -> NominalDiffTime -> DeviceM () -> DeviceM Bool
 waitForEvent wanted waitingTime action = do
   events <- onHeos subscribe
   ownPid <- onHeos getPlayerId

@@ -19,7 +19,6 @@ import Heos.FakeDevice (answering, answeringWith, commandPath, complaints, conne
 import Heos.Internal (Command (..), HeosEnv (..), HeosEvent (..), HeosParams (..), HeosSockets (..), HeosState (..), Waiting (..), decodeQuery, findBox, getPlayerId, readLines, readPid)
 import Heos.Internal qualified as Heos
 import Heos.Logger (Severity (..), capturing)
-import Heos.Time (Seconds (..))
 import Heos.Types (Player (..), PlayerId (..))
 import Network.Socket (Family (AF_UNIX), Socket, SocketType (Stream), close, socketPair)
 import Network.Socket.ByteString (recv, sendAll)
@@ -121,7 +120,7 @@ exchange conn theirs cmd inspect replies = do
 -- at once, short enough to fail a test rather than hang it. Heartbeats are
 -- an hour apart so they never interfere with the command under test.
 testParams :: HeosParams
-testParams = HeosParams{commandTimeout = Seconds 1, heartbeatDelay = Seconds 3600, maxLineLength = 64 * 1024, port = 1255, retryPolicy = constantDelay 10000, account = Nothing, address = Nothing, logger = mempty}
+testParams = HeosParams{commandTimeout = 1, heartbeatDelay = 3600, maxLineLength = 64 * 1024, port = 1255, retryPolicy = constantDelay 10000, account = Nothing, address = Nothing, logger = mempty}
 
 -- The device's ends of both lanes: the test reads here what the daemon
 -- sent and writes what the device would answer.
@@ -514,7 +513,7 @@ spec = do
     it "complains about a command the device never answered" $
       withSocketPair $ \(ours, _) -> do
         (spy, seen) <- capturing
-        runWith testParams{commandTimeout = Seconds 0.1, logger = spy} ours $ \conn -> do
+        runWith testParams{commandTimeout = 0.1, logger = spy} ours $ \conn -> do
           outcome <- timeout 2000000 (try @CommandError (sendCommand conn HeartBeat))
           outcome `shouldBe` Just (Left NoReply)
           complaints <$> seen >>= (`shouldSatisfy` (not . null))
@@ -579,7 +578,7 @@ spec = do
   describe "when the device is silent" $ do
     it "gives up with NoReply and leaves nothing in flight" $
       withSocketPair $ \(ours, _) ->
-        runWith testParams{commandTimeout = Seconds 0.1} ours $ \conn -> do
+        runWith testParams{commandTimeout = 0.1} ours $ \conn -> do
           outcome <- timeout 2000000 (try @CommandError (sendCommand conn HeartBeat))
           outcome `shouldBe` Just (Left NoReply)
           inFlight conn `shouldReturn` 0
@@ -588,7 +587,7 @@ spec = do
     -- any more, so it is dropped, and the next command gets its own reply.
     it "drops the late reply and serves the next command" $
       withSocketPair $ \(ours, theirs) ->
-        runWith testParams{commandTimeout = Seconds 0.1} ours $ \conn -> do
+        runWith testParams{commandTimeout = 0.1} ours $ \conn -> do
           _ <- try @CommandError (sendCommand conn HeartBeat) -- times out
           _ <- recv theirs 4096 -- the device finally reads the abandoned command...
           sendAll theirs heartBeatLine -- ...and answers it, too late
@@ -605,7 +604,7 @@ spec = do
     -- was never meant for it.
     it "does not hand a late reply to the next command just because it is the only one in flight" $
       withSocketPair $ \(ours, theirs) ->
-        runWith testParams{commandTimeout = Seconds 0.1} ours $ \conn -> do
+        runWith testParams{commandTimeout = 0.1} ours $ \conn -> do
           _ <- try @CommandError (sendCommand conn HeartBeat) -- times out
           _ <- recv theirs 4096 -- the device reads the abandoned heart_beat
           -- the device reads get_volume, so the box is registered by now, and
@@ -618,7 +617,7 @@ spec = do
     -- answer, a refusal, goes stray.
     it "does not let a late success stand in for the reply to a command the device then refuses" $
       withSocketPair $ \(ours, theirs) ->
-        runWith testParams{commandTimeout = Seconds 0.1} ours $ \conn -> do
+        runWith testParams{commandTimeout = 0.1} ours $ \conn -> do
           _ <- try @CommandError (sendCommand conn HeartBeat) -- times out
           _ <- recv theirs 4096 -- the device reads the abandoned heart_beat
           exchange conn theirs (SetVolume (PlayerId 1) 20) (const (pure ())) [heartBeatLine, failReply "player/set_volume" "eid=9&text=Out of range"]
@@ -631,7 +630,7 @@ spec = do
     it "sends system/heart_beat on each socket at the configured interval" $
       withLanes $ \sockets dev ->
         withAnsweringDevice dev $ \seen -> do
-          let params = testParams{heartbeatDelay = Seconds 0.05}
+          let params = testParams{heartbeatDelay = 0.05}
               beatsOn lane = length . filter ((== lane) . fst)
           -- wait for three beats on each lane, then let the action end
           done <- timeout 2000000 $ runConnection params sockets $ \_ ->
@@ -646,7 +645,7 @@ spec = do
       withLanes $ \sockets dev ->
         withAnsweringDevice dev $ \seen -> do
           (spy, said) <- capturing
-          let params = testParams{heartbeatDelay = Seconds 0.05, logger = spy}
+          let params = testParams{heartbeatDelay = 0.05, logger = spy}
               beatsOn lane = length . filter ((== lane) . fst)
           _ <- timeout 2000000 $ runConnection params sockets $ \_ ->
             atomically $ readTVar seen >>= \l -> check (beatsOn EventsLane l >= 3 && beatsOn CommandsLane l >= 3)
@@ -659,7 +658,7 @@ spec = do
     -- error, not idle on.
     it "ends the connection when a heartbeat gets no reply" $
       withSocketPair $ \(ours, _) -> do
-        let params = testParams{heartbeatDelay = Seconds 0.05, commandTimeout = Seconds 0.1}
+        let params = testParams{heartbeatDelay = 0.05, commandTimeout = 0.1}
         outcome <- timeout 2000000 $ try @SomeException $ runWith params ours $ \_ ->
           forever (threadDelay 100000) :: IO ()
         outcome `shouldSatisfy` \o -> case o of Just (Left _) -> True; _ -> False
@@ -676,7 +675,7 @@ spec = do
     -- outside never sees this lottery.
     it "ends the connection with a ConnectionError, not the device's reply, when a heartbeat is refused" $
       withLanes $ \sockets dev -> do
-        let params = testParams{heartbeatDelay = Seconds 0.05}
+        let params = testParams{heartbeatDelay = 0.05}
             refusing = answeringWith (scripted [("system/heart_beat", failedBeatLine)]) (const (pure ()))
         withAsync (refusing dev.devEvents) $ \_ ->
           withAsync (refusing dev.devCommands) $ \_ -> do
@@ -707,7 +706,7 @@ spec = do
     -- loop takes it from there.
     it "ends with NoReply when the device doesn't answer" $
       withLanes $ \sockets _ ->
-        runConnection testParams{commandTimeout = Seconds 0.1} sockets (\conn -> runApp conn readPid)
+        runConnection testParams{commandTimeout = 0.1} sockets (\conn -> runApp conn readPid)
           `shouldThrow` (== NoReply)
 
   describe "two sockets" $ do

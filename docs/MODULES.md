@@ -28,7 +28,7 @@
 
 | модуль | что в нём | главное |
 | -- | -- | -- |
-| `Heos.Time` | время | `Seconds`, `toMicros` |
+| `Heos.Time` | время | `toMicros` (сами длительности - `NominalDiffTime` из `time`) |
 | `Heos.Json` | два написания булева в JSON аппарата: `"yes"/"no"` и `"true"/"false"` | `yesNo`, `trueFalse` |
 | `Heos.Url` | строка `key=value&flag&…` в обе стороны | `UrlPair`, `UrlParam`, `decodeQuery`, `lookupParam`, `lookupFlag`, `renderCommandUrl` |
 | `Heos.Error` | все исключения библиотеки, по одному типу на слой | `DiscoveryError`, `ConnectionError`, `CommandError`, `AvrError` |
@@ -240,7 +240,7 @@ Tidal это `(10, 3)`, и берётся первая. Если искать н
 
 | модуль | что в нём |
 | -- | -- |
-| `Config` | форма YAML-файла; каждая секция необязательна |
+| `Config` | форма YAML-файла; каждая секция необязательна; `Seconds` пропускает только положительное число |
 | `Settings` | читает `~/.config/heosd/config.yaml`, накладывает на `defaultParams` (из библиотеки) и `defaultMcpSettings` (из `Heosd.Mcp`), создаёт журнал |
 | `Server` | запускает MCP-сервер по HTTP поверх `withSupervised` |
 | `Remote` | консольный стенд для ручной проверки; из `Main` сейчас не вызывается |

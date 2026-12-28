@@ -16,8 +16,9 @@ module Heos.Device.Parameters (
 ) where
 
 import Control.Retry (RetryPolicyM, capDelay, exponentialBackoff)
+import Data.Time (NominalDiffTime)
 import Heos.Logger (HasLogger (..), Logger)
-import Heos.Time (Seconds (..), toMicros)
+import Heos.Time (toMicros)
 import Heos.Types.System (Credentials)
 import Network.Socket (HostAddress, PortNumber)
 
@@ -25,13 +26,13 @@ import Network.Socket (HostAddress, PortNumber)
 data HeosParams = HeosParams
   { port :: PortNumber
   -- ^ The HEOS port of the device; 1255.
-  , commandTimeout :: Seconds
+  , commandTimeout :: NominalDiffTime
   -- ^ How long a command may wait for its reply.
   , maxLineLength :: Int
   -- ^ The longest line, in bytes, the device may send. A longer one
   --   ends the connection.
   , logger :: Logger
-  , heartbeatDelay :: Seconds
+  , heartbeatDelay :: NominalDiffTime
   -- ^ The pause between heartbeats.
   , address :: Maybe HostAddress
   -- ^ The address of the device; 'Nothing' searches the network for it.
@@ -49,7 +50,7 @@ instance HasLogger HeosParams where
 data AvrParams = AvrParams
   { port :: PortNumber
   -- ^ The control port of the device; 23.
-  , requestTimeout :: Seconds
+  , requestTimeout :: NominalDiffTime
   -- ^ How long a command may wait for its answer.
   , maxLineLength :: Int
   -- ^ The longest line, in bytes, the device may send.
@@ -80,12 +81,12 @@ defaultParams logger =
   DeviceParams
     { heos =
         HeosParams
-          { commandTimeout = Seconds 5
-          , heartbeatDelay = Seconds 30
+          { commandTimeout = 5
+          , heartbeatDelay = 30
           , maxLineLength = 1024 * 1024
           , port = 1255
           , address = Nothing
-          , retryPolicy = (capDelay . toMicros) (Seconds 60) $ (exponentialBackoff . toMicros) (Seconds 1)
+          , retryPolicy = (capDelay . toMicros) 60 $ (exponentialBackoff . toMicros) 1
           , account = Nothing
           , logger
           }
@@ -93,7 +94,7 @@ defaultParams logger =
         Just
           AvrParams
             { port = 23
-            , requestTimeout = Seconds 1
+            , requestTimeout = 1
             , logger
             , maxLineLength = 1024
             , chunkLength = 256

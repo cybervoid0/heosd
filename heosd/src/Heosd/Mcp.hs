@@ -43,7 +43,6 @@ import Heos.Device (DeviceEnv, DeviceM)
 import Heos.Error (AvrError (..), CommandError (..), ConnectionError (..))
 import Heos.Logger (Logger (logAt), Severity (Warn), loggedInfo, timed)
 import Heos.Operations
-import Heos.Time (Seconds (..))
 import Heos.Types qualified as H
 import MCP.Server (ClientContext, Content (..), McpServerInfo (..), ToolResult, toolError, toolResult)
 import Text.Read (readMaybe)
@@ -262,7 +261,7 @@ handleTool logger settings getDevice timerVar _ tool = logging onDevice `catches
         runThread = do
           threadDelay (minutes * 60 * 1_000_000)
           dev <- getDevice
-          runApp dev $ fadeOut (Seconds 30)
+          runApp dev $ fadeOut 30
 
         logFailure e = logger.logAt Warn $ "Sleep timer has failed with: " <> displayException e
     HeosPlayMode{repeat = newRepeat, shuffle = newShuffle} -> do

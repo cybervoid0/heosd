@@ -5,6 +5,7 @@ module Config (
   RetryConfig (..),
   Address (..),
   Volume (..),
+  Seconds (..),
   McpConfig (..),
 ) where
 
@@ -12,10 +13,10 @@ import Data.Aeson (withText)
 import Data.IP (IPv4)
 import Data.Text (Text)
 import Data.Text qualified as T
+import Data.Time (NominalDiffTime)
 import Data.Yaml (FromJSON (..))
 import GHC.Generics (Generic)
 import Heos.Logger (Severity)
-import Heos.Time (Seconds)
 import Heos.Types (Credentials)
 import Text.Read (readMaybe)
 
@@ -56,6 +57,19 @@ instance FromJSON Volume where
       then pure (Volume vol)
       else fail "Volume should fit in range [0..80]"
 
+-- | A length of time in the config: a positive number of seconds,
+--   fractions allowed. @30@ is fine, @0@ and @-5@ are refused: a zero
+--   @heartbeatDelay@ would send heartbeats without a pause, a negative
+--   @commandTimeout@ would wait for a reply for ever.
+newtype Seconds = Seconds {getSeconds :: NominalDiffTime} deriving (Show, Eq)
+
+instance FromJSON Seconds where
+  parseJSON v = do
+    duration <- parseJSON v
+    if duration > 0
+      then pure (Seconds duration)
+      else fail ("expected a positive number of seconds, got " <> show duration)
+
 data McpConfig = McpConfig
   { server :: Maybe ServerConfig
   , maxVolume :: Maybe Volume
@@ -70,9 +84,7 @@ data DeviceConfig = DeviceConfig
   { address :: Maybe Address
   -- ^ skip discovery and connect here
   , commandTimeout :: Maybe Seconds
-  -- ^ seconds
   , heartbeatDelay :: Maybe Seconds
-  -- ^ seconds
   , retry :: Maybe RetryConfig
   , avr :: Maybe Bool
   }

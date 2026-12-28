@@ -17,7 +17,6 @@ import Heos.FakeDevice qualified as Fake
 import Heos.Internal (AvrParams (..), Command (..), DeviceEnv (..), DeviceParams (..), DeviceState (..), HeosParams (..), LiveState (..), reconnecting, sendCommand, withSupervised)
 import Heos.Logger (Logger, Severity (..), capturing)
 
-import Heos.Time (Seconds (..))
 import Heos.Types (PlayerId (..))
 import Network.Socket (
   Family (AF_INET),
@@ -89,7 +88,7 @@ withDevice k = withAmp $ \amp -> withDeviceOn defaultPort $ \port srv -> k (para
 -- Parameters for a device on these ports. The tests check that the next
 -- attempt happens, not how long it waits, hence the 10 ms policy.
 paramsFor :: PortNumber -> PortNumber -> DeviceParams
-paramsFor port amp = DeviceParams{heos = heosParamsFor port, avr = Just AvrParams{port = amp, requestTimeout = Seconds 0.2, maxLineLength = 1024, chunkLength = 256, logger = mempty}}
+paramsFor port amp = DeviceParams{heos = heosParamsFor port, avr = Just AvrParams{port = amp, requestTimeout = 0.2, maxLineLength = 1024, chunkLength = 256, logger = mempty}}
 
 -- Change the HEOS side of the parameters. (A record update on `heos` is
 -- ambiguous: Device has a field of that name too.)
@@ -99,8 +98,8 @@ withHeos f DeviceParams{heos, avr} = DeviceParams{heos = f heos, avr}
 heosParamsFor :: PortNumber -> HeosParams
 heosParamsFor port =
   HeosParams
-    { commandTimeout = Seconds 1
-    , heartbeatDelay = Seconds 3600
+    { commandTimeout = 1
+    , heartbeatDelay = 3600
     , maxLineLength = 64 * 1024
     , port
     , retryPolicy = constantDelay 10000
@@ -307,7 +306,7 @@ reconnectingSpec = describe "reconnecting" $ do
       (start, _) <- counting
       mute <- deviceThat [("browse/get_music_sources", "")]
       device <- async (serveWith mute srv >> serve srv)
-      result <- bounded $ reconnecting (withHeos (\h -> h{commandTimeout = Seconds 0.2}) params) (pure loopback) (\_ -> start)
+      result <- bounded $ reconnecting (withHeos (\h -> h{commandTimeout = 0.2}) params) (pure loopback) (\_ -> start)
       result `shouldBe` 1
       wait device
 
@@ -502,7 +501,7 @@ reconnectingSpec = describe "reconnecting" $ do
       (spy, seen) <- capturing
       mute <- deviceThat [("browse/get_music_sources", "")]
       device <- async (serveWith mute srv >> serve srv)
-      _ <- bounded $ reconnecting (withHeos (\h -> h{commandTimeout = Seconds 0.2}) (loggingTo spy params)) (pure loopback) (\_ -> pure ())
+      _ <- bounded $ reconnecting (withHeos (\h -> h{commandTimeout = 0.2}) (loggingTo spy params)) (pure loopback) (\_ -> pure ())
       wait device
       length . reports <$> seen >>= (`shouldSatisfy` (>= 1))
 
@@ -542,7 +541,7 @@ reconnectingSpec = describe "reconnecting" $ do
     withDevice $ \params srv -> do
       (start, runs) <- counting
       silentVolume <- deviceThat [("player/set_volume", "")]
-      let params' = withHeos (\h -> h{commandTimeout = Seconds 0.1}) params
+      let params' = withHeos (\h -> h{commandTimeout = 0.1}) params
       withAsync (forever (serveWith silentVolume srv)) $ \_ -> do
         bounded (reconnecting params' (pure loopback) (\dev -> start >> runApp dev.heos (sendCommand (SetVolume (PlayerId 1) 5))))
           `shouldThrow` (== NoReply)
@@ -564,7 +563,7 @@ reconnectingSpec = describe "reconnecting" $ do
       (start, _) <- counting
       refusingBeat <- deviceThat [("system/heart_beat", failReply "system/heart_beat" "eid=12&text=System error")]
       well <- echoing
-      let params' = withHeos (\h -> h{heartbeatDelay = Seconds 0.2}) params
+      let params' = withHeos (\h -> h{heartbeatDelay = 0.2}) params
       -- the first connection refuses the beats on its events lane; the
       -- connections after it behave
       withAsync (serveLanes refusingBeat well srv >> forever (serve srv)) $ \_ -> do

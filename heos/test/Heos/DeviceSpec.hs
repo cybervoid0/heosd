@@ -25,7 +25,6 @@ import Heos.Internal (Catalogue (..), DeviceState (..), HeosEnv, HeosEvent, Heos
 import Heos.Internal qualified as Device
 import Heos.Internal qualified as Heos
 import Heos.Logger (Severity (..), capturing)
-import Heos.Time (Seconds (..))
 import Heos.Types (
   Account (..),
   Credentials (..),
@@ -48,7 +47,7 @@ import System.Timeout (timeout)
 import Test.Hspec
 
 params :: HeosParams
-params = HeosParams{commandTimeout = Seconds 1, heartbeatDelay = Seconds 3600, maxLineLength = 64 * 1024, port = 1255, retryPolicy = constantDelay 10000, account = Nothing, address = Nothing, logger = mempty}
+params = HeosParams{commandTimeout = 1, heartbeatDelay = 3600, maxLineLength = 64 * 1024, port = 1255, retryPolicy = constantDelay 10000, account = Nothing, address = Nothing, logger = mempty}
 
 -- The library's own names run inside the connection's monad. The tests
 -- are plain IO and hold the connection itself, so here the same names
@@ -125,7 +124,7 @@ withStartUp reply = withFake reply (\conn _ -> initialize conn)
 
 -- Parameters with an account to sign in with.
 signedIn :: HeosParams
-signedIn = HeosParams{commandTimeout = Seconds 1, heartbeatDelay = Seconds 3600, maxLineLength = 64 * 1024, port = 1255, retryPolicy = constantDelay 10000, account = Just Credentials{login = "listener@example.com", password = "secret"}, address = Nothing, logger = mempty}
+signedIn = HeosParams{commandTimeout = 1, heartbeatDelay = 3600, maxLineLength = 64 * 1024, port = 1255, retryPolicy = constantDelay 10000, account = Just Credentials{login = "listener@example.com", password = "secret"}, address = Nothing, logger = mempty}
 
 -- The tracker's state before any event: a known live state, and an empty
 -- catalogue, so a re-read one is told apart from it.
@@ -600,7 +599,7 @@ spec = do
             [ eventLine "player_now_playing_changed" "pid=-1245882071"
             , eventLine "player_volume_changed" "pid=-1245882071&level=3&mute=off"
             ]
-      withTrackerWith params{commandTimeout = Seconds 0.1} silent events $ \state -> do
+      withTrackerWith params{commandTimeout = 0.1} silent events $ \state -> do
         live <- awaitState state ((== 3) . (.volume))
         live.nowPlaying `shouldBe` Nothing
 
@@ -649,7 +648,7 @@ spec = do
             [ eventLine "player_now_playing_changed" "pid=-1245882071"
             , eventLine "player_volume_changed" "pid=-1245882071&level=3&mute=off"
             ]
-      withTrackerWith params{commandTimeout = Seconds 0.1, logger = spy} mute events $ \state -> do
+      withTrackerWith params{commandTimeout = 0.1, logger = spy} mute events $ \state -> do
         _ <- awaitState state ((== 3) . (.volume))
         seen >>= (`shouldSatisfy` (not . null)) . complaints
 
@@ -770,7 +769,7 @@ spec = do
             | commandPath line == "browse/get_music_sources" = "" -- nothing goes back
             | otherwise = reply line
           events = [bareEvent "sources_changed", eventLine "player_volume_changed" "pid=-1245882071&level=3&mute=off"]
-      withTrackerWith params{commandTimeout = Seconds 0.1} silent events $ \state -> do
+      withTrackerWith params{commandTimeout = 0.1} silent events $ \state -> do
         _ <- awaitState state ((== 3) . (.volume))
         st <- readTVarIO state
         st.catalogue.sources `shouldBe` []
