@@ -16,7 +16,7 @@ import Data.Yaml (FromJSON (..))
 import GHC.Generics (Generic)
 import Heos.Logger (Severity)
 import Heos.Time (Seconds)
-import Heos.Types.System (Credentials)
+import Heos.Types (Credentials)
 import Text.Read (readMaybe)
 
 newtype Address = Address {ipv4 :: IPv4} deriving (Show, Eq)

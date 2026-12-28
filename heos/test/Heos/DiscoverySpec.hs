@@ -8,8 +8,8 @@ import Data.ByteString.Char8 qualified as BS
 import Data.List.NonEmpty (NonEmpty (..), toList)
 import Data.Word (Word8)
 import GHC.Clock (getMonotonicTime)
-import Heos.Discovery
 import Heos.FakeDevice (loopback)
+import Heos.Internal (DiscoveryError (..), collect, filterDatagrams, mSearchData)
 import Network.Socket (
   Family (AF_INET),
   HostAddress,

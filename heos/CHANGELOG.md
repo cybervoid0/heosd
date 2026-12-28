@@ -14,7 +14,16 @@
 * New `getPlayMode` and `setPlayMode`: repeat and shuffle.
 * No longer exported: `snapshot` (use the getters), `setPlayState` (`play`,
   `pause`, `stop`), `setPower` (`turnOn`, `turnOff`), `ensureOn` (playing
-  does it itself). `searchable` moved to `Heos.Device.State`.
+  does it itself), `searchable`.
+
+Fewer modules: 9 instead of 28.
+
+* The lower layers (connections, envelopes, URLs, discovery) are no longer
+  modules of their own. `Heos.Internal` holds them all, with no promises.
+* `Heos.Device` has only what connecting takes. `DeviceEnv` is abstract; the
+  state behind it, `reconnecting` and `onAvr` are in `Heos.Internal`.
+* `Heos` no longer re-exports the control line's commands, the rendering of
+  commands and the reading of events.
 
 ## 0.1.0.0 -- 2026-12-23
 

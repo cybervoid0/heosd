@@ -7,7 +7,7 @@ module Heos.FramingSpec (spec) where
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
 import Data.ByteString.Char8 qualified as BC
-import Heos.Connection.Framing (Pending (..), emptyPending, feedChunk, splitLines)
+import Heos.Internal (Pending (..), emptyPending, feedChunk, splitLines)
 import Test.Hspec
 import Test.QuickCheck (Gen, choose, elements, forAll, listOf, (===))
 

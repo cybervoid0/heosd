@@ -54,20 +54,21 @@ the protocol, such as groups of players, favorites, inputs and quick selects,
 is covered by the `Command` type: build a command and send it.
 
 ```haskell
+{-# LANGUAGE OverloadedStrings #-}
 import Heos
 
-shuffleOn :: DeviceM ()
-shuffleOn = onHeos $ do
+saveQueue :: DeviceM ()
+saveQueue = onHeos $ do
   player <- getPlayerId
-  sendCommand (SetPlayMode player RepeatOff On)
+  sendCommand (SaveQueue player "Sunday morning")
 ```
 
 The full list is in the
 [documentation on Hackage](https://hackage.haskell.org/package/heos).
 
-Start with the module `Heos`: it re-exports what an application needs. The
-other modules are exposed for those who need the lower layers, and may change
-between minor versions.
+Start with the module `Heos`: it re-exports what an application needs.
+Everything a device can be asked to do is in `Heos.Operations`. The lower
+layers are in `Heos.Internal`, which may change in any version.
 
 ## Requirements
 

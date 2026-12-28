@@ -6,7 +6,7 @@ module Heos.UrlSpec (spec) where
 import Data.Either (isLeft, isRight)
 import Data.Text (Text)
 import Data.Text qualified as T
-import Heos.Url
+import Heos.Internal
 import Test.Hspec
 import Test.QuickCheck
 
@@ -127,9 +127,9 @@ spec = do
       let msg = "command under process&sid=10&search=Ok Computer&scid=3"
        in renderUrlParams (decodeQuery msg) `shouldBe` msg
 
-  ----------------------------------------------------------------------------
-  -- Parsing
-  ----------------------------------------------------------------------------
+    ----------------------------------------------------------------------------
+    -- Parsing
+    ----------------------------------------------------------------------------
 
     -- Line breaks are the one thing the codec does not round-trip: there is
     -- no escape for them in the protocol, and a bare one would end the

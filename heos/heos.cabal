@@ -1,6 +1,6 @@
 cabal-version:      3.12
 name:               heos
-version:            0.1.0.0
+version:            0.2.0.0
 synopsis:           Control Denon and Marantz devices over the HEOS CLI protocol
 description:
     A client for the HEOS CLI protocol, the network control protocol of
@@ -20,8 +20,8 @@ description:
       power.
 
     Start with the module "Heos": it re-exports what an application needs.
-    The other modules are exposed for those who need the lower layers, and
-    may change between minor versions.
+    Everything a device can be asked to do is in "Heos.Operations".
+    "Heos.Internal" holds the lower layers, which may change in any version.
 
     This is an unofficial library. HEOS, Denon and Marantz are trademarks of
     their owners.
@@ -81,31 +81,32 @@ library
     hs-source-dirs:   src
     exposed-modules:  Heos
                       Heos.App
-                      Heos.Command.Avr
-                      Heos.Command.Heos
-                      Heos.Connection.Framing
-                      Heos.Connection.Avr
-                      Heos.Connection.Avr.Types
-                      Heos.Connection.Heos
-                      Heos.Connection.Heos.Types
-                      Heos.Envelope.Avr
-                      Heos.Envelope.Heos
-                      Heos.Error
                       Heos.Device
-                      Heos.Device.Supervisor
-                      Heos.Device.State
-                      Heos.Device.Parameters
-                      Heos.Device.Types
-                      Heos.Discovery
-                      Heos.Json
+                      Heos.Error
+                      Heos.Internal
                       Heos.Logger
                       Heos.Operations
                       Heos.Time
-                      Heos.ToParam
                       Heos.Types
-                      Heos.Types.System
-                      Heos.Types.Player
+    other-modules:    Heos.Command.Avr
+                      Heos.Command.Heos
+                      Heos.Connection.Avr
+                      Heos.Connection.Avr.Types
+                      Heos.Connection.Framing
+                      Heos.Connection.Heos
+                      Heos.Connection.Heos.Types
+                      Heos.Device.Parameters
+                      Heos.Device.State
+                      Heos.Device.Supervisor
+                      Heos.Device.Types
+                      Heos.Discovery
+                      Heos.Envelope.Avr
+                      Heos.Envelope.Heos
+                      Heos.Json
+                      Heos.ToParam
                       Heos.Types.Browse
+                      Heos.Types.Player
+                      Heos.Types.System
                       Heos.Url
     build-depends:    text        ^>=2.1
                     , bytestring  ^>=0.12

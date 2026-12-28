@@ -8,6 +8,8 @@
 --
 -- The whole library in one import.
 --
+-- Everything a device can be asked to do is in "Heos.Operations".
+--
 -- 'withSupervised' finds the device on the local network, connects and
 -- keeps the connection alive; the actions of "Heos.Operations" then
 -- run on it with 'runApp'.
@@ -33,16 +35,12 @@
 -- For a command "Heos.Operations" does not cover, build a 'Command' and
 -- send it with 'sendCommand'.
 module Heos (
-  -- * Connecting
-  module Heos.Device,
-  module Heos.App,
-
   -- * Operations
   module Heos.Operations,
 
-  -- * Any other command
-  sendCommand,
-  getPlayerId,
+  -- * Connecting
+  module Heos.Device,
+  module Heos.App,
 
   -- * Types of the protocol
   module Heos.Types,
@@ -54,26 +52,30 @@ module Heos (
   -- * Logging
   module Heos.Logger,
 
-  -- * Commands and replies
-  module Heos.Command.Heos,
-  module Heos.Command.Avr,
-  module Heos.Envelope.Heos,
-  module Heos.Envelope.Avr,
-  module Heos.ToParam,
-  lookupParam,
+  -- * Any other command
+  sendCommand,
+  getPlayerId,
+  Command (..),
+  ServiceOption (..),
+  Range (..),
+  QuickSelectId (..),
+  InputName (..),
+
+  -- ** Replies that come as the device sent them
+  Envelope (..),
+  HeosHeader (..),
+  HeosResult (..),
+  decodePayload,
+  fromMessage,
 ) where
 
 import Heos.App
-import Heos.Command.Avr
 import Heos.Command.Heos
 import Heos.Connection.Heos (getPlayerId, sendCommand)
 import Heos.Device
-import Heos.Envelope.Avr
 import Heos.Envelope.Heos
 import Heos.Error
 import Heos.Logger
 import Heos.Operations
 import Heos.Time
-import Heos.ToParam
 import Heos.Types
-import Heos.Url (lookupParam)

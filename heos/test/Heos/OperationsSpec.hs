@@ -15,9 +15,9 @@ import Data.IORef (atomicModifyIORef', newIORef, readIORef)
 import Data.Map qualified as Map
 import Data.Text qualified as T
 import GHC.Clock (getMonotonicTime)
-import Heos.Device (Catalogue (..), LiveState (..))
 import Heos.Error (AvrError (..), CommandError (..))
 import Heos.FakeDevice (commandPath, commandQuery, doing, dropSeq, eventLine, failReply, fixture, replyTo, scripted, sent, withCatalogue, withFakeDeviceAfter, withLive, withLiveState)
+import Heos.Internal (Catalogue (..), LiveState (..))
 import Heos.Operations
 import Heos.Time (Seconds (..))
 import Heos.Types
@@ -164,6 +164,8 @@ spec = describe "Heos.Operations" $ do
               threadDelay 200000
               note ("in place " <> dropSeq (commandQuery line))
               sendEvent (eventLine "player_queue_changed" "pid=1")
+              -- Without this playAll would wait its whole 25 seconds.
+              sendEvent (eventLine "player_state_changed" "pid=1&state=play")
           item n = PlayContainer (SourceId 10) (ContainerId n)
       _ <- withFakeDeviceAfter slow Nothing replyTo (doing (playAll [item "a", item "b"]))
       (reverse <$> readIORef seen)

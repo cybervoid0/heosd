@@ -6,10 +6,9 @@ import Data.Either (isLeft, isRight)
 import Data.Maybe (fromMaybe)
 import Data.Text (Text)
 import Data.Text qualified as T
-import Heos.Envelope.Heos
 import Heos.Error (CommandError (..))
+import Heos.Internal
 import Heos.Types (Account (..))
-import Heos.Url (UrlParam (..), decodeQuery, lookupParam, makePair)
 import System.Directory (listDirectory)
 import System.FilePath ((</>))
 import Test.Hspec

@@ -19,14 +19,11 @@ import Data.Maybe (isJust)
 import Data.Text (Text)
 import Data.Void (Void, absurd)
 import Heos.App (runApp)
-import Heos.Connection.Heos qualified as Heos
-import Heos.Connection.Heos.Types (HeosEnv, HeosSockets (..))
-import Heos.Device (Catalogue (..), DeviceState (..), LiveState (..), searchable)
-import Heos.Device qualified as Device
-import Heos.Device.Parameters (HeosParams (..))
-import Heos.Envelope.Heos (HeosEvent)
 import Heos.Error (CommandError (..))
 import Heos.FakeDevice (answeringWith, commandPath, commandQuery, complaints, connectedAs, dropSeq, eventLine, failReply, fixture, messageReply, scripted)
+import Heos.Internal (Catalogue (..), DeviceState (..), HeosEnv, HeosEvent, HeosParams (..), HeosSockets (..), LiveState (..), searchable)
+import Heos.Internal qualified as Device
+import Heos.Internal qualified as Heos
 import Heos.Logger (Severity (..), capturing)
 import Heos.Time (Seconds (..))
 import Heos.Types (

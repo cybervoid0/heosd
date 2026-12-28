@@ -14,19 +14,13 @@ import Data.Map.Strict qualified as Map
 import Data.Maybe (isNothing)
 import Data.Text.Encoding qualified as T
 import Heos.App (runApp)
-import Heos.Command.Heos (Command (..))
-import Heos.Connection.Framing (readLines)
-import Heos.Connection.Heos (findBox, getPlayerId, readPid)
-import Heos.Connection.Heos qualified as Heos
-import Heos.Connection.Heos.Types (HeosEnv (..), HeosSockets (..), HeosState (..), Waiting (..))
-import Heos.Device.Parameters (HeosParams (..))
-import Heos.Envelope.Heos (HeosEvent (..))
 import Heos.Error (CommandError (..), ConnectionError (..))
 import Heos.FakeDevice (answering, answeringWith, commandPath, complaints, connected, connectedAs, eventLine, failReply, fixture, loopback, messageReply, scripted)
+import Heos.Internal (Command (..), HeosEnv (..), HeosEvent (..), HeosParams (..), HeosSockets (..), HeosState (..), Waiting (..), decodeQuery, findBox, getPlayerId, readLines, readPid)
+import Heos.Internal qualified as Heos
 import Heos.Logger (Severity (..), capturing)
 import Heos.Time (Seconds (..))
 import Heos.Types (Player (..), PlayerId (..))
-import Heos.Url (decodeQuery)
 import Network.Socket (Family (AF_UNIX), Socket, SocketType (Stream), close, socketPair)
 import Network.Socket.ByteString (recv, sendAll)
 import System.Timeout (timeout)

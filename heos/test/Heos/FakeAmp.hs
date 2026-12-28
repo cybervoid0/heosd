@@ -21,10 +21,8 @@ import Control.Monad (forM_, unless)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
 import Data.ByteString.Char8 qualified as BC
-import Heos.Connection.Avr (withAvr)
-import Heos.Connection.Avr.Types (AvrEnv)
-import Heos.Device.Parameters (AvrParams (..))
 import Heos.FakeDevice (loopback)
+import Heos.Internal (AvrEnv, AvrParams (..), withAvr)
 import Heos.Logger (Logger)
 import Heos.Time (Seconds (..))
 import Heos.Types (OnOff (..))

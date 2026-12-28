@@ -4,6 +4,12 @@
 тех, кто стоит выше него в этом документе. Наверху модули, которые не знают
 ни о ком; чем ниже, тем больше модуль знает.
 
+Снаружи пакета `heos` видны только девять модулей: `Heos`,
+`Heos.Operations`, `Heos.App`, `Heos.Device`, `Heos.Error`, `Heos.Logger`,
+`Heos.Time`, `Heos.Types` и `Heos.Internal`. Остальные в `other-modules`:
+тесты и опыты берут их содержимое из `Heos.Internal`, а он ничего не обещает
+и может измениться в любой версии.
+
 Репозиторий состоит из двух пакетов. `heos/` это библиотека: она говорит с
 аппаратом и про MCP не знает, её можно подключить отдельно. `heosd/` это
 демон: инструменты агента (`heosd/src/Heosd/Mcp.hs`), программа (`heosd/app/`)
@@ -154,7 +160,7 @@ HEOS-соединение это два сокета, как советует п
 | `Heos.Device.Types` | записи устройства и переходы между слоями | `DeviceEnv`, `DeviceM`, `DeviceState`, `Catalogue`, `LiveState`, `onHeos`, `onAvr` |
 | `Heos.Device.State` | кто читает и обновляет состояние | `initialize`, `eventTracker` |
 | `Heos.Device.Supervisor` | как устройство живёт: подключение, повтор, надзор | `withSupervised`, `reconnecting` |
-| `Heos.Device` | фасад над `Types`, `Supervisor`, `State` и `Parameters` | своих нет |
+| `Heos.Device` | фасад: то, что нужно для подключения | своих нет |
 
 `DeviceEnv` это три поля: HEOS-соединение, telnet-линия (может не быть) и
 ячейка `TVar DeviceState`. Состояние состоит из двух частей:
@@ -221,16 +227,13 @@ Tidal это `(10, 3)`, и берётся первая. Если искать н
 
 | модуль | что реэкспортирует |
 | -- | -- |
-| `Heos` | `App`, `Types`, `Command.*`, `Envelope.*`, `Error`, `Logger`, `Time`, `ToParam`, `Device`, `Operations`, а также `sendCommand`, `getPlayerId` и `lookupParam` |
+| `Heos` | `Operations`, `Device`, `App`, `Types`, `Time`, `Error`, `Logger`, а для остальных команд протокола: `Command`, `sendCommand`, `getPlayerId`, `Envelope`, `decodePayload`, `fromMessage` |
+| `Heos.Device` | `withSupervised`, настройки, `DeviceEnv` без полей, `DeviceM`, `onHeos` |
+| `Heos.Types` | все модули папки `Types` |
+| `Heos.Internal` | всё скрытое: `Command.*`, `Connection.*`, `Device.*`, `Envelope.*`, `Discovery`, `Json`, `ToParam`, `Url` |
 
 Для потребителей библиотеки: `import Heos` без списка. Внутри библиотеки
-его никто не импортирует, иначе цикл. В фасад не входят `Connection.*`,
-`Discovery`, `Url`, `Json` (внутренняя кухня) и `Mcp` (его берёт только
-сервер).
-
-Фасады устроены одинаково: каждый реэкспортирует только модули своей папки
-(`Heos.Types`, `Heos.Device`) либо всю библиотеку (`Heos`). Над `Command`,
-`Envelope` и `Connection` фасадов нет.
+ни его, ни `Heos.Internal` никто не импортирует, иначе цикл.
 
 ## Программа: `heosd/app/`
 

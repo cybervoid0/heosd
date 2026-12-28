@@ -43,7 +43,7 @@ data ConnectionError
   = -- | The device closed the connection, or it could not be opened.
     ConnectionLost
   | -- | The device sent a line longer than
-    --   'Heos.Device.Parameters.maxLineLength'.
+    --   'Heos.Device.maxLineLength'.
     LineTooLong
   | -- | The device reports no players.
     NoPlayers
@@ -67,7 +67,7 @@ data CommandError
     Refused (Maybe Int) (Maybe Text)
   | -- | The reply could not be understood.
     Unreadable Text
-  | -- | No reply came within 'Heos.Device.Parameters.commandTimeout'.
+  | -- | No reply came within 'Heos.Device.commandTimeout'.
     NoReply
   | -- | No music service that is signed in can search for this kind of
     --   item. Nothing was sent.
@@ -82,7 +82,7 @@ instance Exception CommandError where
 
 -- | Why a command on the receiver's own control line (telnet) failed.
 data AvrError
-  = -- | No answer came within 'Heos.Device.Parameters.requestTimeout'.
+  = -- | No answer came within 'Heos.Device.requestTimeout'.
     AvrNoReply
   | -- | The control line is not open.
     AvrUnavailable
