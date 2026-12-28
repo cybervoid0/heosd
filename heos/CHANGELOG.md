@@ -25,6 +25,10 @@ Fewer modules: 9 instead of 28.
 * `Heos` no longer re-exports the control line's commands, the rendering of
   commands and the reading of events.
 
+Commands:
+
+* New `GetPlaylists`: the playlists saved on the device.
+
 ## 0.1.0.0 -- 2026-12-23
 
 * First version: discovery over SSDP, a supervised connection with

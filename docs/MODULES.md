@@ -158,7 +158,7 @@ HEOS-соединение это два сокета, как советует п
 | модуль | что в нём | главное |
 | -- | -- | -- |
 | `Heos.Device.Types` | записи устройства и переходы между слоями | `DeviceEnv`, `DeviceM`, `DeviceState`, `Catalogue`, `LiveState`, `onHeos`, `onAvr` |
-| `Heos.Device.State` | кто читает и обновляет состояние | `initialize`, `eventTracker` |
+| `Heos.Device.State` | кто читает и обновляет состояние | `initialize`, `eventTracker`, `searchable` |
 | `Heos.Device.Supervisor` | как устройство живёт: подключение, повтор, надзор | `withSupervised`, `reconnecting` |
 | `Heos.Device` | фасад: то, что нужно для подключения | своих нет |
 
@@ -217,7 +217,8 @@ Tidal это `(10, 3)`, и берётся первая. Если искать н
 
 Один конструктор `HeosTool` это один инструмент: `heos_status`,
 `heos_queue`, `heos_play_music`, `heos_search`, `heos_play_found`,
-`heos_transport`, `heos_volume`. `handleTool` это край: он берёт
+`heos_transport`, `heos_volume`, `heos_power`, `heos_sleep`,
+`heos_play_mode`. `handleTool` это край: он берёт
 `DeviceEnv` у `getDevice` и запускает `run tool` через `runApp`. Модуль переводит в обе стороны: аргументы агента в вызовы
 `Operations`, а результаты и исключения в текст. Каждое исключение из
 `Error` получает фразу, по которой агент поймёт, повторять или нет
@@ -259,7 +260,7 @@ Tidal это `(10, 3)`, и берётся первая. Если искать н
 | `DeviceSpec` | старт, вход в аккаунт, `eventTracker`, `searchable` |
 | `ReconnectSpec` | `reconnecting`: обрывы и повторы |
 | `OperationsSpec` | операции: что уходит на провод и что читается из состояния |
-| `McpSpec` (пакет `heosd`) | инструменты: ответы и ошибки словами, включение усилителя перед поиском |
+| `McpSpec` (пакет `heosd`) | инструменты: ответы и ошибки словами, включение усилителя перед игрой |
 | `DiscoverySpec`, `LoggerSpec` | поиск в сети, журнал |
 
 `FakeDevice` и `FakeAmp` это помощники, а не спеки. `FakeDevice` — поддельный аппарат на паре сокетов и всё общее для спеков (`withLive`, `sent`, `complaints`, `bounded`, `freePort`). Спеки живут в `IO`, поэтому там же помощники для входа в монаду: `connected` и `connectedAs` поднимают `HeosEnv` на готовых сокетах, `doing` запускает операцию: `withLive replyTo (doing (setVolume 7))`. `FakeAmp` — поддельный усилитель на telnet-линии (`withAmp`, `statefulAmp`).
@@ -279,6 +280,7 @@ Tidal это `(10, 3)`, и берётся первая. Если искать н
 | инструмент агента или его аргумент | `HeosTool` и `run` в `Mcp`, описание в `descriptions` |
 | настройка | поле в `Device.Parameters` и значение в `defaultParams`; если её задаёт пользователь, то ещё `Config` и `Settings` |
 | новый протокол (например, UPnP) | папка `Connection/Upnp` со своим `UpnpEnv` и `type UpnpM = App UpnpEnv`, поле в `DeviceEnv`, вызов из операций через `within (.upnp)`; `Heos.App` не меняется |
+| новый модуль библиотеки | `other-modules` в `heos.cabal` и строка в `Heos.Internal`; в `exposed-modules` только то, что нужно снаружи |
 | новая ошибка | конструктор в `Error`, фраза для агента в `failures` в `Mcp` |
 
 ## Как искать, не открывая файлы

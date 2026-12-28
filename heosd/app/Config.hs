@@ -27,7 +27,7 @@ instance FromJSON Address where
 
 -- | What the daemon reads from its YAML file. Every section is optional:
 --   an empty file is a valid config, and the defaults live in code
---   ('Heos.Device.Parameters'), not here.
+--   ('Heos.Device.defaultParams'), not here.
 data Config = Config
   { mcp :: Maybe McpConfig
   , device :: Maybe DeviceConfig
