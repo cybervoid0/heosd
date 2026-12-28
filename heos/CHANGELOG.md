@@ -1,6 +1,6 @@
 # Revision history for heos
 
-## 0.2.0.0 -- unreleased
+## 0.2.0.0 -- 2026-12-28
 
 `Heos.Operations` is smaller: one function for each thing a device can do.
 
