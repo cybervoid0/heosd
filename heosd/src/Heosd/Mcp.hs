@@ -61,6 +61,7 @@ data HeosTool
   | HeosVolume {level :: Maybe Int, delta :: Maybe Int, muted :: Maybe Bool}
   | HeosPower {power :: Power}
   | HeosSleep {minutes :: Int}
+  | HeosPlayMode {repeat :: Maybe Repeat, shuffle :: Maybe H.OnOff}
   deriving (Show, Eq)
 
 -- The enumerations below reach the agent as lists of allowed strings, the
@@ -80,6 +81,8 @@ data Transport = Play | Pause | Next | Previous deriving (Show, Eq)
 data Power = On | Off | Read deriving (Show, Eq)
 
 data HeosdTimer = HeosdTimer {thread :: Async (), endsAt :: UTCTime}
+
+data Repeat = All | One | NoRepeat deriving (Show, Eq)
 
 data QueueAction = Jump | Remove | Clear deriving (Show, Eq) -- то, что видит агент
 data QueueEdit = JumpTo Int | RemoveAt [Int] | ClearAll -- то, с чем работает код
@@ -126,7 +129,7 @@ serverInfo =
 --   that fits both.
 descriptions :: [(String, String)]
 descriptions =
-  [ ("HeosStatus", "What is playing, whether it is paused or muted, and the volume. Answers at once.")
+  [ ("HeosStatus", "What is playing, whether it is paused or muted, and the volume. Also tells whether the queue or the track repeats, whether shuffle is on, and, if a sleep timer is set, how long is left. Answers at once.")
   , ("HeosQueue", "What comes next: the track playing now, its place in the queue, and up to 10 tracks after it. For when the user asks what is next or whether something was added. With change, edits the queue instead: jump to a track, remove some, or clear it all.")
   , ("HeosPlayMusic", "Find music and play it in one call; the best match is used. Prefer this to heos_search when the user just wants to hear something. With replace it answers only when the music has started, which takes up to 15 seconds if the device was off: \"Playing\" means it plays, no need to check heos_status. The answer says how long the sound took. \"Queued, but playback has not started\" means it did not start in 25 seconds: tell the user, do not repeat the call.")
   , ("HeosPlayFound", "Play exactly what heos_search listed, by the ids at the ends of its lines. Searches nothing. Several ids, such as two albums, play one after another in the order given. With replace it answers only when the music has started, the same as heos_play_music, and names the track that began.")
@@ -135,6 +138,7 @@ descriptions =
   , ("HeosVolume", "Set, change or mute the volume. With no arguments, tells the current level and whether it is muted.")
   , ("HeosPower", "Switch the device on or to standby, or tell which of the two it is. Not needed before playing: heos_play_music, heos_play_found and heos_transport play switch it on themselves. For when the user asks to turn it off or on, or whether it is on. Answers when the device has confirmed the change. After a switch the device is busy for about 15 seconds and takes no other power command: do not switch it again right away.")
   , ("HeosSleep", "Stop the music after some minutes: a sleep timer. When the time is up, the volume fades out over 30 seconds, the music stops, and the volume goes back to what it was. For when the user wants to fall asleep to music or asks to turn it off later. Answers at once, there is no need to wait. A new call replaces the timer set before; 0 cancels it. heos_status tells how long is left.")
+  , ("HeosPlayMode", "Set repeat and shuffle for the queue. Give only what the user asked to change: what is left out stays as it is. Answers with both as they are now. With no arguments, changes nothing and tells the current mode.")
   , ("query", "What to look for, in the user's words: an artist, album, song or playlist name")
   , ("ids", "Ids from heos_search: the text inside the last brackets of a line, without the brackets, such as 10:LIBALBUM-58990510. In the order they should play")
   , ("kind", "What the query names. Default: track. With artist, playing means their most popular tracks")
@@ -147,6 +151,8 @@ descriptions =
   , ("muted", "true silences the sound, false brings it back; the level is kept")
   , ("power", "on switches the device on; off puts it to standby, which stops the music; read changes nothing and tells whether it is on")
   , ("minutes", "in how many minutes the music starts to fade out, such as 30; 0 cancels the timer")
+  , ("repeat", "all repeats the whole queue, one repeats the current track, no_repeat plays the queue once")
+  , ("shuffle", "on plays the queue in random order, off in its own order")
   ]
 
 -- | Run one tool call. The device is asked for on every call: between two
@@ -165,11 +171,13 @@ handleTool logger settings getDevice timerVar _ tool = logging onDevice `catches
     HeosStatus -> do
       LiveState{nowPlaying, volume, muted, playState} <- snapshot
       sleepNote <- liftIO $ readMVar timerVar >>= maybe (pure Nothing) timerNote
+      repeatNote <- getPlayMode
       pure . done . T.unwords . catMaybes $
         [ Just (nowLine playState nowPlaying)
         , mutedNote muted
         , Just (volumeLine volume Nothing)
         , sleepNote
+        , Just (uncurry playModeNote repeatNote)
         ]
     HeosQueue mbAction mbNum -> case queueEdit mbAction mbNum of
       Left errTxt -> pure . toolError $ errTxt
@@ -269,6 +277,30 @@ handleTool logger settings getDevice timerVar _ tool = logging onDevice `catches
             when (playState == H.Play) $ (fade volume >> stop) `finally` setVolume volume
 
         logFailure e = logger.logAt Warn $ "Sleep timer has failed with: " <> displayException e
+    HeosPlayMode{repeat = newRepeat, shuffle = newShuffle} -> do
+      LiveState{repeatMode, shuffle} <- snapshot
+      let mode = maybe repeatMode toRepeatMode newRepeat
+          order = fromMaybe shuffle newShuffle
+      setPlayMode mode order
+      pure . done $ playModeNote mode order
+     where
+      toRepeatMode = \case
+        All -> H.RepeatAll
+        One -> H.RepeatOne
+        NoRepeat -> H.RepeatOff
+
+-- | What heos_status and heos_play_mode say about repeat and shuffle. Both
+--   are always named: "Repeating the queue. Shuffle off."
+playModeNote :: H.RepeatMode -> H.OnOff -> Text
+playModeNote mode shuffle = T.unwords [repeatPart, shufflePart]
+ where
+  shufflePart = case shuffle of
+    H.On -> "Shuffle on."
+    H.Off -> "Shuffle off."
+  repeatPart = case mode of
+    H.RepeatAll -> "Repeating the queue."
+    H.RepeatOne -> "Repeating this track."
+    H.RepeatOff -> "Repeat off."
 
 fade :: Int -> DeviceM ()
 fade vol = forM_ [vol - 1, vol - 2 .. 0] $ \v -> do

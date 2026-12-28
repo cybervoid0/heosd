@@ -63,7 +63,7 @@ getCatalogue = do
   criteria <- fromList <$> forM sources (\ms -> (ms.sid,) <$> sendCommand (GetSearchCriteria ms.sid))
   pure Catalogue{sources, players, criteria, account, player}
 
--- Reads what the device is doing: track, volume, mute, play state.
+-- Reads what the device is doing: track, volume, mute, play state, repeat mode.
 getLiveState :: HeosM LiveState
 getLiveState = do
   pid <- getPlayerId
@@ -71,7 +71,8 @@ getLiveState = do
   volume <- sendCommand (GetVolume pid)
   muted <- sendCommand (GetMute pid)
   playState <- sendCommand (GetPlayState pid)
-  pure LiveState{nowPlaying, volume, muted, playState}
+  (repeatMode, shuffle) <- sendCommand (GetPlayMode pid)
+  pure LiveState{nowPlaying, volume, muted, playState, repeatMode, shuffle}
 
 -- Signs in with the account of the parameters, if one is given. A refusal
 -- is logged and gives Nothing.
@@ -113,6 +114,12 @@ eventTracker chan state =
             nowPlaying <- sendCommand (GetNowPlayingMedia pid)
             update $ \s -> s{live = s.live{nowPlaying}}
         "player_now_playing_progress" -> pure ()
+        "repeat_mode_changed" -> do
+          noted event
+          readable "repeat" (lookupParam "repeat" p >>= fromParam) $ \repeatMode -> update $ \s -> s{live = s.live{repeatMode}}
+        "shuffle_mode_changed" -> do
+          noted event
+          readable "shuffle" (lookupParam "shuffle" p >>= fromParam) $ \shuffle -> update $ \s -> s{live = s.live{shuffle}}
         _ -> noted event
  where
   update = atomically . modifyTVar' state

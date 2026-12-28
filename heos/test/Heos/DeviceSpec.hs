@@ -39,6 +39,7 @@ import Heos.Types (
   PlayState (..),
   Player (..),
   PlayerId (..),
+  RepeatMode (..),
   SearchCriteriaId (..),
   SearchCriterion (..),
   SearchKind (..),
@@ -95,6 +96,7 @@ startUpReplies = do
       , ("player/get_volume", messageReply "player/get_volume" "pid=-1245882071&level=15")
       , ("player/get_mute", messageReply "player/get_mute" "pid=-1245882071&state=off")
       , ("player/get_play_state", messageReply "player/get_play_state" "pid=-1245882071&state=play")
+      , ("player/get_play_mode", messageReply "player/get_play_mode" "pid=-1245882071&repeat=on_all&shuffle=on")
       ]
 
 -- A connection to a device answering with `reply` on both lanes. The test
@@ -132,7 +134,7 @@ signedIn = HeosParams{commandTimeout = Seconds 1, heartbeatDelay = Seconds 3600,
 -- The tracker's state before any event: a known live state, and an empty
 -- catalogue, so a re-read one is told apart from it.
 initial :: DeviceState
-initial = DeviceState{catalogue = catalogueWith [] [], live = LiveState{nowPlaying = Nothing, volume = 10, muted = Off, playState = Stop}}
+initial = DeviceState{catalogue = catalogueWith [] [], live = LiveState{nowPlaying = Nothing, volume = 10, muted = Off, playState = Stop, repeatMode = RepeatOff, shuffle = Off}}
 
 -- Wire format of an event that carries no message, the way the device
 -- sends sources_changed.
@@ -249,6 +251,7 @@ spec = do
              , (CommandsLane, "player/get_volume")
              , (CommandsLane, "player/get_mute")
              , (CommandsLane, "player/get_play_state")
+             , (CommandsLane, "player/get_play_mode")
              , (EventsLane, "system/register_for_change_events")
              ]
       let enables = [BC.takeWhile (/= '&') q | q <- map (commandQuery . snd) commands, "enable=" `BS.isPrefixOf` q]
@@ -258,7 +261,7 @@ spec = do
     it "asks about the connection's player" $ do
       reply <- startUpReplies
       (_, commands) <- withStartUp reply
-      filter (BS.isPrefixOf "pid=-1245882071" . commandQuery . snd) commands `shouldSatisfy` (== 4) . length
+      filter (BS.isPrefixOf "pid=-1245882071" . commandQuery . snd) commands `shouldSatisfy` (== 5) . length
 
     -- Source numbers are never hard-coded: the criteria are asked for every
     -- source the device lists, and kept under that source's sid.
@@ -287,7 +290,7 @@ spec = do
 
     -- The live state starts from the replies; from here on the events keep
     -- it current.
-    it "takes what plays, the volume, mute and the play state from the replies" $ do
+    it "takes what plays, the volume, mute, the play state, repeat and shuffle from the replies" $ do
       reply <- startUpReplies
       let muted line
             | commandPath line == "player/get_mute" = messageReply "player/get_mute" "pid=-1245882071&state=on"
@@ -296,6 +299,8 @@ spec = do
       live.volume `shouldBe` 15
       live.muted `shouldBe` On
       live.playState `shouldBe` Play
+      live.repeatMode `shouldBe` RepeatAll
+      live.shuffle `shouldBe` On
       fmap (.song) live.nowPlaying `shouldBe` Just "Lebanese Blonde"
 
     -- A start-up reply the daemon cannot make sense of is Unreadable:
@@ -432,6 +437,41 @@ spec = do
       withTracker reply [eventLine "player_state_changed" "pid=-1245882071&state=pause"] $ \state -> do
         live <- awaitState state ((== Pause) . (.playState))
         live.volume `shouldBe` 10
+
+    -- Repeat and shuffle are set together but announced apart: the device
+    -- sends an event only for the one that changed, so each event must
+    -- leave the other alone.
+    it "takes repeat from repeat_mode_changed, and leaves shuffle alone" $ do
+      reply <- startUpReplies
+      let events =
+            [ eventLine "shuffle_mode_changed" "pid=-1245882071&shuffle=on"
+            , eventLine "repeat_mode_changed" "pid=-1245882071&repeat=on_one"
+            ]
+      withTracker reply events $ \state -> do
+        live <- awaitState state ((== RepeatOne) . (.repeatMode))
+        live.shuffle `shouldBe` On
+
+    it "takes shuffle from shuffle_mode_changed, and leaves repeat alone" $ do
+      reply <- startUpReplies
+      let events =
+            [ eventLine "repeat_mode_changed" "pid=-1245882071&repeat=on_all"
+            , eventLine "shuffle_mode_changed" "pid=-1245882071&shuffle=on"
+            ]
+      withTracker reply events $ \state -> do
+        live <- awaitState state ((== On) . (.shuffle))
+        live.repeatMode `shouldBe` RepeatAll
+
+    it "ignores repeat and shuffle of another player" $ do
+      reply <- startUpReplies
+      let events =
+            [ eventLine "repeat_mode_changed" "pid=777&repeat=on_all"
+            , eventLine "shuffle_mode_changed" "pid=777&shuffle=on"
+            , eventLine "player_volume_changed" "pid=-1245882071&level=7&mute=off"
+            ]
+      withTracker reply events $ \state -> do
+        live <- awaitState state ((== 7) . (.volume))
+        live.repeatMode `shouldBe` RepeatOff
+        live.shuffle `shouldBe` Off
 
     -- A house can have several HEOS players, and each event names the one
     -- it is about. The state is that of our player (pid -1245882071), so

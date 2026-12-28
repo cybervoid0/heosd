@@ -8,7 +8,7 @@ module Heosd.McpSpec (spec) where
 import Control.Concurrent (MVar, newMVar, readMVar, threadDelay)
 import Control.Concurrent.Async (Async, async, cancel, poll, wait)
 import Control.Exception (throwIO)
-import Control.Monad (when, (>=>))
+import Control.Monad (forM_, when, (>=>))
 import Data.Aeson (Value (..), toJSON)
 import Data.Aeson.Key qualified as Key
 import Data.Aeson.KeyMap qualified as KM
@@ -28,7 +28,7 @@ import Heos.FakeDevice (commandPath, doing, emptySearch, eventLine, failReply, f
 import Heos.Logger (Severity (..), capturing)
 import Heos.Operations (getSources)
 import Heos.Types (ContainerId (..), MediaId (..), MusicSource (..), OnOff (..), Playable (..), QueueId (..), SourceId (..))
-import Heos.Types qualified as H (PlayState (..), Track (..))
+import Heos.Types qualified as H (PlayState (..), RepeatMode (..), Track (..))
 import Heosd.Mcp
 import MCP.Server (Content (..), ToolCallHandler, ToolDefinition (..), ToolListHandler, ToolResult (..), anonymousContext)
 import MCP.Server.Derive (deriveToolHandlerWithDescription)
@@ -96,6 +96,10 @@ askPower value d = callJson d "heos_power" [("power", String value)] >>= either 
 mutedDevice :: DeviceEnv -> IO DeviceEnv
 mutedDevice = withLiveState (\l -> l{D.muted = On})
 
+-- The device as the tracker leaves it after these repeat and shuffle.
+inMode :: H.RepeatMode -> OnOff -> DeviceEnv -> IO DeviceEnv
+inMode repeatMode shuffle = withLiveState (\l -> l{D.repeatMode = repeatMode, D.shuffle = shuffle})
+
 -- What the tool said back, all text blocks together.
 said :: ToolResult -> Text
 said r = T.concat [t | ContentText t <- r.toolResultContent]
@@ -156,10 +160,10 @@ field _ _ = Nothing
 spec :: Spec
 spec = describe "Heosd.Mcp" $ do
   describe "what the agent sees" $ do
-    it "nine tools, named in snake_case" $ do
+    it "ten tools, named in snake_case" $ do
       defs <- listed
       map (.toolDefinitionName) defs
-        `shouldMatchList` ["heos_status", "heos_queue", "heos_play_music", "heos_play_found", "heos_search", "heos_transport", "heos_volume", "heos_power", "heos_sleep"]
+        `shouldMatchList` ["heos_status", "heos_queue", "heos_play_music", "heos_play_found", "heos_search", "heos_transport", "heos_volume", "heos_power", "heos_sleep", "heos_play_mode"]
 
     -- A tool without a description is a guess for the agent: the derive
     -- falls back to the constructor's name.
@@ -189,6 +193,10 @@ spec = describe "Heosd.Mcp" $ do
         `shouldBe` Just (toJSON ["replace", "play_next", "append" :: Text])
       (property "kind" (schemaOf "heos_search" defs) >>= field "enum")
         `shouldBe` Just (toJSON ["artist", "album", "track", "playlist" :: Text])
+      (property "repeat" (schemaOf "heos_play_mode" defs) >>= field "enum")
+        `shouldBe` Just (toJSON ["all", "one", "no_repeat" :: Text])
+      (property "shuffle" (schemaOf "heos_play_mode" defs) >>= field "enum")
+        `shouldBe` Just (toJSON ["on", "off" :: Text])
 
     it "only the query is required" $ do
       defs <- listed
@@ -229,17 +237,26 @@ spec = describe "Heosd.Mcp" $ do
       map fst (sent cmds) `shouldBe` ["browse/add_to_queue", "browse/add_to_queue"]
 
   describe "heos_status" $ do
-    it "answers from the cache, without asking the device" $ do
+    it "answers from the cache, asking the device nothing" $ do
       (result, cmds) <- withLive replyTo (call HeosStatus)
-      said result `shouldBe` "Nothing is playing. Volume 15."
+      said result `shouldBe` "Nothing is playing. Volume 15. Repeat off. Shuffle off."
       cmds `shouldBe` []
 
     -- Found in the live test: muted, the status said nothing of it, and an
     -- agent asked "why is it quiet" would turn the volume up.
     it "says when the sound is muted" $ do
-      (result, cmds) <- withLive replyTo (mutedDevice >=> call HeosStatus)
-      said result `shouldBe` "Nothing is playing. Muted. Volume 15."
-      cmds `shouldBe` []
+      (result, _) <- withLive replyTo (mutedDevice >=> call HeosStatus)
+      said result `shouldBe` "Nothing is playing. Muted. Volume 15. Repeat off. Shuffle off."
+
+    forM_
+      [ (H.RepeatOff, On, "Repeat off. Shuffle on.")
+      , (H.RepeatAll, Off, "Repeating the queue. Shuffle off.")
+      , (H.RepeatOne, On, "Repeating this track. Shuffle on.")
+      ]
+      $ \(repeatMode, shuffle, note) ->
+        it ("says \"" <> T.unpack note <> "\"") $ do
+          (result, _) <- withLive replyTo (inMode repeatMode shuffle >=> call HeosStatus)
+          said result `shouldBe` "Nothing is playing. Volume 15. " <> note
 
   -- Asked for by the agent in the live test: after "added to the queue"
   -- it had no way to see the queue. The queue is not cached: each call
@@ -645,7 +662,7 @@ spec = describe "Heosd.Mcp" $ do
     it "heos_status tells how long is left" $ do
       timer <- noTimer
       (result, _) <- withLive replyTo $ \d -> callSharing timer (HeosSleep 30) d >> callSharing timer HeosStatus d
-      said result `shouldSatisfy` ("Sleep in 30 min." `T.isSuffixOf`)
+      said result `shouldSatisfy` ("Sleep in 30 min." `T.isInfixOf`)
       readMVar timer >>= mapM_ (cancel . (.thread))
 
     -- 61 seconds are more than a minute, so they read as 2.
@@ -653,14 +670,14 @@ spec = describe "Heosd.Mcp" $ do
       thread <- waiting
       timer <- timerDue 61 thread
       (result, _) <- withLive replyTo (callSharing timer HeosStatus)
-      said result `shouldSatisfy` ("Sleep in 2 min." `T.isSuffixOf`)
+      said result `shouldSatisfy` ("Sleep in 2 min." `T.isInfixOf`)
       cancel thread
 
     it "heos_status says when the music is fading out" $ do
       thread <- waiting
       timer <- timerDue (-5) thread
       (result, _) <- withLive replyTo (callSharing timer HeosStatus)
-      said result `shouldSatisfy` ("fading out now." `T.isSuffixOf`)
+      said result `shouldSatisfy` ("fading out now." `T.isInfixOf`)
       cancel thread
 
     it "heos_status is silent about a timer that has finished" $ do
@@ -668,7 +685,7 @@ spec = describe "Heosd.Mcp" $ do
       wait thread
       timer <- timerDue (-60) thread
       (result, _) <- withLive replyTo (callSharing timer HeosStatus)
-      said result `shouldNotSatisfy` ("Sleep" `T.isInfixOf`)
+      said result `shouldBe` "Nothing is playing. Volume 15. Repeat off. Shuffle off."
 
     it "0 stops the timer's thread and forgets it" $ do
       thread <- waiting
@@ -699,6 +716,38 @@ spec = describe "Heosd.Mcp" $ do
       result.toolResultIsError `shouldBe` True
       poll thread >>= (`shouldSatisfy` isNothing)
       cancel thread
+
+  -- The device takes repeat and shuffle only in one command, so what the
+  -- agent leaves out is filled in from the cache.
+  describe "heos_play_mode" $ do
+    it "sets both" $ do
+      (result, cmds) <- withLive replyTo (\d -> callJson d "heos_play_mode" [("repeat", "all"), ("shuffle", "on")])
+      fmap said result `shouldBe` Right "Repeating the queue. Shuffle on."
+      sent cmds `shouldBe` [("player/set_play_mode", "pid=1&repeat=on_all&shuffle=on")]
+
+    it "repeat alone leaves shuffle on" $ do
+      (result, cmds) <- withLive replyTo (inMode H.RepeatOff On >=> \d -> callJson d "heos_play_mode" [("repeat", "one")])
+      fmap said result `shouldBe` Right "Repeating this track. Shuffle on."
+      sent cmds `shouldBe` [("player/set_play_mode", "pid=1&repeat=on_one&shuffle=on")]
+
+    it "shuffle alone leaves the queue repeating" $ do
+      (result, cmds) <- withLive replyTo (inMode H.RepeatAll On >=> \d -> callJson d "heos_play_mode" [("shuffle", "off")])
+      fmap said result `shouldBe` Right "Repeating the queue. Shuffle off."
+      sent cmds `shouldBe` [("player/set_play_mode", "pid=1&repeat=on_all&shuffle=off")]
+
+    it "no_repeat switches repeat off, and says so" $ do
+      (result, cmds) <- withLive replyTo (inMode H.RepeatAll Off >=> \d -> callJson d "heos_play_mode" [("repeat", "no_repeat")])
+      fmap said result `shouldBe` Right "Repeat off. Shuffle off."
+      sent cmds `shouldBe` [("player/set_play_mode", "pid=1&repeat=off&shuffle=off")]
+
+    it "with no arguments tells the current mode" $ do
+      (result, _) <- withLive replyTo (inMode H.RepeatOne On >=> \d -> callJson d "heos_play_mode" [])
+      fmap said result `shouldBe` Right "Repeating this track. Shuffle on."
+
+    it "a refusal by the device is a tool error" $ do
+      let refusing = scripted [("player/set_play_mode", failReply "player/set_play_mode" "eid=9&text=Parameter out of range")]
+      (result, _) <- withLive refusing (\d -> callJson d "heos_play_mode" [("repeat", "all")])
+      fmap (.toolResultIsError) result `shouldBe` Right True
 
   -- The cached volume is 15.
   describe "heos_volume" $ do

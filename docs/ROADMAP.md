@@ -1377,7 +1377,7 @@ FakeDevice: событие `state=play` через 0,2 с — ответ «Playi
 
 #### 6 · Повтор и случайный порядок
 
-- [ ] сделано
+- [x] сделано
 
 `player/set_play_mode` и `get_play_mode`. Аргументы `repeat` (`off`,
 `all`, `one`) и `shuffle` — в `heos_transport`. `heos_status` называет

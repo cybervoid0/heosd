@@ -25,6 +25,8 @@ module Heos.Operations (
   getNowPlaying,
   getPlayState,
   setPlayState,
+  getPlayMode,
+  setPlayMode,
   play,
   playItem,
   playAll,
@@ -114,6 +116,23 @@ getPlayState = readState (.live.playState)
 -- | Set the player to play, pause or stop.
 setPlayState :: PlayState -> DeviceM ()
 setPlayState ps = voidForPlayer (`SetPlayState` ps)
+
+-- | Whether the queue repeats, and whether it plays in random order
+--   ('On' is random).
+--
+-- > (RepeatAll, Off)  -- the whole queue over and over, in its own order
+getPlayMode :: DeviceM (RepeatMode, OnOff)
+getPlayMode = do
+  LiveState{repeatMode, shuffle} <- snapshot
+  pure (repeatMode, shuffle)
+
+-- | Set both at once: how the queue repeats, and whether it plays in
+--   random order. To change only one, read the other with
+--   'getPlayMode' first and pass it back.
+--
+-- > setPlayMode RepeatOff On  -- once through, in random order
+setPlayMode :: RepeatMode -> OnOff -> DeviceM ()
+setPlayMode mode shuffle = voidForPlayer $ \pid -> SetPlayMode pid mode shuffle
 
 -- | Resume playback. Switches the receiver on first if it is off.
 play :: DeviceM ()

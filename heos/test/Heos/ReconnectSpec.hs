@@ -150,6 +150,7 @@ startUp = do
     , ("player/get_volume", messageReply "player/get_volume" "pid=1&level=15")
     , ("player/get_mute", messageReply "player/get_mute" "pid=1&state=off")
     , ("player/get_play_state", messageReply "player/get_play_state" "pid=1&state=play")
+    , ("player/get_play_mode", messageReply "player/get_play_mode" "pid=1&repeat=off&shuffle=off")
     ]
 
 -- The device as the tests here want it: the start-up replies, the given
@@ -539,14 +540,14 @@ reconnectingSpec = describe "reconnecting" $ do
   -- heartbeat still gets through, the sockets are fine. The caller gets
   -- the timeout and decides what to do; tearing down both sockets, the
   -- telnet session and running discovery again over a slow search is not
-  -- it. get_play_mode is the silent one: it is not part of start-up.
+  -- it. set_volume is the silent one: it is not part of start-up.
   it "lets a command timeout through instead of reconnecting" $
     withDevice $ \params srv -> do
       (start, runs) <- counting
-      silentMode <- deviceThat [("player/get_play_mode", "")]
+      silentVolume <- deviceThat [("player/set_volume", "")]
       let params' = withHeos (\h -> h{commandTimeout = Seconds 0.1}) params
-      withAsync (forever (serveWith silentMode srv)) $ \_ -> do
-        bounded (reconnecting params' (pure loopback) (\dev -> start >> runApp dev.heos (sendCommand (GetPlayMode (PlayerId 1)))))
+      withAsync (forever (serveWith silentVolume srv)) $ \_ -> do
+        bounded (reconnecting params' (pure loopback) (\dev -> start >> runApp dev.heos (sendCommand (SetVolume (PlayerId 1) 5))))
           `shouldThrow` (== NoReply)
         runs >>= (`shouldBe` 1)
 

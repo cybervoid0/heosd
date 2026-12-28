@@ -28,7 +28,7 @@ import Heos.App (App, runApp, within)
 import Heos.Connection.Avr.Types (AvrEnv, AvrM)
 import Heos.Connection.Heos.Types (HeosEnv)
 import Heos.Logger (HasLogger (..))
-import Heos.Types (Account, MusicSource, OnOff, PlayState, Player, SearchCriterion, SourceId, Track)
+import Heos.Types (Account, MusicSource, OnOff, PlayState, Player, RepeatMode, SearchCriterion, SourceId, Track)
 import UnliftIO (MVar, liftIO)
 
 -- | Everything known about the device.
@@ -61,6 +61,8 @@ data LiveState = LiveState
   , muted :: OnOff
   -- ^ Muting keeps the volume level.
   , playState :: PlayState
+  , repeatMode :: RepeatMode
+  , shuffle :: OnOff
   }
 
 -- | A connected device: the HEOS connection, the control line when it

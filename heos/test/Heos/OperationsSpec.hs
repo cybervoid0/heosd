@@ -59,6 +59,15 @@ spec = describe "Heos.Operations" $ do
       (_, cmds) <- withLive replyTo (doing clearQueue)
       sent cmds `shouldBe` [("player/clear_queue", "pid=1")]
 
+    it "setPlayMode sends repeat and shuffle together" $ do
+      (_, cmds) <- withLive replyTo (doing (setPlayMode RepeatOne On))
+      sent cmds `shouldBe` [("player/set_play_mode", "pid=1&repeat=on_one&shuffle=on")]
+
+    it "getPlayMode answers from the cache" $ do
+      (mode, cmds) <- withLive replyTo (doing getPlayMode)
+      mode `shouldBe` (RepeatOff, Off)
+      cmds `shouldBe` []
+
     -- Easy to swap, and nothing but a test would notice.
     it "playNext and playPrevious are not mixed up" $ do
       (_, cmds) <- withLive replyTo (doing (next >> prev))

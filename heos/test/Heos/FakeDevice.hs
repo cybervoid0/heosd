@@ -58,7 +58,7 @@ import Heos.Device.Parameters (HeosParams (..))
 import Heos.Envelope.Heos (Envelope, decodePayload)
 import Heos.Logger (Severity (..))
 import Heos.Time (Seconds (..))
-import Heos.Types (OnOff (..), PlayState (..), PlayerId (..), SourceId (..))
+import Heos.Types (OnOff (..), PlayState (..), PlayerId (..), RepeatMode (..), SourceId (..))
 import Network.Socket (
   Family (AF_INET, AF_UNIX),
   HostAddress,
@@ -236,7 +236,7 @@ withFakeDeviceAfter after avr reply act =
 
 -- | The live state as the tracker left it in 'withFakeDevice'.
 cachedState :: LiveState
-cachedState = LiveState{nowPlaying = Nothing, volume = 15, muted = Off, playState = Play}
+cachedState = LiveState{nowPlaying = Nothing, volume = 15, muted = Off, playState = Play, repeatMode = RepeatOff, shuffle = Off}
 
 -- | The device after the tracker re-read the catalogue: the same device,
 --   its catalogue changed in place, as 'sources_changed' leaves it.
