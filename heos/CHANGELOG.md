@@ -1,6 +1,6 @@
 # Revision history for heos
 
-## 0.4.0.0 -- unreleased
+## 0.4.0.0 -- 2026-12-29
 
 * New operations for the playlists saved on the device:
   `saveQueueAsPlaylist`, `getPlaylists`, `deletePlaylist`.
