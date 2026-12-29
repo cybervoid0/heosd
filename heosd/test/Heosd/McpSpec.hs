@@ -140,6 +140,18 @@ added = filter ((== "browse/add_to_queue") . fst) . sent
 searching :: IO (ByteString -> ByteString)
 searching = (\results -> scripted [("browse/search", results)]) <$> fixture "search_ok_computer.json"
 
+-- A device with these playlists saved: name and id.
+saved :: [(ByteString, ByteString)] -> ByteString -> ByteString
+saved playlists = scripted [("browse/browse", "{\"heos\": {\"command\": \"browse/browse\", \"result\": \"success\", \"message\": \"sid=1025\"}, \"payload\": [" <> BS.intercalate ", " (map entry playlists) <> "]}\r\n")]
+ where
+  entry (name, cid) = "{\"container\": \"yes\", \"type\": \"playlist\", \"cid\": \"" <> cid <> "\", \"playable\": \"yes\", \"name\": \"" <> name <> "\", \"image_url\": \"\"}"
+
+-- The same device with music in its queue.
+savedAndQueued :: [(ByteString, ByteString)] -> IO (ByteString -> ByteString)
+savedAndQueued playlists = do
+  queue <- fixture "get_queue.json"
+  pure $ \line -> if commandPath line == "player/get_queue" then queue else saved playlists line
+
 -- The input schema of one tool, as JSON.
 schemaOf :: Text -> [ToolDefinition] -> Value
 schemaOf name defs = case [toJSON d.toolDefinitionInputSchema | d <- defs, d.toolDefinitionName == name] of
@@ -160,10 +172,10 @@ field _ _ = Nothing
 spec :: Spec
 spec = describe "Heosd.Mcp" $ do
   describe "what the agent sees" $ do
-    it "ten tools, named in snake_case" $ do
+    it "eleven tools, named in snake_case" $ do
       defs <- listed
       map (.toolDefinitionName) defs
-        `shouldMatchList` ["heos_status", "heos_queue", "heos_play_music", "heos_play_found", "heos_search", "heos_transport", "heos_volume", "heos_power", "heos_sleep", "heos_play_mode"]
+        `shouldMatchList` ["heos_status", "heos_queue", "heos_play_music", "heos_play_found", "heos_search", "heos_transport", "heos_volume", "heos_power", "heos_sleep", "heos_play_mode", "heos_playlists"]
 
     -- A tool without a description is a guess for the agent: the derive
     -- falls back to the constructor's name.
@@ -197,6 +209,8 @@ spec = describe "Heosd.Mcp" $ do
         `shouldBe` Just (toJSON ["all", "one", "no_repeat" :: Text])
       (property "shuffle" (schemaOf "heos_play_mode" defs) >>= field "enum")
         `shouldBe` Just (toJSON ["on", "off" :: Text])
+      (property "edit" (schemaOf "heos_playlists" defs) >>= field "enum")
+        `shouldBe` Just (toJSON ["save", "delete" :: Text])
 
     it "only the query is required" $ do
       defs <- listed
@@ -760,6 +774,73 @@ spec = describe "Heosd.Mcp" $ do
       fmap (.toolResultIsError) result `shouldBe` Right True
 
   -- The cached volume is 15.
+  describe "heos_playlists" $ do
+    it "lists the saved playlists, each with an id heos_play_found takes" $ do
+      (result, cmds) <- withLive (saved [("Evening", "11"), ("Jazz", "12")]) (\d -> callJson d "heos_playlists" [])
+      fmap said result `shouldBe` Right "Evening [1025:11]\nJazz [1025:12]"
+      sent cmds `shouldBe` [("browse/browse", "sid=1025")]
+      (_, played) <- withLive replyTo (call (HeosPlayFound ["1025:11"] (Just Append)))
+      sent played `shouldBe` [("browse/add_to_queue", "pid=1&sid=1025&cid=11&aid=3")]
+
+    it "says when nothing is saved" $ do
+      (result, _) <- withLive (saved []) (\d -> callJson d "heos_playlists" [])
+      fmap said result `shouldBe` Right "No playlists are saved on the device."
+
+    -- The agent may write "evening" for "Evening": from the list it sees
+    -- which one is meant.
+    it "a name alone still lists them all" $ do
+      (result, _) <- withLive (saved [("Evening", "11"), ("Jazz", "12")]) (\d -> callJson d "heos_playlists" [("name", "evening")])
+      fmap said result `shouldBe` Right "Evening [1025:11]\nJazz [1025:12]"
+
+    it "save keeps the queue under the name given" $ do
+      reply <- savedAndQueued [("Jazz", "12")]
+      (result, cmds) <- withLive reply (\d -> callJson d "heos_playlists" [("edit", "save"), ("name", "Evening")])
+      fmap said result `shouldBe` Right "The queue is saved as \"Evening\"."
+      filter ((== "player/save_queue") . fst) (sent cmds) `shouldBe` [("player/save_queue", "pid=1&name=Evening")]
+
+    -- Found in a live test: the device takes the same name twice, and then
+    -- neither of the two can be deleted by name.
+    it "save refuses a name that is taken" $ do
+      reply <- savedAndQueued [("Evening", "11")]
+      (result, cmds) <- withLive reply (\d -> callJson d "heos_playlists" [("edit", "save"), ("name", "Evening")])
+      fmap (.toolResultIsError) result `shouldBe` Right True
+      fmap said result `shouldSatisfy` either (const False) ("already exists" `T.isInfixOf`)
+      map fst (sent cmds) `shouldNotContain` ["player/save_queue"]
+
+    -- Found in a live test: the device answers "System error" to an empty
+    -- queue, and makes an empty playlist all the same.
+    it "save refuses an empty queue" $ do
+      let empty = scripted [("player/get_queue", "{\"heos\": {\"command\": \"player/get_queue\", \"result\": \"success\", \"message\": \"pid=1\"}, \"payload\": []}\r\n"), ("browse/browse", saved [] "heos://browse/browse?sid=1025")]
+      (result, cmds) <- withLive empty (\d -> callJson d "heos_playlists" [("edit", "save"), ("name", "Evening")])
+      fmap (.toolResultIsError) result `shouldBe` Right True
+      fmap said result `shouldSatisfy` either (const False) ("queue is empty" `T.isInfixOf`)
+      map fst (sent cmds) `shouldNotContain` ["player/save_queue"]
+
+    it "delete finds the playlist by its name and deletes it by its id" $ do
+      (result, cmds) <- withLive (saved [("Evening", "11"), ("Jazz", "12")]) (\d -> callJson d "heos_playlists" [("edit", "delete"), ("name", "Jazz")])
+      fmap said result `shouldBe` Right "Playlist \"Jazz\" was deleted."
+      sent cmds `shouldBe` [("browse/browse", "sid=1025"), ("browse/delete_playlist", "sid=1025&cid=12")]
+
+    -- What is deleted cannot be brought back: in doubt, nothing is.
+    forM_
+      [ ("no playlist has the name", [("Evening", "11")])
+      , ("the name differs in case", [("jazz", "12")])
+      , ("the name is only a part", [("Jazz at night", "12")])
+      , ("two playlists have the name", [("Jazz", "12"), ("Jazz", "13")])
+      ]
+      $ \(why, playlists) ->
+        it ("delete deletes nothing when " <> why) $ do
+          (result, cmds) <- withLive (saved playlists) (\d -> callJson d "heos_playlists" [("edit", "delete"), ("name", "Jazz")])
+          fmap (.toolResultIsError) result `shouldBe` Right True
+          fmap said result `shouldSatisfy` either (const False) ("Nothing was deleted" `T.isInfixOf`)
+          map fst (sent cmds) `shouldBe` ["browse/browse"]
+
+    forM_ ["save", "delete"] $ \edit ->
+      it (T.unpack edit <> " without a name is a tool error, and the device hears nothing") $ do
+        (result, cmds) <- withLive replyTo (\d -> callJson d "heos_playlists" [("edit", String edit)])
+        fmap (.toolResultIsError) result `shouldBe` Right True
+        cmds `shouldBe` []
+
   describe "heos_volume" $ do
     it "with no arguments says the level, and that it is muted" $ do
       (result, cmds) <- withLive replyTo (mutedDevice >=> call (HeosVolume Nothing Nothing Nothing))

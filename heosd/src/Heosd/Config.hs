@@ -1,4 +1,4 @@
-module Config (
+module Heosd.Config (
   Config (..),
   ServerConfig (..),
   DeviceConfig (..),

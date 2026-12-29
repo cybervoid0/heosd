@@ -36,7 +36,7 @@ import Data.Text.Encoding (encodeUtf8)
 import Heos.Envelope.Heos (Envelope (..), decodePayload, fromMessage, getAccount)
 import Heos.Error (CommandError (..))
 import Heos.ToParam (ToParam (..), fromParam, (.=), (.=?))
-import Heos.Types (Account (..), ContainerId, Credentials (..), GroupId, MediaId, MusicSource, OnOff, PlayState, Player, PlayerId, QueueId, QueueItem, QueueMode, RepeatMode, SearchCriteriaId, SearchCriterion, SearchResult, SourceId (..), Track, UpdateState, parseUpdateState)
+import Heos.Types (Account (..), ContainerId, Credentials (..), GroupId, MediaId, MusicSource, OnOff, PlayState, Player, PlayerId, Playlist, QueueId, QueueItem, QueueMode, RepeatMode, SearchCriteriaId, SearchCriterion, SearchResult, SourceId (..), Track, UpdateState, parseUpdateState, playlistSource)
 import Heos.Url (UrlPair, renderCommandUrl)
 import Text.Read (readMaybe)
 
@@ -98,8 +98,7 @@ data ServiceOption
 --   <https://rn.dmglobal.com/usmodel/HEOS_CLI_ProtocolSpecification-Version-1.17.pdf HEOS CLI protocol specification>,
 --   version 1.17.
 --
---   Playlists and history (4.4.13, 4.4.16) are read with 'BrowseSource'
---   and 'BrowseContainer'.
+--   History (4.4.16) is read with 'BrowseSource' and 'BrowseContainer'.
 data Command a where
   -- | 4.1.1. Switch the events from the device on or off.
   RegisterForChangeEvents :: OnOff -> Command ()
@@ -213,7 +212,7 @@ data Command a where
   -- | 4.4.12. Add a track to the queue.
   AddTrackToQueue :: PlayerId -> SourceId -> ContainerId -> MediaId -> QueueMode -> Command ()
   -- | 4.4.13. The saved playlists.
-  GetPlaylists :: Command [SearchResult]
+  GetPlaylists :: Command [Playlist]
   -- | 4.4.14. Rename a playlist.
   RenamePlaylist :: SourceId -> ContainerId -> Text -> Command ()
   -- | 4.4.15. Delete a playlist.
@@ -371,9 +370,7 @@ commandParts = \case
     ("browse/add_to_queue", [pid p, sid s, cid c, "aid" .= aid])
   AddTrackToQueue p s c m aid ->
     ("browse/add_to_queue", [pid p, sid s, cid c, mid m, "aid" .= aid])
-  GetPlaylists ->
-    let playlistSource = SourceId 1025
-     in ("browse/browse", [sid playlistSource])
+  GetPlaylists -> ("browse/browse", [sid playlistSource])
   RenamePlaylist s c name -> ("browse/rename_playlist", [sid s, cid c, "name" .= name])
   DeletePlaylist s c -> ("browse/delete_playlist", [sid s, cid c])
   RetrieveMetadata s c -> ("browse/retrieve_metadata", [sid s, cid c])

@@ -1,6 +1,5 @@
 module Settings (loadSettings, AppSettings (..)) where
 
-import Config (Address (..), Config (..), DeviceConfig (..), McpConfig (..), RetryConfig (..), Seconds (..), ServerConfig (..), Volume (..))
 import Control.Applicative ((<|>))
 import Control.Retry (capDelay, exponentialBackoff)
 import Data.Functor ((<&>))
@@ -18,6 +17,7 @@ import Heos (
   toMicros,
  )
 
+import Heosd.Config (Address (..), Config (..), DeviceConfig (..), McpConfig (..), RetryConfig (..), Seconds (..), ServerConfig (..), Volume (..))
 import Heosd.Mcp (HeosToolSettings (..), defaultMcpSettings)
 import MCP.Server (HttpConfig (..), defaultHttpConfig)
 import System.Directory (XdgDirectory (XdgConfig), doesFileExist, getXdgDirectory)

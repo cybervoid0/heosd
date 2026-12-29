@@ -50,6 +50,11 @@ module Heos.Operations (
   queueRemoveAt,
   clearQueue,
 
+  -- * Playlists
+  saveQueueAsPlaylist,
+  getPlaylists,
+  deletePlaylist,
+
   -- * Power
   getPower,
   turnOn,
@@ -237,6 +242,26 @@ jumpToItem qid = voidForPlayer (`PlayQueueItem` QueueId qid)
 -- > queueRemoveAt [6, 7]
 queueRemoveAt :: [Int] -> DeviceM ()
 queueRemoveAt qids = voidForPlayer (`RemoveFromQueue` (QueueId <$> qids))
+
+-- | Save the current queue as a playlist with this name. 'getPlaylists'
+--   lists it afterwards, with its id.
+--
+-- > saveQueueAsPlaylist "Evening"
+saveQueueAsPlaylist :: Text -> DeviceM ()
+saveQueueAsPlaylist name = voidForPlayer (`SaveQueue` name)
+
+-- | The playlists saved on the device, asked from the device itself.
+--   Play one with 'playAll'.
+--
+-- > playlists <- getPlaylists
+-- > started <- playAll [p.target | p <- playlists, p.name == "Evening"]
+getPlaylists :: DeviceM [Playlist]
+getPlaylists = call GetPlaylists
+
+-- | Delete a saved playlist, one of those 'getPlaylists' returns. This
+--   cannot be undone.
+deletePlaylist :: Playlist -> DeviceM ()
+deletePlaylist = call . DeletePlaylist playlistSource . (.cid)
 
 -- | Whether the receiver is on. Throws 'AvrUnavailable' when the
 --   control line is not open.

@@ -1,5 +1,13 @@
 # Revision history for heos
 
+## 0.4.0.0 -- unreleased
+
+* New operations for the playlists saved on the device:
+  `saveQueueAsPlaylist`, `getPlaylists`, `deletePlaylist`.
+* New type `Playlist`: its name, its id, and what to give `playAll`.
+* `GetPlaylists` returns `[Playlist]` instead of `[SearchResult]`.
+* New `playlistSource`: the source that holds the saved playlists.
+
 ## 0.3.0.0 -- 2026-12-29
 
 * Durations are `NominalDiffTime` from the `time` package instead of the

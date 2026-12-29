@@ -46,6 +46,8 @@ common defaults
                         PartialTypeSignatures
                         -- (1; 3; 5) -> _
                         OrPatterns
+                        -- if | a | b | otherwise
+                        MultiWayIf
     build-depends:      base ^>=4.21.0.0
 
 -- The MCP tools: what an agent sees and what each call does. A library so
@@ -53,7 +55,8 @@ common defaults
 library
     import:           defaults
     hs-source-dirs:   src
-    exposed-modules:  Heosd.Mcp
+    exposed-modules:  Heosd.Config
+                      Heosd.Mcp
     build-depends:    heos
                     , text
                     , mtl
@@ -61,13 +64,15 @@ library
                     , time
                     , async
                     , unliftio
+                    , aeson
+                    , yaml
+                    , iproute
 
 executable heosd
     import:           defaults
     hs-source-dirs:   app
     main-is:          Main.hs
     other-modules:    Remote
-                      Config
                       Settings
                       Server
     build-depends:    heos
@@ -75,13 +80,11 @@ executable heosd
                     , stm
                     , async
                     , text
-                    , aeson
                     , yaml
                     , filepath
                     , retry
                     , directory
                     , iproute
-                    , time
                     , mcp-server
     ghc-options:      -threaded -rtsopts
 
@@ -89,15 +92,12 @@ test-suite heosd-test
     import:           defaults
     type:             exitcode-stdio-1.0
     -- The fake device and the fake amplifier are the library's test
-    -- helpers; they are shared, not copied. From app only Config is
-    -- taken, to test how the config is read.
+    -- helpers; they are shared, not copied.
     hs-source-dirs:   test
                       ../heos/test
-                      app
     main-is:          Main.hs
     other-modules:    Heosd.McpSpec
                       Heosd.ConfigSpec
-                      Config
                       Heos.FakeDevice
                       Heos.FakeAmp
     build-tool-depends: hspec-discover:hspec-discover
@@ -115,7 +115,6 @@ test-suite heosd-test
                     , directory
                     , filepath
                     , yaml
-                    , iproute
                     , aeson
                     , containers
                     , mcp-server

@@ -62,6 +62,7 @@ data HeosTool
   | HeosPower {power :: Power}
   | HeosSleep {minutes :: Int}
   | HeosPlayMode {repeat :: Maybe Repeat, shuffle :: Maybe H.OnOff}
+  | HeosPlaylists {edit :: Maybe PlaylistEdit, name :: Maybe Text}
   deriving (Show, Eq)
 
 -- The enumerations below reach the agent as lists of allowed strings, the
@@ -94,6 +95,16 @@ queueEdit mbAction mbNums = case (mbAction, fromMaybe [] mbNums) of
   (Just Jump, _) -> Left "jump takes exactly one number, such as [4]."
   (Just Remove, []) -> Left "Give numbers: the tracks' numbers as heos_queue shows them."
   (Just Remove, ns) -> Right (Just (RemoveAt ns))
+
+data PlaylistEdit = Save | Delete deriving (Show, Eq)
+data PlayListHandle = SavePl Text | DeletePl Text | ShowAllPl
+playlistHandle :: Maybe PlaylistEdit -> Maybe Text -> Either Text PlayListHandle
+playlistHandle pl name = case (pl, name) of
+  (Just Save, Just n) -> Right (SavePl n)
+  (Just Save, Nothing) -> Left "Specify a playlist name to save."
+  (Just Delete, Just n) -> Right (DeletePl n)
+  (Just Delete, Nothing) -> Left "Specify a playlist name to delete."
+  (Nothing, _) -> Right ShowAllPl
 
 data HeosToolSettings = HeosToolSettings
   { maxVolume :: Int
@@ -139,8 +150,9 @@ descriptions =
   , ("HeosPower", "Switch the device on or to standby, or tell which of the two it is. Not needed before playing: heos_play_music, heos_play_found and heos_transport play switch it on themselves. For when the user asks to turn it off or on, or whether it is on. Answers when the device has confirmed the change. After a switch the device is busy for about 15 seconds and takes no other power command: do not switch it again right away.")
   , ("HeosSleep", "Stop the music after some minutes: a sleep timer. When the time is up, the volume fades out over 30 seconds, the music stops, and the volume goes back to what it was. For when the user wants to fall asleep to music or asks to turn it off later. Answers at once, there is no need to wait. A new call replaces the timer set before; 0 cancels it. heos_status tells how long is left.")
   , ("HeosPlayMode", "Set repeat and shuffle for the queue. Give only what the user asked to change: what is left out stays as it is. Answers with both as they are now. With no arguments, changes nothing and tells the current mode.")
+  , ("HeosPlaylists", "The playlists saved on the device itself, one per line, each with its id in brackets; give that id to heos_play_found to play it. With no arguments, only lists them. With edit, saves the current queue as a playlist or deletes one. A deleted playlist cannot be brought back: delete only when the user asked for exactly that. Playlists of the music service are not here: find those with heos_search.")
   , ("query", "What to look for, in the user's words: an artist, album, song or playlist name")
-  , ("ids", "Ids from heos_search: the text inside the last brackets of a line, without the brackets, such as 10:LIBALBUM-58990510. In the order they should play")
+  , ("ids", "Ids from heos_search or heos_playlists: the text inside the last brackets of a line, without the brackets, such as 10:LIBALBUM-58990510. In the order they should play")
   , ("kind", "What the query names. Default: track. With artist, playing means their most popular tracks")
   , ("mode", "replace clears the queue and plays at once (default); play_next plays after the current track; append adds to the end of the queue")
   , ("change", "jump plays the track with that number; remove takes it out of the queue; clear empties the queue. Leave out to just see the queue")
@@ -153,6 +165,8 @@ descriptions =
   , ("minutes", "in how many minutes the music starts to fade out, such as 30; 0 cancels the timer")
   , ("repeat", "all repeats the whole queue, one repeats the current track, no_repeat plays the queue once")
   , ("shuffle", "on plays the queue in random order, off in its own order")
+  , ("edit", "save makes a playlist of the whole current queue; delete removes a saved playlist for good. Both need name. Leave out to just see the playlists")
+  , ("name", "The playlist's name. For save, what to call it; for delete, exactly as heos_playlists shows it, without the id. Not needed to see the list")
   ]
 
 -- | Run one tool call. The device is asked for on every call: between two
@@ -275,6 +289,28 @@ handleTool logger settings getDevice timerVar _ tool = logging onDevice `catches
         All -> H.RepeatAll
         One -> H.RepeatOne
         NoRepeat -> H.RepeatOff
+    HeosPlaylists{edit, name} -> case playlistHandle edit name of
+      Left err -> pure . toolError $ err
+      Right ShowAllPl ->
+        getPlaylists >>= \case
+          [] -> pure . done $ "No playlists are saved on the device."
+          pls -> pure . done . T.intercalate "\n" . map playlistNote $ pls
+      Right (DeletePl n) -> do
+        playlists <- getPlaylists
+        case filter (\pl -> pl.name == n) playlists of
+          [pl] -> deletePlaylist pl >> pure (done ("Playlist \"" <> n <> "\" was deleted."))
+          [] -> pure . toolError $ "No playlist is named exactly \"" <> n <> "\". Nothing was deleted."
+          _ -> pure . toolError $ "Several playlists are named \"" <> n <> "\". Nothing was deleted."
+      Right (SavePl n) -> do
+        queue <- showQueue
+        playlists <- getPlaylists
+        if
+          | null queue -> pure . toolError $ "The queue is empty: there is nothing to save."
+          | any (\pl -> pl.name == n) playlists -> pure . toolError $ "A playlist named \"" <> n <> "\" already exists. Choose another name, or delete it first if the user agrees."
+          | otherwise -> saveQueueAsPlaylist n >> pure (done ("The queue is saved as \"" <> n <> "\"."))
+
+playlistNote :: H.Playlist -> Text
+playlistNote pl = pl.name <> " [" <> renderPlayable pl.target <> "]"
 
 -- | What heos_status and heos_play_mode say about repeat and shuffle. Both
 --   are always named: "Repeating the queue. Shuffle off."

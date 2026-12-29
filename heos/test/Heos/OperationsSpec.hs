@@ -255,6 +255,33 @@ spec = describe "Heos.Operations" $ do
 
   -- Stage 30's check: "what plays" is answered at once, from the cache the
   -- tracker keeps, and the device is not asked.
+  describe "playlists" $ do
+    let listing entries = scripted [("browse/browse", "{\"heos\": {\"command\": \"browse/browse\", \"result\": \"success\", \"message\": \"sid=1025&returned=1&count=1\"}, \"payload\": [" <> entries <> "]}\r\n")]
+        evening = Playlist{name = "Evening", cid = ContainerId "1112808", target = PlayContainer (SourceId 1025) (ContainerId "1112808")}
+
+    it "saveQueueAsPlaylist sends the name" $ do
+      (_, cmds) <- withLive replyTo (doing (saveQueueAsPlaylist "Evening"))
+      sent cmds `shouldBe` [("player/save_queue", "pid=1&name=Evening")]
+
+    it "getPlaylists asks the device, and each can be played and deleted" $ do
+      (playlists, cmds) <- withLive (listing "{\"container\": \"yes\", \"type\": \"playlist\", \"cid\": \"1112808\", \"playable\": \"yes\", \"name\": \"Evening\", \"image_url\": \"\"}") (doing getPlaylists)
+      playlists `shouldBe` [evening]
+      sent cmds `shouldBe` [("browse/browse", "sid=1025")]
+
+    it "getPlaylists is empty when nothing is saved" $ do
+      (playlists, _) <- withLive (listing "") (doing getPlaylists)
+      playlists `shouldBe` []
+
+    -- Without an id a playlist can be neither played nor deleted: better
+    -- an error than a line quietly missing.
+    it "getPlaylists fails on a playlist without an id" $
+      withLive (listing "{\"type\": \"playlist\", \"name\": \"Evening\"}") (doing getPlaylists)
+        `shouldThrow` isUnreadable
+
+    it "deletePlaylist sends the playlist's id" $ do
+      (_, cmds) <- withLive replyTo (doing (deletePlaylist evening))
+      sent cmds `shouldBe` [("browse/delete_playlist", "sid=1025&cid=1112808")]
+
   describe "queries answered from the cache" $ do
     it "getVolume comes from the cache, no command sent" $ do
       (v, cmds) <- withLive replyTo (doing getVolume)

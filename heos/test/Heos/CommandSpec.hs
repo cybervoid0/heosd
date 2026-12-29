@@ -229,6 +229,7 @@ specExamples =
   , ex "4.4.10" (PlayUrl (PlayerId 1) "http://10.110.25.159:49152/web/138.mp3") "heos://browse/play_stream?pid=1&url=http://10.110.25.159:49152/web/138.mp3"
   , ex "4.4.11" (AddContainerToQueue (PlayerId 1) (SourceId 5) (ContainerId "Artist/All") AddPlayNext) "heos://browse/add_to_queue?pid=1&sid=5&cid=Artist/All&aid=2"
   , ex "4.4.12" (AddTrackToQueue (PlayerId 1) (SourceId 8) (ContainerId "Artists/All") (MediaId "9") AddPlayNow) "heos://browse/add_to_queue?pid=1&sid=8&cid=Artists/All&mid=9&aid=1"
+  , ex "4.4.13" GetPlaylists "heos://browse/browse?sid=1025"
   , ex "4.4.14" (RenamePlaylist (SourceId 11) (ContainerId "234") "new name") "heos://browse/rename_playlist?sid=11&cid=234&name=new name"
   , ex "4.4.15" (DeletePlaylist (SourceId 11) (ContainerId "234")) "heos://browse/delete_playlist?sid=11&cid=234"
   , ex "4.4.17" (RetrieveMetadata (SourceId 2) (ContainerId "Alb.184664171")) "heos://browse/retrieve_metadata?sid=2&cid=Alb.184664171"

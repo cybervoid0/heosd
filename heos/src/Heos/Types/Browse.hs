@@ -15,6 +15,8 @@ module Heos.Types.Browse (
   SourceId (..),
   ContainerId (..),
   MediaId (..),
+  playlistSource,
+  Playlist (..),
 
   -- * Search
   SearchKind (..),
@@ -47,6 +49,10 @@ newtype SourceId = SourceId Int
 
 instance ToParam SourceId where
   toParam (SourceId sid) = toParam sid
+
+-- | The source that holds the playlists saved on the device.
+playlistSource :: SourceId
+playlistSource = SourceId 1025
 
 -- | The id of something that holds tracks: an album, a playlist, an
 --   artist.
@@ -229,3 +235,19 @@ toFound sid r@(SearchResult{name, artist, album, resultType}) =
     let artistPrefix = "LIBARTIST-"
     artistId <- T.stripPrefix artistPrefix c
     pure $ ContainerId (artistPrefix <> "Tracks-" <> artistId)
+
+-- | A playlist saved on the device.
+data Playlist = Playlist
+  { name :: Text
+  , cid :: ContainerId
+  -- ^ Its id on the device.
+  , target :: Playable
+  -- ^ What to put in the queue to play it.
+  }
+  deriving (Eq, Show)
+
+instance FromJSON Playlist where
+  parseJSON = withObject "Playlist" $ \obj -> do
+    name <- obj .: "name"
+    cid <- obj .: "cid"
+    pure Playlist{name, cid, target = PlayContainer playlistSource cid}

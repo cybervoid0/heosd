@@ -209,16 +209,17 @@ Tidal это `(10, 3)`, и берётся первая. Если искать н
 
 ## MCP: что видит агент
 
-Этот модуль лежит в пакете `heosd`, не в библиотеке.
+Эти модули лежат в пакете `heosd`, не в библиотеке `heos`.
 
 | модуль | что в нём | главное |
 | -- | -- | -- |
 | `Heosd.Mcp` | инструменты агента и их ответы словами | `HeosTool`, `handleTool`, `serverInfo`, `descriptions` |
+| `Heosd.Config` | форма YAML-файла; каждая секция необязательна; `Seconds` пропускает только положительное число | `Config`, `Seconds` |
 
 Один конструктор `HeosTool` это один инструмент: `heos_status`,
 `heos_queue`, `heos_play_music`, `heos_search`, `heos_play_found`,
 `heos_transport`, `heos_volume`, `heos_power`, `heos_sleep`,
-`heos_play_mode`. `handleTool` это край: он берёт
+`heos_play_mode`, `heos_playlists`. `handleTool` это край: он берёт
 `DeviceEnv` у `getDevice` и запускает `run tool` через `runApp`. Модуль переводит в обе стороны: аргументы агента в вызовы
 `Operations`, а результаты и исключения в текст. Каждое исключение из
 `Error` получает фразу, по которой агент поймёт, повторять или нет
@@ -240,14 +241,13 @@ Tidal это `(10, 3)`, и берётся первая. Если искать н
 
 | модуль | что в нём |
 | -- | -- |
-| `Config` | форма YAML-файла; каждая секция необязательна; `Seconds` пропускает только положительное число |
 | `Settings` | читает `~/.config/heosd/config.yaml`, накладывает на `defaultParams` (из библиотеки) и `defaultMcpSettings` (из `Heosd.Mcp`), создаёт журнал |
 | `Server` | запускает MCP-сервер по HTTP поверх `withSupervised` |
 | `Remote` | консольный стенд для ручной проверки; из `Main` сейчас не вызывается |
 | `Main` | `loadSettings >>= serve` |
 
 Значения по умолчанию живут в библиотеке (`Device.Parameters`), а не в
-`Config`: пустой файл это правильный конфиг.
+`Heosd.Config`: пустой файл это правильный конфиг.
 
 ## Тесты: `heos/test/Heos/` и `heosd/test/Heos/`
 
@@ -278,7 +278,7 @@ Tidal это `(10, 3)`, и берётся первая. Если искать н
 | реакция на событие | ветка в `eventTracker`, при необходимости поле в `LiveState` или `Catalogue` |
 | действие над устройством | функция в `DeviceM` в `Operations`, в подходящую группу списка экспорта |
 | инструмент агента или его аргумент | `HeosTool` и `run` в `Mcp`, описание в `descriptions` |
-| настройка | поле в `Device.Parameters` и значение в `defaultParams`; если её задаёт пользователь, то ещё `Config` и `Settings` |
+| настройка | поле в `Device.Parameters` и значение в `defaultParams`; если её задаёт пользователь, то ещё `Heosd.Config` и `Settings` |
 | новый протокол (например, UPnP) | папка `Connection/Upnp` со своим `UpnpEnv` и `type UpnpM = App UpnpEnv`, поле в `DeviceEnv`, вызов из операций через `within (.upnp)`; `Heos.App` не меняется |
 | новый модуль библиотеки | `other-modules` в `heos.cabal` и строка в `Heos.Internal`; в `exposed-modules` только то, что нужно снаружи |
 | новая ошибка | конструктор в `Error`, фраза для агента в `failures` в `Mcp` |

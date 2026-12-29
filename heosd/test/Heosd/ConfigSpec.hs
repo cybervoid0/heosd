@@ -4,11 +4,11 @@
 --   wait for a reply for ever.
 module Heosd.ConfigSpec (spec) where
 
-import Config (Config (..), DeviceConfig (..), RetryConfig (..), Seconds (..))
 import Data.ByteString (ByteString)
 import Data.Either (isLeft)
 import Data.List (isInfixOf)
 import Data.Yaml (decodeEither', prettyPrintParseException)
+import Heosd.Config (Config (..), DeviceConfig (..), RetryConfig (..), Seconds (..))
 import Test.Hspec
 
 -- What the config's number becomes: Right the time, or Left the complaint.
