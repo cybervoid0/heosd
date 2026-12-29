@@ -1,6 +1,6 @@
 # Revision history for heos
 
-## Unreleased
+## 0.3.0.0 -- 2026-12-29
 
 * Durations are `NominalDiffTime` from the `time` package instead of the
   library's own `Seconds`, which is gone. A plain number is seconds:
