@@ -148,7 +148,7 @@ descriptions =
   , ("HeosPlayMusic", "Find music and play it in one call; the best match is used. Prefer this to heos_search when the user just wants to hear something. With replace it answers only when the music has started, which takes up to 15 seconds if the device was off: \"Playing\" means it plays, no need to check heos_status. The answer says how long the sound took. \"Queued, but playback has not started\" means it did not start in 25 seconds: tell the user, do not repeat the call.")
   , ("HeosPlayFound", "Play exactly what heos_search listed, by the ids at the ends of its lines. Searches nothing. Several ids, such as two albums, play one after another in the order given. With replace it answers only when the music has started, the same as heos_play_music, and names the track that began.")
   , ("HeosSearch", "Only find music, without playing it: up to 30 matches, one per line. Each line ends with its id in brackets; give that id to heos_play_found to play that very match. For when the user wants to choose.")
-  , ("HeosSearchRadio", "Find live radio stations by name or genre, without playing them: up to 30, one per line. Each line ends with the station's id in brackets; give that id to heos_play_radio. The first line is often not the best match: look through them all for the station the user named.")
+  , ("HeosSearchRadio", "Find live radio stations by name or genre, without playing them: up to 30, one per line. Each line ends with the station's id in brackets; give that id to heos_play_radio. The best match usually comes first. For a name nobody has, the list may still hold stations that do not fit: check the name before playing.")
   , ("HeosPlayRadio", "Play one radio station, by its id from heos_search_radio. It plays right away in place of the current music; a station cannot be put in the queue. Answers only when the station sounds, about 7 seconds: \"Playing.\" means it plays, no need to check heos_status. After that heos_status tells the station and the song on air.")
   , ("HeosTransport", "Resume, pause, skip to the next track or go back to the previous one. play answers only when the music has started, which takes several seconds if the device was asleep: \"Playing.\" means it plays, no need to check heos_status.")
   , ("HeosVolume", "Set, change or mute the volume. With no arguments, tells the current level and whether it is muted.")
@@ -208,7 +208,7 @@ handleTool logger settings getDevice timerVar _ tool = logging onDevice `catches
         playing <- getNowPlaying
         playState <- getPlayState
         queue <- showQueue
-        pure . done $ queueText playState ((.qid) <$> playing) queue
+        pure . done $ queueText playState ((.qid) <$> mfilter ((/= "station") . (.trackType)) playing) queue
       Right (Just (JumpTo n)) -> jumpToItem n >> pure (done ("Jumped to track " <> T.show n <> "."))
       Right (Just (RemoveAt ns)) -> queueRemoveAt ns >> pure (done ("Removed " <> T.show (length ns) <> " track(s) from queue."))
       Right (Just ClearAll) -> clearQueue >> pure (done "Queue is now empty.")
