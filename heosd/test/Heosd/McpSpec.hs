@@ -329,6 +329,14 @@ spec = describe "Heosd.Mcp" $ do
                    ]
       last lines' `shouldBe` "And 65 more."
 
+    -- Found in a live test: a station reports qid 1, and the queue said
+    -- its first track "is playing" while the radio was on.
+    it "does not take a radio station for the first track of the queue" $ do
+      reply <- queued
+      let onAir t = t{H.trackType = "station", H.station = Just "The Jazz Groove"}
+      (result, _) <- withLive reply (playingTrack 1 >=> withLiveState (\l -> l{D.nowPlaying = onAir <$> l.nowPlaying}) >=> call (HeosQueue Nothing Nothing))
+      take 1 (T.lines (said result)) `shouldBe` ["75 tracks in the queue, none of them playing."]
+
     it "says when the queue is empty" $ do
       let empty = scripted [("player/get_queue", "{\"heos\": {\"command\": \"player/get_queue\", \"result\": \"success\", \"message\": \"pid=1\"}, \"payload\": []}\r\n")]
       (result, _) <- withLive empty (call (HeosQueue Nothing Nothing))

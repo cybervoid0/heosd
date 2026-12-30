@@ -1,6 +1,6 @@
 # Revision history for heos
 
-## 0.5.0.0 -- unreleased
+## 0.5.0.0 -- 2026-12-31
 
 * Radio from TuneIn: `searchStations` finds stations, `playStation` plays
   one and waits until it sounds. No TuneIn account is needed.
