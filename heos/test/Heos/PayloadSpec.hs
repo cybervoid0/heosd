@@ -24,13 +24,16 @@ import Heos.Types (
   QueueId (..),
   QueueItem (..),
   SearchCriteriaId (..),
-  SearchCriterion,
+  SearchCriterion (..),
   SearchKind (..),
   SearchResult (..),
   SourceId (..),
+  Station (..),
   Track (..),
   criterionFor,
+  stationCriteria,
   toFound,
+  toStation,
  )
 import System.FilePath ((</>))
 import Test.Hspec
@@ -92,6 +95,22 @@ spec = do
       np.artist `shouldBe` "Thievery Corporation"
       np.mid `shouldBe` MediaId "1"
       np.qid `shouldBe` QueueId 1
+
+    -- On air the song changes and the station stays. The mid is the address
+    -- of the stream here, not the station's id: that one is in album_id.
+    it "decodes a TuneIn station from get_now_playing_media" $ do
+      np <- payloadOf "now_playing_station.json" >>= decodeAs @Track
+      np.trackType `shouldBe` "station"
+      np.station `shouldBe` Just "The Jazz Groove"
+      np.song `shouldBe` "Alone Together"
+      np.artist `shouldBe` "Bobby Timmons"
+      np.albumId `shouldBe` "s138946"
+      np.sid `shouldBe` SourceId 3
+
+    it "decodes a stopped TuneIn station: no artist, still the station" $ do
+      np <- payloadOf "now_playing_station_stopped.json" >>= decodeAs @Track
+      np.station `shouldBe` Just "The Jazz Groove"
+      np.artist `shouldBe` ""
 
   describe "SearchResult" $ do
     it "decodes all fifty songs of a browse/search reply" $ do
@@ -208,6 +227,29 @@ spec = do
     it "drops a container without a cid" $ do
       r <- decodeResult "{\"container\": \"yes\", \"type\": \"album\", \"playable\": \"yes\", \"name\": \"x\", \"image_url\": \"x\"}"
       toFound (SourceId 10) r `shouldBe` Nothing
+
+  describe "toStation" $ do
+    it "turns every line of a TuneIn search into a station" $ do
+      results <- payloadOf "search_station.json" >>= decodeAs @[SearchResult]
+      let stations = mapMaybe toStation results
+      length stations `shouldBe` 10
+      take 1 stations
+        `shouldBe` [Station{mid = MediaId "s328971", name = "One Jazz", imageUrl = "http://cdn-profiles.tunein.com/s328971/images/logoq.png?t=1"}]
+
+    -- As the device sent it live: "&" comes escaped.
+    it "undoes the escaping of the name" $ do
+      r <- decodeResult "{\"container\": \"no\", \"mid\": \"s191621\", \"type\": \"station\", \"playable\": \"yes\", \"name\": \"JAZZ RADIO JAZZ %26 CLASSIQUE\", \"image_url\": \"\"}"
+      (.name) <$> toStation r `shouldBe` Just "JAZZ RADIO JAZZ & CLASSIQUE"
+
+    it "drops a line without a mid: there is nothing to play it by" $ do
+      r <- decodeResult "{\"container\": \"no\", \"type\": \"station\", \"playable\": \"yes\", \"name\": \"x\", \"image_url\": \"\"}"
+      toStation r `shouldBe` Nothing
+
+    -- The number is a constant in the library, so check it against what
+    -- TuneIn itself lists.
+    it "stationCriteria is the one way TuneIn can be searched" $ do
+      crits <- payloadOf "search_criteria_tunein.json" >>= decodeAs @[SearchCriterion]
+      [(c.name, c.scid) | c <- crits] `shouldBe` [("Station", stationCriteria)]
 
   -- Two spellings of yes in one protocol: search results say "yes"/"no",
   -- sources say "true"/"false". Each parser accepts only its own.

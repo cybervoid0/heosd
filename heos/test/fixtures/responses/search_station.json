@@ -1,0 +1,99 @@
+{
+  "heos": {
+    "command": "browse/search",
+    "result": "success",
+    "message": "sid=3&search=jazz&scid=4&range=0,9&returned=10&count=86"
+  },
+  "payload": [
+    {
+      "container": "no",
+      "mid": "s328971",
+      "type": "station",
+      "playable": "yes",
+      "name": "One Jazz",
+      "image_url": "http://cdn-profiles.tunein.com/s328971/images/logoq.png?t=1"
+    },
+    {
+      "container": "no",
+      "mid": "s182075",
+      "type": "station",
+      "playable": "yes",
+      "name": "Rádio Bossa Jazz Brasil",
+      "image_url": "http://cdn-profiles.tunein.com/s182075/images/logoq.jpg?t=160684"
+    },
+    {
+      "container": "no",
+      "mid": "s34682",
+      "type": "station",
+      "playable": "yes",
+      "name": "Jazz24 - KNKX-HD2",
+      "image_url": "http://cdn-profiles.tunein.com/s34682/images/logoq.jpg?t=157297"
+    },
+    {
+      "container": "no",
+      "mid": "s141941",
+      "type": "station",
+      "playable": "yes",
+      "name": "WBAA Jazz",
+      "image_url": "http://cdn-radiotime-logos.tunein.com/s27318q.png"
+    },
+    {
+      "container": "no",
+      "mid": "s304824",
+      "type": "station",
+      "playable": "yes",
+      "name": "Rádio Bossa Nova Brazil",
+      "image_url": "http://cdn-profiles.tunein.com/s304824/images/logoq.jpg?t=151881"
+    },
+    {
+      "container": "no",
+      "mid": "s329614",
+      "type": "station",
+      "playable": "yes",
+      "name": "105‘5 Spreeradio Deluxe",
+      "image_url": "http://cdn-profiles.tunein.com/s329614/images/logoq.png?t=2"
+    },
+    {
+      "container": "no",
+      "mid": "s140647",
+      "type": "station",
+      "playable": "yes",
+      "name": "104.6 RTL the wave",
+      "image_url": "http://cdn-profiles.tunein.com/s140647/images/logoq.png?t=1"
+    },
+    {
+      "container": "no",
+      "mid": "s191614",
+      "type": "station",
+      "playable": "yes",
+      "name": "JAZZ RADIO CLASSIC JAZZ",
+      "image_url": "http://cdn-radiotime-logos.tunein.com/s191614q.png"
+    },
+    {
+      "container": "no",
+      "mid": "s235835",
+      "type": "station",
+      "playable": "yes",
+      "name": "JAZZ RADIO PIANO JAZZ",
+      "image_url": "http://cdn-radiotime-logos.tunein.com/s235835q.png"
+    },
+    {
+      "container": "no",
+      "mid": "s191621",
+      "type": "station",
+      "playable": "yes",
+      "name": "JAZZ RADIO JAZZ %26 CLASSIQUE",
+      "image_url": "http://cdn-radiotime-logos.tunein.com/s191621q.png"
+    }
+  ],
+  "options": [
+    {
+      "browse": [
+        {
+          "id": 19,
+          "name": "Add to HEOS Favorites"
+        }
+      ]
+    }
+  ]
+}

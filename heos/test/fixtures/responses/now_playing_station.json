@@ -1,0 +1,29 @@
+{
+  "heos": {
+    "command": "player/get_now_playing_media",
+    "result": "success",
+    "message": "pid=-1245882071"
+  },
+  "payload": {
+    "type": "station",
+    "song": "Alone Together",
+    "station": "The Jazz Groove",
+    "album": "",
+    "artist": "Bobby Timmons",
+    "image_url": "http://cdn-albums.tunein.com/gn/0C90RWVJPRd.jpg",
+    "album_id": "s138946",
+    "mid": "http://aac-64.streamthejazzgroove.com/?referer=tunein.com",
+    "qid": 1,
+    "sid": 3
+  },
+  "options": [
+    {
+      "play": [
+        {
+          "id": 19,
+          "name": "Add to HEOS Favorites"
+        }
+      ]
+    }
+  ]
+}

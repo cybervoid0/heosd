@@ -29,6 +29,7 @@ module Heos.Operations (
   askNowPlaying,
   getPlayMode,
   setPlayMode,
+  playStation,
 
   -- * Volume
   getVolume,
@@ -41,6 +42,7 @@ module Heos.Operations (
 
   -- * Search
   search,
+  searchStations,
 
   -- * Queue
   showQueue,
@@ -144,6 +146,19 @@ playAll (item : items) = do
   ensureOn
   untilPlaying $ enqueue AddReplaceAndPlay item >> queueLast items
 
+-- | Play a radio station, one of those 'searchStations' returns, and wait
+--   until it sounds. 'False' when it has not started in 25 seconds.
+--   Switches the receiver on first if it is off.
+--
+--   A station cannot be put in the queue: it only plays right away.
+--
+-- > stations <- searchStations "jazz groove"
+-- > started <- traverse playStation (listToMaybe stations)
+playStation :: Station -> DeviceM Bool
+playStation (Station{name, mid}) = do
+  ensureOn
+  untilPlaying . voidForPlayer $ \pid -> PlayStation pid tuneInSource Nothing mid name
+
 -- | Stop playback.
 stop :: DeviceM ()
 stop = setPlayState Stop
@@ -211,6 +226,13 @@ search kind query =
   readState (searchable kind . (.catalogue)) >>= \case
     [] -> throwIO NowhereToSearch
     (sid, scid) : _ -> mapMaybe (toFound sid) <$> call (Search sid query scid Nothing)
+
+-- | Search TuneIn for radio stations by name or genre. Needs no account.
+--   Play one with 'playStation'.
+--
+-- > stations <- searchStations "jazz"
+searchStations :: Text -> DeviceM [Station]
+searchStations txt = mapMaybe toStation <$> call (Search tuneInSource txt stationCriteria Nothing)
 
 -- | The whole queue, asked from the device.
 showQueue :: DeviceM [QueueItem]

@@ -16,7 +16,7 @@ import Data.Map qualified as Map
 import Data.Text qualified as T
 import GHC.Clock (getMonotonicTime)
 import Heos.Error (AvrError (..), CommandError (..))
-import Heos.FakeDevice (commandPath, commandQuery, doing, dropSeq, eventLine, failReply, fixture, replyTo, scripted, sent, withCatalogue, withFakeDeviceAfter, withLive, withLiveState)
+import Heos.FakeDevice (commandPath, commandQuery, doing, dropSeq, emptySearch, eventLine, failReply, fixture, replyTo, scripted, sent, withCatalogue, withFakeDeviceAfter, withLive, withLiveState)
 import Heos.Internal (Catalogue (..), LiveState (..))
 import Heos.Operations
 import Heos.Types
@@ -354,6 +354,49 @@ spec = describe "Heos.Operations" $ do
         (withCatalogue offline d >>= doing (search TrackKind "x")) `shouldThrow` (== NowhereToSearch)
         withCatalogue (\c -> c{sources = full}) d >>= doing (search TrackKind "x")
       length found `shouldBe` 50
+
+  describe "radio" $ do
+    let stationNamed name = Station{mid = MediaId "s138946", name, imageUrl = ""}
+        groove = stationNamed "The Jazz Groove"
+        onStream act sendEvent line = when (commandPath line == "browse/play_stream") (act sendEvent)
+        startsPlaying sendEvent = sendEvent (eventLine "player_state_changed" "pid=1&state=play")
+
+    -- In the recorded catalogue TuneIn is neither available nor signed in,
+    -- and lists no criteria: 'search' would pass it by. Radio needs none
+    -- of that.
+    it "searchStations asks TuneIn, though it is not marked available" $ do
+      results <- fixture "search_station.json"
+      (stations, cmds) <- withLive (scripted [("browse/search", results)]) (doing (searchStations "jazz"))
+      sent cmds `shouldBe` [("browse/search", "sid=3&search=jazz&scid=4")]
+      length stations `shouldBe` 10
+      map (.name) (take 2 stations) `shouldBe` ["One Jazz", "Rádio Bossa Jazz Brasil"]
+
+    it "searchStations is empty when nothing is found" $ do
+      (stations, _) <- withLive (scripted [("browse/search", emptySearch)]) (doing (searchStations "zzz"))
+      stations `shouldBe` []
+
+    it "playStation sends the station's id and name" $ do
+      reply <- fixture "play_station.json"
+      (started, cmds) <- withFakeDeviceAfter (onStream startsPlaying) Nothing (scripted [("browse/play_stream", reply)]) (doing (playStation groove))
+      started `shouldBe` True
+      sent cmds `shouldBe` [("browse/play_stream", "pid=1&sid=3&mid=s138946&name=The Jazz Groove")]
+
+    it "a name with & goes out escaped once" $ do
+      (_, cmds) <- withFakeDeviceAfter (onStream startsPlaying) Nothing replyTo (doing (playStation (stationNamed "Jazz & Classique")))
+      map snd (sent cmds) `shouldBe` ["pid=1&sid=3&mid=s138946&name=Jazz %26 Classique"]
+
+    it "playStation answers when the device says it plays, not before" $ do
+      let later sendEvent = void . forkIO $ threadDelay 200000 >> startsPlaying sendEvent
+      began <- getMonotonicTime
+      (started, _) <- withFakeDeviceAfter (onStream later) Nothing replyTo (doing (playStation groove))
+      ended <- getMonotonicTime
+      started `shouldBe` True
+      (ended - began) `shouldSatisfy` (>= 0.19)
+
+    it "a refused station throws the device's error" $ do
+      let refused = scripted [("browse/play_stream", failReply "browse/play_stream" "eid=14&text=cannot play")]
+      withLive refused (doing (playStation groove))
+        `shouldThrow` (== Refused (Just 14) (Just "cannot play"))
 
   -- No telnet line: a power command fails with its own error, not with
   -- AvrNoReply, which would say the amplifier was asked and kept quiet.

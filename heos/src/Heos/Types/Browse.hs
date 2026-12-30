@@ -15,8 +15,11 @@ module Heos.Types.Browse (
   SourceId (..),
   ContainerId (..),
   MediaId (..),
-  playlistSource,
   Playlist (..),
+  Station (..),
+  playlistSource,
+  tuneInSource,
+  stationCriteria,
 
   -- * Search
   SearchKind (..),
@@ -26,6 +29,7 @@ module Heos.Types.Browse (
   Found (..),
   criterionFor,
   toFound,
+  toStation,
 
   -- * Playing
   Playable (..),
@@ -40,6 +44,23 @@ import Data.Text qualified as T
 import GHC.Generics (Generic)
 import Heos.Json (trueFalse, yesNo)
 import Heos.ToParam (ToParam (..))
+import Heos.Url (decodeValue)
+
+-- Constants ---------------------------------------------------------------
+
+-- | The source that holds the playlists saved on the device.
+playlistSource :: SourceId
+playlistSource = SourceId 1025
+
+-- | Radio (TuneIn) source ID
+tuneInSource :: SourceId
+tuneInSource = SourceId 3
+
+-- | How TuneIn searches for stations: the only way it has.
+stationCriteria :: SearchCriteriaId
+stationCriteria = SearchCriteriaId 4
+
+-- Types ---------------------------------------------------------------
 
 -- | The id of a music source: a streaming service such as Tidal, a
 --   local server, or an input of the device.
@@ -49,10 +70,6 @@ newtype SourceId = SourceId Int
 
 instance ToParam SourceId where
   toParam (SourceId sid) = toParam sid
-
--- | The source that holds the playlists saved on the device.
-playlistSource :: SourceId
-playlistSource = SourceId 1025
 
 -- | The id of something that holds tracks: an album, a playlist, an
 --   artist.
@@ -251,3 +268,21 @@ instance FromJSON Playlist where
     name <- obj .: "name"
     cid <- obj .: "cid"
     pure Playlist{name, cid, target = PlayContainer playlistSource cid}
+
+-- | A radio station found on TuneIn.
+data Station = Station
+  { mid :: MediaId
+  -- ^ Its id on TuneIn, such as @s138946@.
+  , name :: Text
+  , imageUrl :: Text
+  -- ^ The address of its logo.
+  }
+  deriving (Eq, Show)
+
+-- | Turn a line of a TuneIn search reply into a station; 'Nothing' when
+--   it has no id to play it by. The device sends @&@ in a name as @%26@;
+--   here it becomes @&@ again.
+toStation :: SearchResult -> Maybe Station
+toStation (SearchResult{mid, name, imageUrl}) = do
+  mediaId <- mid
+  pure $ Station{mid = mediaId, name = decodeValue name, imageUrl}
