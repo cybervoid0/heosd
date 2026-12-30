@@ -219,7 +219,8 @@ Tidal это `(10, 3)`, и берётся первая. Если искать н
 Один конструктор `HeosTool` это один инструмент: `heos_status`,
 `heos_queue`, `heos_play_music`, `heos_search`, `heos_play_found`,
 `heos_transport`, `heos_volume`, `heos_power`, `heos_sleep`,
-`heos_play_mode`, `heos_playlists`. `handleTool` это край: он берёт
+`heos_play_mode`, `heos_playlists`, `heos_search_radio`,
+`heos_play_radio`. `handleTool` это край: он берёт
 `DeviceEnv` у `getDevice` и запускает `run tool` через `runApp`. Модуль переводит в обе стороны: аргументы агента в вызовы
 `Operations`, а результаты и исключения в текст. Каждое исключение из
 `Error` получает фразу, по которой агент поймёт, повторять или нет

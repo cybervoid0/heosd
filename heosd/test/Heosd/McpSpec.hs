@@ -172,10 +172,10 @@ field _ _ = Nothing
 spec :: Spec
 spec = describe "Heosd.Mcp" $ do
   describe "what the agent sees" $ do
-    it "eleven tools, named in snake_case" $ do
+    it "thirteen tools, named in snake_case" $ do
       defs <- listed
       map (.toolDefinitionName) defs
-        `shouldMatchList` ["heos_status", "heos_queue", "heos_play_music", "heos_play_found", "heos_search", "heos_transport", "heos_volume", "heos_power", "heos_sleep", "heos_play_mode", "heos_playlists"]
+        `shouldMatchList` ["heos_status", "heos_queue", "heos_play_music", "heos_play_found", "heos_search", "heos_transport", "heos_volume", "heos_power", "heos_sleep", "heos_play_mode", "heos_playlists", "heos_search_radio", "heos_play_radio"]
 
     -- A tool without a description is a guess for the agent: the derive
     -- falls back to the constructor's name.
@@ -271,6 +271,19 @@ spec = describe "Heosd.Mcp" $ do
         it ("says \"" <> T.unpack note <> "\"") $ do
           (result, _) <- withLive replyTo (inMode repeatMode shuffle >=> call HeosStatus)
           said result `shouldBe` "Nothing is playing. Volume 15. " <> note
+
+    -- On the radio the song is only half the answer: the station is what the
+    -- user chose.
+    it "names the station when the radio plays" $ do
+      let onAir t = t{H.song = "Alone Together", H.artist = "Bobby Timmons", H.station = Just "The Jazz Groove"}
+          radio = withLiveState (\l -> l{D.nowPlaying = onAir <$> l.nowPlaying})
+      (result, _) <- withLive replyTo (playingTrack 1 >=> radio >=> call HeosStatus)
+      said result `shouldBe` "Playing: Alone Together by Bobby Timmons, on The Jazz Groove. Volume 15. Repeat off. Shuffle off."
+
+    it "says nothing of a station when a plain track plays" $ do
+      let named = withLiveState (\l -> l{D.nowPlaying = (\t -> t{H.song = "Mir", H.artist = "OTT", H.album = "Skylon"}) <$> l.nowPlaying})
+      (result, _) <- withLive replyTo (playingTrack 1 >=> named >=> call HeosStatus)
+      said result `shouldSatisfy` ("Playing: Mir by OTT, from Skylon. Volume" `T.isPrefixOf`)
 
   -- Asked for by the agent in the live test: after "added to the queue"
   -- it had no way to see the queue. The queue is not cached: each call
@@ -470,6 +483,46 @@ spec = describe "Heosd.Mcp" $ do
     it "nothing found is an answer, not an error" $ do
       (result, _) <- withLive (scripted [("browse/search", emptySearch)]) (call (HeosSearch "zzz" Nothing))
       result.toolResultIsError `shouldBe` False
+
+  describe "heos_search_radio" $ do
+    it "lists the stations, one per line with the id, and plays nothing" $ do
+      stations <- fixture "search_station.json"
+      (result, cmds) <- withLive (searchReplying stations) (\d -> callJson d "heos_search_radio" [("query", "jazz")])
+      fmap (take 2 . T.lines . said) result `shouldBe` Right ["One Jazz [s328971]", "Rádio Bossa Jazz Brasil [s182075]"]
+      sent cmds `shouldBe` [("browse/search", "sid=3&search=jazz&scid=4")]
+
+    it "lists no more than the settings allow" $ do
+      stations <- fixture "search_station.json"
+      (result, _) <- withLive (searchReplying stations) (callWith limits{searchResAmount = 3} (HeosSearchRadio "jazz"))
+      length (T.lines (said result)) `shouldBe` 3
+
+    it "nothing found is an answer that names the query, not an error" $ do
+      (result, _) <- withLive (searchReplying emptySearch) (call (HeosSearchRadio "zzz"))
+      result.toolResultIsError `shouldBe` False
+      said result `shouldSatisfy` ("\"zzz\"" `T.isInfixOf`)
+
+  describe "heos_play_radio" $ do
+    let startsPlaying sendEvent line =
+          when (commandPath line == "browse/play_stream") $
+            sendEvent (eventLine "player_state_changed" "pid=1&state=play")
+
+    it "plays the station by its id alone, without a search" $ do
+      (result, cmds) <- withFakeDeviceAfter startsPlaying Nothing replyTo (\d -> callJson d "heos_play_radio" [("stationId", "s138946")])
+      fmap said result `shouldBe` Right "Playing."
+      sent cmds `shouldBe` [("browse/play_stream", "pid=1&sid=3&mid=s138946")]
+
+    it "switches the device on first" $ do
+      amp <- statefulAmp Off
+      ((result, _), lines') <- withAmp (replyingWith amp) $ \conn ->
+        withFakeDeviceAfter startsPlaying (Just conn) replyTo (call (HeosPlayRadio "s138946"))
+      said result `shouldBe` "Playing."
+      lines' `shouldBe` ["PW?", "PWON"]
+
+    it "a refusal comes back as a tool error in the device's words" $ do
+      let refusing = scripted [("browse/play_stream", failReply "browse/play_stream" "eid=14&text=cannot play")]
+      (result, _) <- withLive refusing (call (HeosPlayRadio "nonsense"))
+      result.toolResultIsError `shouldBe` True
+      said result `shouldBe` "The player refused: cannot play."
 
   -- The id of a found thing: source and container, and for a track its
   -- media id as well.

@@ -146,18 +146,17 @@ playAll (item : items) = do
   ensureOn
   untilPlaying $ enqueue AddReplaceAndPlay item >> queueLast items
 
--- | Play a radio station, one of those 'searchStations' returns, and wait
---   until it sounds. 'False' when it has not started in 25 seconds.
---   Switches the receiver on first if it is off.
+-- | Play a radio station by its id, the @mid@ of a 'Station' that
+--   'searchStations' found, and wait until it sounds. 'False' when it has
+--   not started in 25 seconds. Switches the receiver on first if it is off.
 --
 --   A station cannot be put in the queue: it only plays right away.
 --
--- > stations <- searchStations "jazz groove"
--- > started <- traverse playStation (listToMaybe stations)
-playStation :: Station -> DeviceM Bool
-playStation (Station{name, mid}) = do
+-- > started <- playStation (MediaId "s138946")  -- The Jazz Groove
+playStation :: MediaId -> DeviceM Bool
+playStation mid = do
   ensureOn
-  untilPlaying . voidForPlayer $ \pid -> PlayStation pid tuneInSource Nothing mid name
+  untilPlaying . voidForPlayer $ \pid -> PlayStation pid tuneInSource Nothing mid
 
 -- | Stop playback.
 stop :: DeviceM ()

@@ -1,6 +1,6 @@
 # Revision history for heos
 
-## 0.4.1.0 -- unreleased
+## 0.5.0.0 -- unreleased
 
 * Radio from TuneIn: `searchStations` finds stations, `playStation` plays
   one and waits until it sounds. No TuneIn account is needed.
@@ -8,6 +8,8 @@
   `SearchResult`.
 * New `tuneInSource` and `stationCriteria`: where stations are searched,
   and how.
+* `PlayStation` no longer takes the station's name: the device plays a
+  station by its id alone.
 
 ## 0.4.0.0 -- 2026-12-29
 

@@ -46,11 +46,12 @@ main = do
 | Volume | read, set, raise and lower, mute |
 | Search | find an artist, album, track or playlist in a signed-in music service |
 | Queue | add next or last, list, jump to a track, remove tracks, clear |
+| Radio | find a TuneIn station by name or genre, play it; no TuneIn account needed |
 | Playlists | save the queue as a playlist on the device, list the saved ones, play, delete |
 | Power | switch the receiver on or to standby |
 | Everything else | any command of the protocol can be sent with `sendCommand` |
 
-The first six groups are ready-made actions in `Heos.Operations`. The rest of
+The first seven groups are ready-made actions in `Heos.Operations`. The rest of
 the protocol, such as groups of players, favorites, inputs and quick selects,
 is covered by the `Command` type: build a command and send it.
 

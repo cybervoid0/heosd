@@ -198,8 +198,10 @@ data Command a where
   GetSearchCriteria :: SourceId -> Command [SearchCriterion]
   -- | 4.4.6. Search a source for a text.
   Search :: SourceId -> Text -> SearchCriteriaId -> (Maybe Range) -> Command [SearchResult]
-  -- | 4.4.7. Play a station.
-  PlayStation :: PlayerId -> SourceId -> (Maybe ContainerId) -> MediaId -> Text -> Command Envelope
+  -- | 4.4.7. Play a station by its id, such as @s138946@. The
+  --   specification also lists the station's name as a parameter. It is
+  --   left out here: a MODEL 60n plays TuneIn stations without it.
+  PlayStation :: PlayerId -> SourceId -> (Maybe ContainerId) -> MediaId -> Command Envelope
   -- | 4.4.8. Play a favorite by its number.
   PlayPreset :: PlayerId -> Int -> Command ()
   -- | 4.4.9. Play an input. The optional player is another speaker
@@ -361,8 +363,8 @@ commandParts = \case
   BrowseContainer s c range -> ("browse/browse", [sid s, cid c] <> ("range" .=? range))
   GetSearchCriteria s -> ("browse/get_search_criteria", [sid s])
   Search s search scid range -> ("browse/search", [sid s, "search" .= search, "scid" .= scid] <> ("range" .=? range))
-  PlayStation p s c m name ->
-    ("browse/play_stream", [pid p, sid s] <> ("cid" .=? c) <> [mid m, "name" .= name])
+  PlayStation p s c m ->
+    ("browse/play_stream", [pid p, sid s] <> ("cid" .=? c) <> [mid m])
   PlayPreset p preset -> ("browse/play_preset", [pid p, "preset" .= preset])
   PlayInput p spid input -> ("browse/play_input", [pid p] <> ("spid" .=? spid) <> ["input" .= input])
   PlayUrl p url -> ("browse/play_stream", [pid p, "url" .= url])

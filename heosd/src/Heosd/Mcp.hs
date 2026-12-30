@@ -55,8 +55,10 @@ data HeosTool
   = HeosStatus
   | HeosQueue {change :: Maybe QueueAction, numbers :: Maybe [Int]}
   | HeosPlayMusic {query :: Text, kind :: Maybe Kind, mode :: Maybe Mode}
+  | HeosPlayRadio {stationId :: Text}
   | HeosPlayFound {ids :: [Text], mode :: Maybe Mode}
   | HeosSearch {query :: Text, kind :: Maybe Kind}
+  | HeosSearchRadio {query :: Text}
   | HeosTransport {action :: Transport}
   | HeosVolume {level :: Maybe Int, delta :: Maybe Int, muted :: Maybe Bool}
   | HeosPower {power :: Power}
@@ -115,7 +117,7 @@ defaultMcpSettings :: HeosToolSettings
 defaultMcpSettings =
   HeosToolSettings
     { maxVolume = 30
-    , searchResAmount = 10
+    , searchResAmount = 30
     }
 
 -- | Who the server is, and how to use it, in a few lines the agent reads
@@ -128,7 +130,8 @@ serverInfo =
     , serverInstructions =
         "Plays music at home on a HEOS device. To play something, call heos_play_music \
         \with what the user asked for. When the user wants to choose, or the best match was the wrong one, \
-        \call heos_search, then heos_play_found with the ids of the lines chosen. Both play tools wait until \
+        \call heos_search, then heos_play_found with the ids of the lines chosen. For radio, call \
+        \heos_search_radio, then heos_play_radio with the id of the station. The play tools wait until \
         \the music has really started, so their answer needs no checking. heos_status \
         \tells what is playing and how loud, heos_queue what comes next. Volume is 0 to 100: change it in small steps unless the \
         \user names a number."
@@ -144,15 +147,18 @@ descriptions =
   , ("HeosQueue", "What comes next: the current track, whether it plays, is paused or stopped, its place in the queue, and up to 10 tracks after it. For when the user asks what is next or whether something was added. With change, edits the queue instead: jump to a track, remove some, or clear it all.")
   , ("HeosPlayMusic", "Find music and play it in one call; the best match is used. Prefer this to heos_search when the user just wants to hear something. With replace it answers only when the music has started, which takes up to 15 seconds if the device was off: \"Playing\" means it plays, no need to check heos_status. The answer says how long the sound took. \"Queued, but playback has not started\" means it did not start in 25 seconds: tell the user, do not repeat the call.")
   , ("HeosPlayFound", "Play exactly what heos_search listed, by the ids at the ends of its lines. Searches nothing. Several ids, such as two albums, play one after another in the order given. With replace it answers only when the music has started, the same as heos_play_music, and names the track that began.")
-  , ("HeosSearch", "Only find music, without playing it: up to 10 matches, one per line. Each line ends with its id in brackets; give that id to heos_play_found to play that very match. For when the user wants to choose.")
+  , ("HeosSearch", "Only find music, without playing it: up to 30 matches, one per line. Each line ends with its id in brackets; give that id to heos_play_found to play that very match. For when the user wants to choose.")
+  , ("HeosSearchRadio", "Find live radio stations by name or genre, without playing them: up to 30, one per line. Each line ends with the station's id in brackets; give that id to heos_play_radio. The first line is often not the best match: look through them all for the station the user named.")
+  , ("HeosPlayRadio", "Play one radio station, by its id from heos_search_radio. It plays right away in place of the current music; a station cannot be put in the queue. Answers only when the station sounds, about 7 seconds: \"Playing.\" means it plays, no need to check heos_status. After that heos_status tells the station and the song on air.")
   , ("HeosTransport", "Resume, pause, skip to the next track or go back to the previous one. play answers only when the music has started, which takes several seconds if the device was asleep: \"Playing.\" means it plays, no need to check heos_status.")
   , ("HeosVolume", "Set, change or mute the volume. With no arguments, tells the current level and whether it is muted.")
   , ("HeosPower", "Switch the device on or to standby, or tell which of the two it is. Not needed before playing: heos_play_music, heos_play_found and heos_transport play switch it on themselves. For when the user asks to turn it off or on, or whether it is on. Answers when the device has confirmed the change. After a switch the device is busy for about 15 seconds and takes no other power command: do not switch it again right away.")
   , ("HeosSleep", "Stop the music after some minutes: a sleep timer. When the time is up, the volume fades out over 30 seconds, the music stops, and the volume goes back to what it was. For when the user wants to fall asleep to music or asks to turn it off later. Answers at once, there is no need to wait. A new call replaces the timer set before; 0 cancels it. heos_status tells how long is left.")
   , ("HeosPlayMode", "Set repeat and shuffle for the queue. Give only what the user asked to change: what is left out stays as it is. Answers with both as they are now. With no arguments, changes nothing and tells the current mode.")
   , ("HeosPlaylists", "The playlists saved on the device itself, one per line, each with its id in brackets; give that id to heos_play_found to play it. With no arguments, only lists them. With edit, saves the current queue as a playlist or deletes one. A deleted playlist cannot be brought back: delete only when the user asked for exactly that. Playlists of the music service are not here: find those with heos_search.")
-  , ("query", "What to look for, in the user's words: an artist, album, song or playlist name")
+  , ("query", "What to look for, in the user's words: an artist, album, song or playlist name; for radio, a station name or a genre such as jazz")
   , ("ids", "Ids from heos_search or heos_playlists: the text inside the last brackets of a line, without the brackets, such as 10:LIBALBUM-58990510. In the order they should play")
+  , ("stationId", "The station's id: the text inside the last brackets of a line from heos_search_radio, without the brackets, such as s138946")
   , ("kind", "What the query names. Default: track. With artist, playing means their most popular tracks")
   , ("mode", "replace clears the queue and plays at once (default); play_next plays after the current track; append adds to the end of the queue")
   , ("change", "jump plays the track with that number; remove takes it out of the queue; clear empties the queue. Leave out to just see the queue")
@@ -210,6 +216,7 @@ handleTool logger settings getDevice timerVar _ tool = logging onDevice `catches
       search (searchKind kind) query >>= \case
         [] -> pure . toolError $ nothingFound query
         best : _ -> done <$> start (fromMaybe Replace mode) [best.target] (pure (describe best))
+    HeosPlayRadio{stationId} -> done . bool "Sent, but the station has not started." "Playing." <$> playStation (H.MediaId stationId)
     HeosPlayFound{ids, mode} ->
       let placing = fromMaybe Replace mode
        in case traverse decodePlayable ids of
@@ -225,6 +232,10 @@ handleTool logger settings getDevice timerVar _ tool = logging onDevice `catches
       search (searchKind kind) query >>= \case
         [] -> pure . done $ nothingFound query
         found -> pure . done . T.intercalate "\n" . map listed . take searchResAmount $ found
+    HeosSearchRadio{query} ->
+      searchStations query >>= \case
+        [] -> pure . done $ "No radio stations found for \"" <> query <> "\". Try other words."
+        found -> pure . done . T.intercalate "\n" . map stationNote . take searchResAmount $ found
     HeosTransport{action} ->
       done <$> case action of
         Play -> bool "Sent, but playback has not started." "Playing." <$> play
@@ -308,6 +319,11 @@ handleTool logger settings getDevice timerVar _ tool = logging onDevice `catches
           | null queue -> pure . toolError $ "The queue is empty: there is nothing to save."
           | any (\pl -> pl.name == n) playlists -> pure . toolError $ "A playlist named \"" <> n <> "\" already exists. Choose another name, or delete it first if the user agrees."
           | otherwise -> saveQueueAsPlaylist n >> pure (done ("The queue is saved as \"" <> n <> "\"."))
+
+-- | A line of the radio search, with the id heos_play_radio takes:
+--   "The Jazz Groove [s138946]"
+stationNote :: H.Station -> Text
+stationNote H.Station{name, mid = H.MediaId stationId} = name <> " [" <> stationId <> "]"
 
 playlistNote :: H.Playlist -> Text
 playlistNote pl = pl.name <> " [" <> renderPlayable pl.target <> "]"
@@ -401,7 +417,7 @@ describe f = f.name <> foldMap (" by " <>) f.artist <> foldMap (", from " <>) (m
 nowLine :: H.PlayState -> Maybe H.Track -> Text
 nowLine _ Nothing = "Nothing is playing."
 nowLine H.Stop _ = "Stopped."
-nowLine state (Just t) = verb <> trackLine t.song t.artist t.album <> "."
+nowLine state (Just t) = verb <> trackLine t.song t.artist t.album <> foldMap (", on " <>) (mfilter (/= t.song) t.station) <> "."
  where
   verb = if state == H.Pause then "Paused: " else "Playing: "
 

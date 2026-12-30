@@ -356,8 +356,7 @@ spec = describe "Heos.Operations" $ do
       length found `shouldBe` 50
 
   describe "radio" $ do
-    let stationNamed name = Station{mid = MediaId "s138946", name, imageUrl = ""}
-        groove = stationNamed "The Jazz Groove"
+    let groove = MediaId "s138946"
         onStream act sendEvent line = when (commandPath line == "browse/play_stream") (act sendEvent)
         startsPlaying sendEvent = sendEvent (eventLine "player_state_changed" "pid=1&state=play")
 
@@ -375,15 +374,12 @@ spec = describe "Heos.Operations" $ do
       (stations, _) <- withLive (scripted [("browse/search", emptySearch)]) (doing (searchStations "zzz"))
       stations `shouldBe` []
 
-    it "playStation sends the station's id and name" $ do
+    -- Tried live: the id is enough, the device finds the name by itself.
+    it "playStation sends the station's id and nothing else about it" $ do
       reply <- fixture "play_station.json"
       (started, cmds) <- withFakeDeviceAfter (onStream startsPlaying) Nothing (scripted [("browse/play_stream", reply)]) (doing (playStation groove))
       started `shouldBe` True
-      sent cmds `shouldBe` [("browse/play_stream", "pid=1&sid=3&mid=s138946&name=The Jazz Groove")]
-
-    it "a name with & goes out escaped once" $ do
-      (_, cmds) <- withFakeDeviceAfter (onStream startsPlaying) Nothing replyTo (doing (playStation (stationNamed "Jazz & Classique")))
-      map snd (sent cmds) `shouldBe` ["pid=1&sid=3&mid=s138946&name=Jazz %26 Classique"]
+      sent cmds `shouldBe` [("browse/play_stream", "pid=1&sid=3&mid=s138946")]
 
     it "playStation answers when the device says it plays, not before" $ do
       let later sendEvent = void . forkIO $ threadDelay 200000 >> startsPlaying sendEvent

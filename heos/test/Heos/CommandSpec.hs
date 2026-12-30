@@ -84,8 +84,8 @@ spec = do
         `shouldBe` expect "heos://player/get_quickselects?pid=1&id=3"
 
     it "an optional parameter in the middle keeps the order around it" $
-      wire (PlayStation (PlayerId 1) (SourceId 2) Nothing (MediaId "15376") "Q95")
-        `shouldBe` expect "heos://browse/play_stream?pid=1&sid=2&mid=15376&name=Q95"
+      wire (PlayStation (PlayerId 1) (SourceId 2) Nothing (MediaId "15376"))
+        `shouldBe` expect "heos://browse/play_stream?pid=1&sid=2&mid=15376"
 
   describe "values" $ do
     it "on/off and booleans" $ do
@@ -222,7 +222,9 @@ specExamples =
   , ex "4.4.4" (BrowseContainer (SourceId 2) (ContainerId "TopAlbums") (Just (Range 0 100))) "heos://browse/browse?sid=2&cid=TopAlbums&range=0,100"
   , ex "4.4.5" (GetSearchCriteria (SourceId 3)) "heos://browse/get_search_criteria?sid=3"
   , ex "4.4.6" (Search (SourceId 2) "U2" (SearchCriteriaId 1) Nothing) "heos://browse/search?sid=2&search=U2&scid=1"
-  , ex "4.4.7" (PlayStation (PlayerId 1) (SourceId 2) (Just (ContainerId "CID-55")) (MediaId "15376") "Q95") "heos://browse/play_stream?pid=1&sid=2&cid=CID-55&mid=15376&name=Q95"
+  , -- The specification's example also ends in &name=Q95: left out on
+    -- purpose, the device plays a station without its name.
+    ex "4.4.7" (PlayStation (PlayerId 1) (SourceId 2) (Just (ContainerId "CID-55")) (MediaId "15376")) "heos://browse/play_stream?pid=1&sid=2&cid=CID-55&mid=15376"
   , ex "4.4.8" (PlayPreset (PlayerId 1) 2) "heos://browse/play_preset?pid=1&preset=2"
   , ex "4.4.9" (PlayInput (PlayerId 1234) Nothing (InputName "inputs/aux_in_1")) "heos://browse/play_input?pid=1234&input=inputs/aux_in_1"
   , ex "4.4.9 spid" (PlayInput (PlayerId 1234) (Just (PlayerId 9876)) (InputName "inputs/aux_in_1")) "heos://browse/play_input?pid=1234&spid=9876&input=inputs/aux_in_1"
