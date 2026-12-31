@@ -39,7 +39,7 @@ import Heos.Discovery (discover)
 import Heos.Error (CommandError, ConnectionError (..), DiscoveryError)
 import Heos.Logger (HasLogger (..), Logger (..), Severity (..), logMsg)
 import Heos.Time (toMicros)
-import Heos.Types (Account (..), Player (..))
+import Heos.Types (Player (..))
 import Network.Socket qualified as S
 import System.Timeout qualified as TO
 import UnliftIO (finally, liftIO, newMVar, newTVarIO, race, readTVarIO, writeIORef)
@@ -146,7 +146,7 @@ initLog = do
       playerInfo = T.unpack player.model <> ", firmware " <> T.unpack player.version
       numSources = length st.catalogue.sources
       sourcesInfo = show numSources <> " source" <> (if numSources > 1 then "s" else "")
-      signedIn = maybe "not signed in" (\(Account acc) -> "signed in as " <> T.unpack acc) st.catalogue.account
+      signedIn = maybe "not signed in." (const "signed in.") st.catalogue.account
   logMsg Info $ "Connected to " <> address <> ": " <> playerInfo <> ", " <> sourcesInfo <> ", " <> signedIn
 
 exitLog :: DeviceM ()

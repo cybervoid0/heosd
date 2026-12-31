@@ -1,21 +1,17 @@
 module Main (main) where
 
-import Server (serve)
+import Data.Functor ((<&>))
+import Server (ServeMode (..), serve)
 import Settings (loadSettings)
-import System.IO (BufferMode (LineBuffering), hSetBuffering, stdout)
+import System.Environment (getArgs)
+import System.IO (BufferMode (LineBuffering), hSetBuffering, hSetEncoding, stdin, stdout, utf8)
 
 main :: IO ()
 main = do
   hSetBuffering stdout LineBuffering
-  loadSettings >>= serve
-
-{- import Remote (remote)
-
-import Settings (loadParams)
-import System.IO (BufferMode (LineBuffering), hSetBuffering, stdout)
-
-main :: IO ()
-main = do
-  hSetBuffering stdout LineBuffering
-  params <- loadParams
-  remote params -}
+  hSetEncoding stdin utf8
+  serveMode <-
+    getArgs <&> \case
+      ["stdio"] -> Stdio
+      _ -> Http
+  loadSettings >>= serve serveMode

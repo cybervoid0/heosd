@@ -89,7 +89,7 @@ signIn =
     Nothing -> pure Nothing
     Just creds ->
       try (sendCommand (AccountSignIn creds)) >>= \case
-        Right acc -> acc <$ logMsg Info ("Signed in as " <> maybe "?" (\(Account name) -> unpack name) acc)
+        Right acc -> acc <$ logMsg Info "Signed in"
         Left (Refused eid msg) -> Nothing <$ logMsg Warn ("Sign-in refused: " <> show (eid, msg) <> ", streaming is off")
         Left other -> throwIO other
 

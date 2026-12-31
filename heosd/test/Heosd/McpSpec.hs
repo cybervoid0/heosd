@@ -280,6 +280,14 @@ spec = describe "Heosd.Mcp" $ do
       (result, _) <- withLive replyTo (playingTrack 1 >=> radio >=> call HeosStatus)
       said result `shouldBe` "Playing: Alone Together by Bobby Timmons, on The Jazz Groove. Volume 15. Repeat off. Shuffle off."
 
+    -- Found in a live test: right after a station starts, the device gives
+    -- the song but an empty station name, and the status said "on .".
+    it "leaves the station out while its name is still empty" $ do
+      let onAir t = t{H.song = "Winds of the Gods", H.artist = "Billy Denk", H.station = Just ""}
+          radio = withLiveState (\l -> l{D.nowPlaying = onAir <$> l.nowPlaying})
+      (result, _) <- withLive replyTo (playingTrack 1 >=> radio >=> call HeosStatus)
+      said result `shouldBe` "Playing: Winds of the Gods by Billy Denk. Volume 15. Repeat off. Shuffle off."
+
     it "says nothing of a station when a plain track plays" $ do
       let named = withLiveState (\l -> l{D.nowPlaying = (\t -> t{H.song = "Mir", H.artist = "OTT", H.album = "Skylon"}) <$> l.nowPlaying})
       (result, _) <- withLive replyTo (playingTrack 1 >=> named >=> call HeosStatus)

@@ -372,12 +372,21 @@ spec = do
       map (commandPath . snd) commands `shouldContain` ["browse/get_music_sources"]
 
     -- Stage 34: what the start-up tells the log. The messages are matched
-    -- by what they must carry (who, why), not by their wording.
-    it "says who it signed in as" $ do
+    -- by what they must carry (what, why), not by their wording.
+    it "says that it signed in" $ do
       reply <- startUpReplies
       (spy, seen) <- capturing
       _ <- withFakeWith signedIn{logger = spy} reply (\conn _ -> initialize conn)
-      seen >>= (`shouldSatisfy` said Info "listener@example.com")
+      seen >>= (`shouldSatisfy` said Info "Signed in")
+
+    -- The login is somebody's email, and people paste logs into bug
+    -- reports. Only Debug, which is off by default, may carry it.
+    it "keeps the login out of the log at the default level" $ do
+      reply <- startUpReplies
+      (spy, seen) <- capturing
+      _ <- withFakeWith signedIn{logger = spy} reply (\conn _ -> initialize conn)
+      entries <- seen
+      [msg | (severity, msg) <- entries, severity /= Debug, "listener@example.com" `isInfixOf` msg] `shouldBe` []
 
     it "complains about a refused sign-in, with the device's reason" $ do
       reply <- startUpReplies

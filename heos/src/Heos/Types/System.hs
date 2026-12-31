@@ -18,18 +18,16 @@ module Heos.Types.System (
 
 import Data.Aeson (FromJSON)
 import Data.Text (Text)
-import Data.Text qualified as T
 import GHC.Generics (Generic)
 import Heos.ToParam (ToParam (..))
 
--- | The login and password of a HEOS account. 'show' hides the
---   password.
+-- | The login and password of a HEOS account. 'show' hides both.
 data Credentials = Credentials {login :: Text, password :: Text} deriving (Eq, Generic)
 
 instance FromJSON Credentials
 
 instance Show Credentials where
-  show (Credentials login _) = "Login=" <> T.unpack login <> " Password=<hidden>"
+  show _ = "<hidden>"
 
 -- | The user name of the HEOS account the device is signed in to.
 newtype Account = Account Text deriving (Show, Eq)

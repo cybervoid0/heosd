@@ -1,6 +1,6 @@
 {-# LANGUAGE TemplateHaskell #-}
 
-module Server (serve) where
+module Server (serve, ServeMode (..)) where
 
 import Control.Concurrent (newMVar)
 import Heos
@@ -9,12 +9,20 @@ import MCP.Server
 import MCP.Server.Derive
 import Settings (AppSettings (..))
 
-serve :: AppSettings -> IO ()
-serve AppSettings{deviceParams, httpConfig, toolSettings} = do
+-- | How the agent talks to the daemon: Stdio when the client starts it
+--   itself, Http when it already runs and listens on a port.
+data ServeMode = Stdio | Http
+
+serve :: ServeMode -> AppSettings -> IO ()
+serve mode AppSettings{deviceParams, httpConfig, toolSettings} = do
   timer <- newMVar Nothing
   withSupervised deviceParams $ \getDevice ->
     let handle = handleTool deviceParams.heos.logger toolSettings getDevice timer
-     in runMcpServerHttpWithConfig
-          httpConfig
-          serverInfo
-          noHandlers{tools = Just $(deriveToolHandlerWithDescription ''HeosTool 'handle descriptions)}
+        handlers = noHandlers{tools = Just $(deriveToolHandlerWithDescription ''HeosTool 'handle descriptions)}
+     in case mode of
+          Stdio -> runMcpServerStdio serverInfo handlers
+          Http ->
+            runMcpServerHttpWithConfig
+              httpConfig
+              serverInfo
+              handlers

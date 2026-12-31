@@ -7,7 +7,18 @@ import Data.Text (Text)
 import Data.Text qualified as T
 import Heos
 
--- Стенд
+{- import Remote (remote)
+
+import Settings (loadParams)
+import System.IO (BufferMode (LineBuffering), hSetBuffering, stdout)
+
+main :: IO ()
+main = do
+  hSetBuffering stdout LineBuffering
+  params <- loadParams
+  remote params -}
+
+-- CLI Remote controller
 remote :: DeviceParams -> IO ()
 remote params = do
   putStrLn $ "HEOS remote controller\n" <> help

@@ -417,7 +417,7 @@ describe f = f.name <> foldMap (" by " <>) f.artist <> foldMap (", from " <>) (m
 nowLine :: H.PlayState -> Maybe H.Track -> Text
 nowLine _ Nothing = "Nothing is playing."
 nowLine H.Stop _ = "Stopped."
-nowLine state (Just t) = verb <> trackLine t.song t.artist t.album <> foldMap (", on " <>) (mfilter (/= t.song) t.station) <> "."
+nowLine state (Just t) = verb <> trackLine t.song t.artist t.album <> foldMap (", on " <>) (mfilter (`notElem` ["", t.song]) t.station) <> "."
  where
   verb = if state == H.Pause then "Paused: " else "Playing: "
 

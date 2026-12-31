@@ -142,10 +142,10 @@ spec = do
       line `shouldBe` expect "heos://player/save_queue?pid=1&name=x  heos://system/reboot"
 
   describe "credentials" $ do
-    it "show hides the password" $ do
-      let shown = show (AccountSignIn (Credentials "me" "secret"))
-      shown `shouldNotSatisfy` ("secret" `T.isInfixOf`) . T.pack
-      shown `shouldSatisfy` ("me" `T.isInfixOf`) . T.pack
+    -- Every command is logged as 'show' prints it, and the login is
+    -- somebody's email.
+    it "show hides the login and the password" $
+      show (AccountSignIn (Credentials "me" "secret")) `shouldBe` "AccountSignIn <hidden>"
 
     it "the wire carries the real password" $
       wire (AccountSignIn (Credentials "me" "secret")) `shouldSatisfy` T.isInfixOf "pw=secret"
