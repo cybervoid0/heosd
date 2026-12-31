@@ -7,6 +7,7 @@ module Heosd.McpSpec (spec) where
 
 import Control.Concurrent (MVar, newMVar, readMVar, threadDelay)
 import Control.Concurrent.Async (Async, async, cancel, poll, wait)
+import Control.Concurrent.STM (readTVarIO)
 import Control.Exception (throwIO)
 import Control.Monad (forM_, void, when, (>=>))
 import Data.Aeson (Value (..), toJSON)
@@ -24,7 +25,7 @@ import Data.Time (UTCTime, addUTCTime, getCurrentTime)
 import Heos.Error (ConnectionError (..))
 import Heos.FakeAmp (replyingWith, statefulAmp, withAmp)
 import Heos.FakeDevice (commandPath, doing, emptySearch, eventLine, failReply, fixture, messageReply, replyTo, scripted, sent, withCatalogue, withFakeDevice, withFakeDeviceAfter, withLive, withLiveState)
-import Heos.Internal (Catalogue (..), DeviceEnv (..))
+import Heos.Internal (Catalogue (..), DeviceEnv (..), DeviceState (..))
 import Heos.Internal qualified as D (LiveState (..))
 import Heos.Logger (Severity (..), capturing)
 import Heos.Operations (fadeOutBy, getSources)
@@ -760,8 +761,8 @@ spec = describe "Heosd.Mcp" $ do
       result.toolResultIsError `shouldBe` True
       cmds `shouldBe` []
 
-  -- The shortest timer is a minute, so the fade itself is not run here:
-  -- these tests are about setting the timer, asking about it and cancelling.
+  -- The shortest timer is a minute, so no test waits for one set by a call:
+  -- what its thread does then is checked on its own.
   describe "heos_sleep" $ do
     it "sets a timer, and the device hears nothing yet" $ do
       timer <- noTimer
@@ -834,6 +835,25 @@ spec = describe "Heosd.Mcp" $ do
       result.toolResultIsError `shouldBe` True
       poll thread >>= (`shouldSatisfy` isNothing)
       cancel thread
+
+    -- At volume 0 there is nothing to fade, so this takes no 30 seconds.
+    it "stops the music when the time has come, and not before" $ do
+      ((early, late), _) <- withLive replyTo $ \d -> do
+        _ <- withLiveState (\l -> l{D.volume = 0}) d
+        due <- addUTCTime 0.4 <$> getCurrentTime
+        thread <- async (stopMusicAt mempty (pure d) (PlayerId 1) due)
+        threadDelay 150_000
+        early <- (.live.playState) <$> readTVarIO d.state
+        wait thread
+        late <- (.live.playState) <$> readTVarIO d.state
+        pure (early, late)
+      (early, late) `shouldBe` (H.Play, H.Stop)
+
+    it "does not stop the music of another player when the time has come" $ do
+      (_, cmds) <- withLive replyTo $ \d -> do
+        due <- getCurrentTime
+        timeout 500_000 (stopMusicAt mempty (pure d) (PlayerId 2) due)
+      changes cmds `shouldBe` []
 
     it "0 cancels the timer while the device is away" $ do
       thread <- waiting

@@ -22,6 +22,7 @@ module Heosd.Mcp (
   serverInfo,
   descriptions,
   handleTool,
+  stopMusicAt,
   stopTimer,
   defaultMcpSettings,
   renderPlayable,
@@ -328,7 +329,7 @@ handleTool logger settings getDevice timerVar _ tool = logging onDevice `catches
           -- shut down old timer
           forM_ oldMb (cancel . (.thread))
           -- run new thread
-          thread <- async $ handleAny logFailure (runThread player endsAt)
+          thread <- async $ stopMusicAt logger getDevice player endsAt
           -- putting new timer to MVar
           pure $ Just HeosdTimer{thread, endsAt}
         pure . done $ "Music will fade out and stop in " <> T.show minutes <> " min. Call again with 0 to cancel." <> sessionNote
@@ -336,12 +337,17 @@ handleTool logger settings getDevice timerVar _ tool = logging onDevice `catches
         -- The user has to hear it now: once the app is closed, nobody can
         -- tell them that the music will play till morning.
         sessionNote = if timerEndsWithClient then " This works only while this app stays open: tell the user not to close it." else ""
-        runThread player endsAt = do
-          waitUntil endsAt
-          silent <- fadeOutBy logger getDevice player (addUTCTime timerPatience endsAt) 30
-          unless silent $ logger.logAt Warn "Sleep timer: too late to stop the music, giving up."
 
-        logFailure e = logger.logAt Warn $ "Sleep timer has failed with: " <> displayException e
+-- | What the thread of a sleep timer does: wait until this moment, then fade
+--   the music of this player out over 30 seconds. A failure goes to the log:
+--   nobody is awake to hear about it.
+stopMusicAt :: Logger -> IO DeviceEnv -> H.PlayerId -> UTCTime -> IO ()
+stopMusicAt logger getDevice player endsAt = handleAny failed $ do
+  waitUntil endsAt
+  silent <- fadeOutBy logger getDevice player (addUTCTime timerPatience endsAt) 30
+  unless silent $ logger.logAt Warn "Sleep timer: too late to stop the music, giving up."
+ where
+  failed e = logger.logAt Warn $ "Sleep timer has failed with: " <> displayException e
 
 -- | Wait until this moment by the clock on the wall. One long 'threadDelay'
 --   would not do: on Linux it stands still while a laptop sleeps, and would

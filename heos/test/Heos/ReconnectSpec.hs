@@ -40,6 +40,7 @@ import Network.Socket (
   setSocketOption,
   socket,
   tupleToHostAddress,
+  unsafeFdSocket,
  )
 import System.IO.Error (eofErrorType, isEOFError, mkIOError)
 import System.Posix.Resource (Resource (ResourceOpenFiles), ResourceLimit (..), ResourceLimits (..), getResourceLimit, setResourceLimit)
@@ -322,13 +323,24 @@ reconnectingSpec = describe "reconnecting" $ do
       readTVarIO calls >>= (`shouldSatisfy` (<= 3))
 
   -- Out of file descriptors for a moment: that costs power, not the music.
+  -- The limit is the first free number, so nothing new opens and what is
+  -- open goes on working. Not 0: then poll fails too, GHC's timers stop with
+  -- it, and the test hangs.
   it "survives a telnet socket that cannot be created" $ do
     port <- freePort
+    (spy, seen) <- capturing
     limits <- getResourceLimit ResourceOpenFiles
-    let noFiles = setResourceLimit ResourceOpenFiles limits{softLimit = ResourceLimit 0}
+    let noFiles = do
+          free <- bracket (socket AF_INET Stream defaultProtocol) close unsafeFdSocket
+          setResourceLimit ResourceOpenFiles limits{softLimit = ResourceLimit (fromIntegral free)}
         restored = setResourceLimit ResourceOpenFiles limits
-    done <- bounded . withAvr (Just (ampParams port){reopenDelay = 0.02}) loopback $ \_ ->
-      (noFiles >> threadDelay 200000 >> pure True) `finally` restored
+        -- The line may have held a socket at that moment, and given its
+        -- number back since: then once more.
+        untilRefused = do
+          (noFiles >> threadDelay 100000) `finally` restored
+          refused <- any (isInfixOf "Too many open files" . snd) <$> seen
+          if refused then pure True else untilRefused
+    done <- bounded . withAvr (Just (ampParams port){reopenDelay = 0.02, logger = spy}) loopback $ const untilRefused
     done `shouldBe` True
 
   -- Connected to the bedroom, told to use the kitchen: power is the

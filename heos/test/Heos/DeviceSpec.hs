@@ -615,6 +615,22 @@ spec = do
         live <- awaitState state ((== 3) . (.volume))
         live.nowPlaying `shouldBe` Nothing
 
+    -- "Processing previous command" passes by itself: a second later the
+    -- device names the track.
+    it "asks a busy device once more what plays" $ do
+      reply <- startUpReplies
+      let busyOnce line
+            | commandPath line == "player/get_now_playing_media" && "SEQUENCE=0" `BS.isSuffixOf` line = failReply "player/get_now_playing_media" "eid=13&text=Processing previous command"
+            | otherwise = reply line
+          events =
+            [ eventLine "player_now_playing_changed" "pid=-1245882071"
+            , eventLine "player_volume_changed" "pid=-1245882071&level=3&mute=off"
+            ]
+      (track, commands) <- withTrackerSeen params busyOnce events $ \state ->
+        timeout 3_000_000 (atomically (readTVar state >>= \s -> check (s.live.volume == 3) >> pure s.live.nowPlaying))
+      length commands `shouldBe` 2
+      fmap isJust track `shouldBe` Just True
+
     -- The device never answers the query. Whether the link is alive is the
     -- heartbeat's call, not the tracker's: it gives up on this track and
     -- goes on with the next event. Today the NoReply kills the

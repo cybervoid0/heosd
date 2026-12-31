@@ -121,6 +121,20 @@ broken silent found =
       getDevice <- inTurn [pure first, pure second]
       soon >>= \end -> fadeOutBy mempty getDevice ours end 0.01))
 
+-- A fade that broke at 9 and is cancelled while there is no connection.
+-- Returns what the device that comes next was told to do.
+cancelledAfterBreak :: (DeviceEnv -> IO DeviceEnv) -> IO [(ByteString, ByteString)]
+cancelledAfterBreak found = do
+  lost <- newEmptyMVar
+  (_, cmds) <- withLive replyTo $ \second -> do
+    _ <- found second
+    withLive (silentOn [9]) $ \first -> do
+      getDevice <- inTurn [pure first, putMVar lost () >> threadDelay 60_000_000 >> pure second, pure second]
+      fading <- soon >>= \end -> async (fadeOutBy mempty getDevice ours end 0.01)
+      takeMVar lost
+      cancel fading
+  pure (changes cmds)
+
 spec :: Spec
 spec = describe "Heos.Operations" $ do
   describe "commands going out" $ do
@@ -346,6 +360,11 @@ spec = describe "Heos.Operations" $ do
     it "raises nothing when it has not lowered anything" $
       broken [14] (idle >=> at 2) `shouldReturn` (True, [])
 
+    -- The music is off, the link breaks before the volume is back, and the
+    -- user turns the music on again, quietly. 15 would be a shock.
+    it "leaves the volume alone when somebody listens again" $
+      broken [15] (at 5) `shouldReturn` (True, [])
+
     -- The connection comes back with the kitchen, at 5. The timer, and the
     -- 15, are the bedroom's.
     it "leaves another player alone after a broken fade" $
@@ -401,17 +420,29 @@ spec = describe "Heos.Operations" $ do
       timeout 5_000_000 (fadeOutBy mempty (throwIO Unavailable) ours end 0.01) `shouldThrow` isUnavailable
 
     -- Cancelled between two attempts, while there is no connection: the
-    -- volume is put back on the device that comes next.
-    it "puts the volume back when it is cancelled after a break" $ do
-      (_, cmds) <- withLive replyTo $ \second -> do
-        _ <- at 9 second
-        lost <- newEmptyMVar
-        withLive (silentOn [9]) $ \first -> do
-          getDevice <- inTurn [pure first, putMVar lost () >> threadDelay 60_000_000 >> pure second, pure second]
-          fading <- soon >>= \end -> async (fadeOutBy mempty getDevice ours end 0.01)
-          takeMVar lost
+    -- volume is put back on the device that comes next, if it is the one.
+    it "puts the volume back when it is cancelled after a break" $
+      cancelledAfterBreak (at 9) `shouldReturn` [level 15]
+
+    -- The kitchen is at 9, where the bedroom's fade broke: only its name
+    -- tells that the 15 is not for it.
+    it "leaves another player alone when it is cancelled after a break" $
+      cancelledAfterBreak (kitchen >=> at 9) `shouldReturn` []
+
+    -- The first attempt to put the volume back finds the device busy, the
+    -- second one, a second later, does not.
+    it "puts the volume back when it is cancelled while the device is busy" $ do
+      reached <- newEmptyMVar
+      let busy = scripted [("player/get_volume", failReply "player/get_volume" "eid=13&text=Processing previous command")]
+          watching _ line = when (levelOf line == Just 9) $ putMVar reached ()
+      ((_, refused), cmds) <- withFakeDeviceAfter watching Nothing replyTo $ \d ->
+        withLive busy $ \sameButBusy -> do
+          getDevice <- inTurn [pure d, pure sameButBusy, pure d]
+          fading <- soon >>= \end -> async (fadeOutBy mempty getDevice ours end 3)
+          takeMVar reached
           cancel fading
-      changes cmds `shouldBe` [level 15]
+      map fst (sent refused) `shouldBe` ["player/get_volume"]
+      changes cmds `shouldBe` map level [14, 13 .. 9] <> [level 15]
 
   -- Found on the real amplifier: it answers add_to_queue with success in
   -- 2 ms, puts the album in place some 0.8 s later and then sends

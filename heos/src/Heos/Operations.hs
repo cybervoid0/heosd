@@ -196,6 +196,9 @@ prev = voidForPlayer PlayPrevious
 --   plays, and must not come back loud. When the computer was asleep half
 --   way, the music is left alone.
 --
+--   To put the volume back it needs the connection: cancel the fade first,
+--   and leave 'Heos.Device.Supervisor.withSupervised' after that.
+--
 -- > fadeOut 30  -- seconds
 fadeOut :: NominalDiffTime -> DeviceM ()
 fadeOut duration = do
@@ -277,7 +280,7 @@ fadeDown memory deadline duration = do
   volume <- askVolume
   readIORef memory >>= \case
     Nothing | state /= Play -> pure True
-    before -> go found{stopped = found.stopped || state /= Play}
+    before -> go $ if state == Play then found else found{level = volume, stopped = True}
      where
       found = maybe (Fading volume volume False) (noticing volume) before
       wait' = toMicros duration `div` max 1 volume
@@ -298,12 +301,15 @@ fadeDown memory deadline duration = do
   remember = writeIORef memory . Just
 
 -- Puts the volume back to where the fade has found it, if it is lower now.
+-- Not when somebody has turned it up after the music stopped: they are
+-- listening again, at 5, and 15 out of the blue would be loud.
 putVolumeBack :: IORef (Maybe Fading) -> DeviceM ()
 putVolumeBack memory =
   readIORef memory >>= \remembered -> forM_ remembered $ \fading -> do
     volume <- askVolume
     let level' = (noticing volume fading).back
-    when (volume < level') $ setVolume level'
+        turnedUp = fading.stopped && volume > fading.level
+    when (volume < level' && not turnedUp) $ setVolume level'
     writeIORef memory Nothing
 
 -- Compares the volume the device names with the one the fade has set. Much

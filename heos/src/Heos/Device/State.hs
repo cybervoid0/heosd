@@ -48,6 +48,7 @@ import Heos.Types (
 import Heos.Url (lookupParam, renderUrlParams)
 import Text.Read (readMaybe)
 import UnliftIO (TChan, TVar, atomically, catch, displayException, handle, modifyTVar', readTChan, readTVarIO, throwIO, try)
+import UnliftIO.Concurrent (threadDelay)
 
 -- | Read everything about the device: its players, sources and
 --   account, and what it is doing now. Signs in with the account of
@@ -94,12 +95,15 @@ getLiveState = do
 
 -- The track that is playing. When the device refuses to name it, or the
 -- library cannot read it, that is logged and gives Nothing: no reason to
--- lose the whole device. Silence is one: the connection may be dead.
+-- lose the whole device. Silence is one: the connection may be dead. A busy
+-- device ("Processing previous command") is asked once more.
 askTrack :: PlayerId -> HeosM (Maybe Track)
 askTrack pid =
-  sendCommand (GetNowPlayingMedia pid) `catch` \case
+  (ask `catch` \case Refused (Just 13) _ -> threadDelay 1_000_000 >> ask; e -> throwIO e) `catch` \case
     NoReply -> throwIO NoReply
     why -> Nothing <$ logMsg Warn ("Cannot read the track that is playing: " <> displayException why)
+ where
+  ask = sendCommand (GetNowPlayingMedia pid)
 
 -- Signs in with the account of the parameters, if one is given. A refusal
 -- is logged and gives Nothing.
