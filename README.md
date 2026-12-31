@@ -1,7 +1,7 @@
 # heosd
 
 A daemon for controlling Denon and Marantz receivers over the
-[HEOS CLI protocol](docs/HEOS_CLI_ProtocolSpecification-Version-1.17.pdf),
+[HEOS CLI protocol](https://rn.dmglobal.com/usmodel/HEOS_CLI_ProtocolSpecification-Version-1.17.pdf),
 written in Haskell. It exposes the receiver as an MCP server, so an AI agent
 can turn it on, pick a source, set the volume and play music.
 
@@ -33,6 +33,54 @@ Requires GHC 9.12 and cabal 3.14 or newer (both available via
 cabal build all
 cabal test all
 ```
+
+## Running
+
+There are two ways to connect an agent.
+
+**The agent starts heosd itself** and talks to it over stdin and stdout:
+
+```sh
+claude mcp add heosd -- /path/to/heosd stdio
+```
+
+For a client with a JSON config:
+
+```json
+{ "mcpServers": { "heosd": { "command": "/path/to/heosd", "args": ["stdio"] } } }
+```
+
+**heosd runs all the time**, and any number of agents connect to it over HTTP:
+
+```sh
+heosd
+claude mcp add --transport http heosd http://localhost:3000/mcp
+```
+
+## Settings
+
+heosd works without any. To change something, create
+`~/.config/heosd/config.yaml`; every line in it is optional:
+
+```yaml
+device:
+  playerName: Kitchen     # the player to control; without it, the first one found
+  address: 192.168.1.20   # skip the search and connect here
+mcp:
+  maxVolume: 30           # the agent cannot set it louder than this
+logLevel: info            # debug, info, warn or error
+```
+
+`playerName` is the name shown in the HEOS app, in any letter case. If no
+player has it, heosd cannot connect, and the agent only hears that the player
+is not reachable. The reason is in the log, together with the right names:
+
+```
+No player named Kichen. Players here: Kitchen, Bedroom
+```
+
+heosd writes its log to stderr. When the agent started it, look in the
+agent's own MCP log.
 
 ## License
 

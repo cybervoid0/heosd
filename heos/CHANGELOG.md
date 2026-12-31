@@ -1,5 +1,48 @@
 # Revision history for heos
 
+## 0.6.0.0 -- unreleased
+
+New:
+
+* `playerName` in `HeosParams`: the player to control, by its name in the
+  HEOS app, in any letter case. `Nothing` takes the first one, as before.
+  When nobody has that name, connecting fails with the new
+  `PlayerNotFound`, which lists the names there are.
+* Power goes to the chosen player, which may be another device than the one
+  the library is connected to.
+* `showQueue` and `getPlaylists` return the whole list. The device gives at
+  most 100 items at a time; the rest used to be missing.
+* `reopenDelay` in `AvrParams`: how long to wait before the control line is
+  tried again.
+
+Changed types:
+
+* `Player`: `lineout` and `serial` are `Maybe`, and `Network` has
+  `UnknownNetwork`. One speaker without a serial number used to make the
+  whole list of players unreadable.
+* `Track`: `albumId` is `Maybe`.
+* `GetQueue` and `GetPlaylists` reply with a `Page`: the items, and how many
+  there are in all. `GetPlaylists` takes a `Range`.
+
+Fixed:
+
+* When the receiver closes the control line (telnet), the HEOS connection
+  stays, and the line opens again by itself. Until then the power actions
+  throw `AvrUnavailable`.
+* Connecting to an address that does not answer gives up after
+  `commandTimeout` instead of the system's minute or more.
+* `fadeOut` could wait forever, and block every later command, when the
+  device did not answer the last one.
+* A source that refuses to list its search criteria no longer keeps the
+  library from connecting.
+* Names come unescaped: `R&B`, not `R%26B`.
+* `GetNowPlayingMedia` gives `Nothing` only when nothing plays; a reply that
+  cannot be read is `Unreadable`.
+* `newLogger` switches its handle to UTF-8, and a line that cannot be
+  written no longer throws.
+* The log no longer shows the account's login. A reply nobody waited for,
+  which may hold it, is quoted in full only at `Debug`.
+
 ## 0.5.0.0 -- 2026-12-31
 
 * Radio from TuneIn: `searchStations` finds stations, `playStation` plays
