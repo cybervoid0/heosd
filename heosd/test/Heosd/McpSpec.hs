@@ -14,13 +14,13 @@ import Data.Aeson.Key qualified as Key
 import Data.Aeson.KeyMap qualified as KM
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
-import Data.IORef (atomicModifyIORef', newIORef, readIORef)
-import Data.List (isPrefixOf)
+import Data.IORef (atomicModifyIORef', newIORef)
+import Data.List (isInfixOf, isPrefixOf)
 import Data.Map qualified as Map
 import Data.Maybe (isJust, isNothing)
 import Data.Text (Text)
 import Data.Text qualified as T
-import Data.Time (addUTCTime, getCurrentTime)
+import Data.Time (UTCTime, addUTCTime, getCurrentTime)
 import Heos.Error (CommandError (..), ConnectionError (..))
 import Heos.FakeAmp (replyingWith, statefulAmp, withAmp)
 import Heos.FakeDevice (commandPath, doing, emptySearch, eventLine, failReply, fixture, replyTo, scripted, sent, withCatalogue, withFakeDevice, withFakeDeviceAfter, withLive, withLiveState)
@@ -33,6 +33,7 @@ import Heos.Types qualified as H (PlayState (..), RepeatMode (..), Track (..))
 import Heosd.Mcp
 import MCP.Server (Content (..), ToolCallHandler, ToolDefinition (..), ToolListHandler, ToolResult (..), anonymousContext)
 import MCP.Server.Derive (deriveToolHandlerWithDescription)
+import System.Timeout (timeout)
 import Test.Hspec
 import Test.QuickCheck (Gen, choose, elements, forAll, listOf1, oneof, (===))
 
@@ -45,7 +46,7 @@ toolsFor timer getDevice = $(deriveToolHandlerWithDescription ''HeosTool 'handle
 -- What the tools are held to in these tests: no louder than 40, no more
 -- than 10 search results.
 limits :: HeosToolSettings
-limits = HeosToolSettings{maxVolume = 40, searchResAmount = 10}
+limits = HeosToolSettings{maxVolume = 40, searchResAmount = 10, timerEndsWithClient = False}
 
 -- The tool definitions as the agent gets them in tools/list.
 listed :: IO [ToolDefinition]
@@ -83,6 +84,11 @@ timerDue :: Int -> Async () -> IO (MVar (Maybe HeosdTimer))
 timerDue seconds thread = do
   now <- getCurrentTime
   newMVar (Just HeosdTimer{thread, endsAt = addUTCTime (fromIntegral seconds) now})
+
+-- A deadline no test should reach. Close enough that a timer which never
+-- succeeds fails its test instead of hanging it.
+soon :: IO UTCTime
+soon = addUTCTime 5 <$> getCurrentTime
 
 -- A timer thread that is still waiting: far longer than a test runs.
 waiting :: IO (Async ())
@@ -826,25 +832,86 @@ spec = describe "Heosd.Mcp" $ do
         let getDevice = do
               n <- atomicModifyIORef' asked (\n -> (n + 1, n))
               if n == 0 then throwIO Unavailable else pure d
-        fadeOutWhenBack spy getDevice 0.01
+        soon >>= \deadline -> fadeOutBy spy getDevice deadline 0.01
       sent cmds `shouldSatisfy` elem ("player/set_play_state", "pid=1&state=stop")
       last (sent cmds) `shouldBe` ("player/set_volume", "pid=1&level=15")
       map fst <$> seen >>= (`shouldBe` [Warn]) . filter (== Warn)
 
     it "does not repeat a command the device refuses" $ do
       let refusing = scripted [("player/set_volume", failReply "player/set_volume" "eid=9&text=Out of range")]
-      withLive refusing (\d -> fadeOutWhenBack mempty (pure d) 0.01) `shouldThrow` (== Refused (Just 9) (Just "Out of range"))
+      withLive refusing (\d -> soon >>= \deadline -> fadeOutBy mempty (pure d) deadline 0.01) `shouldThrow` (== Refused (Just 9) (Just "Out of range"))
 
-    -- The client that started heosd is gone; heosd stays until the music
-    -- has been stopped.
-    it "is waited for before the program ends" $ do
-      finished <- newIORef False
-      thread <- async (threadDelay 100_000 >> atomicModifyIORef' finished (const (True, ())))
-      timerDue 0 thread >>= waitForTimer
-      readIORef finished `shouldReturn` True
+    -- The link drops when the volume is already down to 10. Starting the
+    -- fade over would take 10 for the user's own volume; it was 15.
+    it "puts back the volume from before the fade when the link dropped half way" $ do
+      asked <- newIORef (0 :: Int)
+      let cutOff line
+            | "level=9" `BS.isInfixOf` line = ""
+            | otherwise = replyTo line
+          getDevice d = do
+            n <- atomicModifyIORef' asked (\n -> (n + 1, n))
+            if n == 0 then pure d else withLiveState (\live -> live{D.volume = 10}) d
+      (_, cmds) <- withLive cutOff $ \d -> soon >>= \deadline -> fadeOutBy mempty (getDevice d) deadline 0.01
+      drop (length cmds - 2) (sent cmds) `shouldBe` [("player/set_play_state", "pid=1&state=stop"), ("player/set_volume", "pid=1&level=15")]
 
-    it "keeps nobody waiting when there is none" $
-      noTimer >>= waitForTimer
+    -- The music has stopped, but the command that puts the volume back got
+    -- no answer. "Nothing plays" is then no reason to leave it at 0.
+    it "puts the volume back even when the music has stopped already" $ do
+      asked <- newIORef (0 :: Int)
+      let getDevice d = do
+            n <- atomicModifyIORef' asked (\n -> (n + 1, n))
+            withLiveState (\live -> if n == 0 then live{D.volume = 1} else live{D.volume = 0, D.playState = H.Stop}) d
+          -- The third command, the first "level=1", gets no answer.
+          silentOnce line = if "level=1&SEQUENCE=2" `BS.isInfixOf` line then "" else replyTo line
+      (_, cmds) <- withLive silentOnce $ \d -> soon >>= \deadline -> fadeOutBy mempty (getDevice d) deadline 0.01
+      sent cmds
+        `shouldBe` [ ("player/set_volume", "pid=1&level=0")
+                   , ("player/set_play_state", "pid=1&state=stop")
+                   , ("player/set_volume", "pid=1&level=1")
+                   , ("player/set_play_state", "pid=1&state=stop")
+                   , ("player/set_volume", "pid=1&level=1")
+                   ]
+
+    -- A laptop shut in the evening and opened the next one: somebody is
+    -- listening to music, and the timer of yesterday leaves it alone.
+    it "does nothing when the device comes back too late" $ do
+      (spy, seen) <- capturing
+      (_, cmds) <- withLive replyTo $ \d -> do
+        now <- getCurrentTime
+        fadeOutBy spy (pure d) (addUTCTime (-1) now) 0.01
+      cmds `shouldBe` []
+      map snd <$> seen >>= (`shouldSatisfy` any ("too late" `isInfixOf`))
+
+    it "stops trying once it is too late" $ do
+      now <- getCurrentTime
+      finished <- timeout 5_000_000 $ fadeOutBy mempty (throwIO Unavailable) (addUTCTime 0.5 now) 0.01
+      finished `shouldBe` Just ()
+
+    -- heosd is told to end while the music fades: the volume must not stay
+    -- where the fade happened to be.
+    it "puts the volume back when the program ends in the middle of the fade" $ do
+      (_, cmds) <- withLive replyTo $ \d -> do
+        deadline <- soon
+        timer <- async (fadeOutBy mempty (pure d) deadline 10) >>= timerDue 0
+        threadDelay 200_000
+        stopTimer timer
+        isNothing <$> readMVar timer `shouldReturn` True
+      map fst (sent cmds) `shouldNotContain` ["player/set_play_state"]
+      last (sent cmds) `shouldBe` ("player/set_volume", "pid=1&level=15")
+
+    it "stopping it is fine when there is none" $
+      noTimer >>= stopTimer
+
+    -- Started by the client, heosd ends with it. In the daemon the timer
+    -- does not care who asked.
+    it "says that the app has to stay open only when the timer ends with it" $ do
+      let answer held = do
+            timer <- noTimer
+            (result, _) <- withLive replyTo $ \d -> handleTool mempty held (pure d) timer anonymousContext (HeosSleep 30)
+            stopTimer timer
+            pure (said result)
+      answer limits{timerEndsWithClient = True} >>= (`shouldSatisfy` ("stays open" `T.isInfixOf`))
+      answer limits >>= (`shouldNotSatisfy` ("stays open" `T.isInfixOf`))
 
   -- The device takes repeat and shuffle only in one command, so what the
   -- agent leaves out is filled in from the cache.

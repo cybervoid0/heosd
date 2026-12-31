@@ -81,6 +81,7 @@ getToolSettings cfg =
   HeosToolSettings
     { maxVolume = maybe def.maxVolume getVol (cfg.mcp >>= (.maxVolume))
     , searchResAmount = fromMaybe def.searchResAmount (cfg.mcp >>= (.searchResAmount))
+    , timerEndsWithClient = def.timerEndsWithClient
     }
  where
   def = defaultMcpSettings

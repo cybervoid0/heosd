@@ -292,17 +292,18 @@ deletePlaylist :: Playlist -> DeviceM ()
 deletePlaylist = call . DeletePlaylist playlistSource . (.cid)
 
 -- | Whether the receiver is on. Throws 'AvrUnavailable' when the
---   control line is not open.
+--   control line is not open, and 'AvrLineDropped' when it drops before
+--   the answer.
 getPower :: DeviceM OnOff
 getPower = onAvr (sendAvrCommand GetPower) >>= maybe (throwIO AvrUnavailable) pure
 
 -- | Switch the receiver on. Throws 'AvrUnavailable' when the control line
---   is not open.
+--   is not open, and 'AvrLineDropped' when it drops before the receiver
+--   confirms: it may have switched all the same.
 turnOn :: DeviceM ()
 turnOn = setPower On
 
--- | Switch the receiver to standby. Throws 'AvrUnavailable' when the
---   control line is not open.
+-- | Switch the receiver to standby. Throws the same as 'turnOn'.
 turnOff :: DeviceM ()
 turnOff = setPower Off
 
@@ -358,15 +359,24 @@ readState pick = asks (.state) >>= fmap pick . readTVarIO
 -- The whole of a list the device gives in parts. Takes how to ask for one
 -- part. A queue of 250 tracks is asked for three times: with no range,
 -- then 100 to 199, then 200 to 299. Never asks past the end: the device
--- refuses that.
-allPages :: (Maybe Range -> DeviceM (Page a)) -> DeviceM [a]
-allPages ask = go 0 Nothing
+-- refuses that. When it refuses all the same, the list has got shorter in
+-- the meantime, and what was read is the answer. A part that repeats the
+-- one before it means that the device ignores ranges: that is the end too.
+allPages :: (Eq a) => (Maybe Range -> DeviceM (Page a)) -> DeviceM [a]
+allPages ask = do
+  page <- ask Nothing
+  (page.items <>) <$> after (length page.items) page
  where
-  go have range = do
-    page <- ask range
-    let have' = have + length page.items
-        more = not (null page.items) && have' < page.total
-    (page.items <>) <$> if more then go have' (Just (Range have' (have' + 99))) else pure []
+  after have page
+    | null page.items || have >= page.total = pure []
+    | otherwise = do
+        following <- (Just <$> ask (Just (Range have (have + 99)))) `catch` refused
+        case following of
+          Just page' | page'.items /= page.items -> (page'.items <>) <$> after (have + length page'.items) page'
+          _ -> pure []
+  refused = \case
+    Refused _ _ -> pure Nothing
+    other -> throwIO other
 
 -- Sends a HEOS command and waits for the reply.
 call :: Command a -> DeviceM a

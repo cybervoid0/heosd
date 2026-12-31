@@ -290,6 +290,25 @@ spec = describe "Heos.Operations" $ do
       (items, _) <- withLive emptyAfter (doing showQueue)
       length items `shouldBe` 100
 
+    -- Someone replaced the queue of 250 with a short album between two
+    -- parts: the device refuses the next range. What was read stays.
+    it "showQueue keeps what it has read when the queue got shorter" $ do
+      let shrinking line
+            | "range=" `BS.isInfixOf` line = failReply "player/get_queue" "eid=9&text=Out of range"
+            | otherwise = longQueue 250 line
+      (items, _) <- withLive shrinking (doing showQueue)
+      length items `shouldBe` 100
+
+    it "showQueue still fails when the device refuses the queue itself" $ do
+      let refusing = scripted [("player/get_queue", failReply "player/get_queue" "eid=9&text=Out of range")]
+      withLive refusing (doing showQueue) `shouldThrow` (== Refused (Just 9) (Just "Out of range"))
+
+    -- The specification promises ranges in browse for favourites only: a
+    -- device that ignores them gives the first part again and again.
+    it "showQueue does not repeat a part when the device ignores the range" $ do
+      (items, _) <- withLive (const (longQueue 250 "")) (doing showQueue)
+      length items `shouldBe` 100
+
     it "a queue reply without payload is Unreadable" $
       withLive replyTo (doing showQueue) `shouldThrow` isUnreadable
 

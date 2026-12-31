@@ -3,6 +3,7 @@
 module Server (serve, ServeMode (..)) where
 
 import Control.Concurrent (newMVar)
+import Control.Exception (finally)
 import Heos
 import Heosd.Mcp
 import MCP.Server
@@ -17,14 +18,11 @@ serve :: ServeMode -> AppSettings -> IO ()
 serve mode AppSettings{deviceParams, httpConfig, toolSettings} = do
   timer <- newMVar Nothing
   withSupervised deviceParams $ \getDevice ->
-    let handle = handleTool deviceParams.heos.logger toolSettings getDevice timer
+    let settings = toolSettings{timerEndsWithClient = case mode of Stdio -> True; Http -> False}
+        handle = handleTool deviceParams.heos.logger settings getDevice timer
         handlers = noHandlers{tools = Just $(deriveToolHandlerWithDescription ''HeosTool 'handle descriptions)}
-     in case mode of
-          -- The client may close at night with a sleep timer still running:
-          -- the music would then play till morning.
-          Stdio -> runMcpServerStdio serverInfo handlers >> waitForTimer timer
-          Http ->
-            runMcpServerHttpWithConfig
-              httpConfig
-              serverInfo
-              handlers
+        run = case mode of
+          Stdio -> runMcpServerStdio serverInfo handlers
+          Http -> runMcpServerHttpWithConfig httpConfig serverInfo handlers
+     in -- Ending in the middle of a fade must not leave the volume low.
+        run `finally` stopTimer timer

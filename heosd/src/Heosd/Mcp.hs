@@ -22,8 +22,8 @@ module Heosd.Mcp (
   serverInfo,
   descriptions,
   handleTool,
-  fadeOutWhenBack,
-  waitForTimer,
+  fadeOutBy,
+  stopTimer,
   defaultMcpSettings,
   renderPlayable,
   decodePlayable,
@@ -31,11 +31,12 @@ module Heosd.Mcp (
 
 import Control.Applicative ((<|>))
 import Control.Concurrent (readMVar, threadDelay)
-import Control.Concurrent.Async (Async, waitCatch)
+import Control.Concurrent.Async (Async)
 import Control.Exception (Handler (..), catches, throwIO)
 import Control.Monad (forM_, mfilter, when)
 import Control.Monad.Reader (ReaderT (runReaderT), liftIO)
 import Data.Bool (bool)
+import Data.IORef (newIORef, readIORef, writeIORef)
 import Data.Maybe (catMaybes, fromMaybe, isJust)
 import Data.Text (Text)
 import Data.Text qualified as T
@@ -43,7 +44,7 @@ import Data.Time (NominalDiffTime, UTCTime, addUTCTime, diffUTCTime, getCurrentT
 import Heos.App (runApp)
 import Heos.Device (DeviceEnv, DeviceM)
 import Heos.Error (AvrError (..), CommandError (..), ConnectionError (..))
-import Heos.Logger (Logger (logAt), Severity (Warn), loggedInfo, timed)
+import Heos.Logger (Logger (logAt), Severity (Debug, Warn), loggedInfo, timed)
 import Heos.Operations
 import Heos.Types qualified as H
 import MCP.Server (ClientContext, Content (..), McpServerInfo (..), ToolResult, toolError, toolResult)
@@ -113,6 +114,8 @@ playlistHandle pl name = case (pl, name) of
 data HeosToolSettings = HeosToolSettings
   { maxVolume :: Int
   , searchResAmount :: Int
+  , timerEndsWithClient :: Bool
+  -- ^ The client starts heosd and ends it, and a sleep timer goes with it.
   }
 
 defaultMcpSettings :: HeosToolSettings
@@ -120,6 +123,7 @@ defaultMcpSettings =
   HeosToolSettings
     { maxVolume = 30
     , searchResAmount = 30
+    , timerEndsWithClient = False
     }
 
 -- | Who the server is, and how to use it, in a few lines the agent reads
@@ -182,7 +186,7 @@ descriptions =
 handleTool :: Logger -> HeosToolSettings -> IO DeviceEnv -> MVar (Maybe HeosdTimer) -> ClientContext -> HeosTool -> IO ToolResult
 handleTool logger settings getDevice timerVar _ tool = logging onDevice `catches` failures
  where
-  HeosToolSettings{searchResAmount, maxVolume} = settings
+  HeosToolSettings{searchResAmount, maxVolume, timerEndsWithClient} = settings
   -- Единственный вход в DeviceM: устройство берётся заново на каждый вызов.
   onDevice = getDevice >>= \dev -> runApp dev (run tool)
   -- В лог попадает и неудача getDevice: устройства в этот момент ещё нет,
@@ -274,9 +278,7 @@ handleTool logger settings getDevice timerVar _ tool = logging onDevice `catches
       LT -> pure . toolError $ "Minutes cannot be negative: give a number such as 30, or 0 to cancel the timer."
       -- By providing 0 (minutes), the agent can cancel the currently running timer
       EQ -> do
-        modifyMVar_ timerVar $ \oldMb -> do
-          forM_ oldMb (cancel . (.thread))
-          pure Nothing
+        liftIO $ stopTimer timerVar
         pure . done $ "Sleep timer was disabled."
       -- By providing minutes > 0 the agent cancels the running timer and sets a new one
       GT -> do
@@ -286,14 +288,17 @@ handleTool logger settings getDevice timerVar _ tool = logging onDevice `catches
           -- shut down old timer
           forM_ oldMb (cancel . (.thread))
           -- run new thread
-          thread <- liftIO . async $ handleAny logFailure runThread
+          thread <- liftIO . async $ handleAny logFailure (runThread endsAt)
           -- putting new timer to MVar
           pure $ Just HeosdTimer{thread, endsAt}
-        pure . done $ "Music will fade out and stop in " <> T.show minutes <> " min. Call again with 0 to cancel."
+        pure . done $ "Music will fade out and stop in " <> T.show minutes <> " min. Call again with 0 to cancel." <> sessionNote
        where
-        runThread = do
+        -- The user has to hear it now: once the app is closed, nobody can
+        -- tell them that the music will play till morning.
+        sessionNote = if timerEndsWithClient then " This works only while this app stays open: tell the user not to close it." else ""
+        runThread endsAt = do
           threadDelay (minutes * 60 * 1_000_000)
-          fadeOutWhenBack logger getDevice 30
+          fadeOutBy logger getDevice (addUTCTime timerPatience endsAt) 30
 
         logFailure e = logger.logAt Warn $ "Sleep timer has failed with: " <> displayException e
     HeosPlayMode{repeat = newRepeat, shuffle = newShuffle} -> do
@@ -327,26 +332,56 @@ handleTool logger settings getDevice timerVar _ tool = logging onDevice `catches
           | any (\pl -> pl.name == n) playlists -> pure . toolError $ "A playlist named \"" <> n <> "\" already exists. Choose another name, or delete it first if the user agrees."
           | otherwise -> saveQueueAsPlaylist n >> pure (done ("The queue is saved as \"" <> n <> "\"."))
 
--- | Fade the music out over this time. When there is no connection at that
---   moment, wait for the device to come back and then do it: the user is
---   asleep and will not ask again.
-fadeOutWhenBack :: Logger -> IO DeviceEnv -> NominalDiffTime -> IO ()
-fadeOutWhenBack logger getDevice duration = attempt >>= either (\why -> complain why >> again) pure
- where
-  attempt = (Right <$> (getDevice >>= \dev -> runApp dev (fadeOut duration))) `catches` [Handler lostLink, Handler noReply]
-  lostLink = pure . Left . displayException @ConnectionError
-  -- A link that is gone but not noticed yet looks like this. Any other
-  -- answer would be the same the next time.
-  noReply = \case
-    NoReply -> pure . Left $ displayException NoReply
-    other -> throwIO other
-  again = threadDelay 1_000_000 >> attempt >>= either (const again) pure
-  complain why = logger.logAt Warn $ "Sleep timer: " <> why <> ". Trying until the device is back."
+-- | How late a sleep timer may still stop the music. Past that the user is
+--   not falling asleep any more: a laptop that was shut at 23:00 and opened
+--   the next evening must not silence a party.
+timerPatience :: NominalDiffTime
+timerPatience = 60 * 60
 
--- | Return when no sleep timer is running: at once, or when the one that
---   runs has stopped the music.
-waitForTimer :: MVar (Maybe HeosdTimer) -> IO ()
-waitForTimer timerVar = readMVar timerVar >>= mapM_ (waitCatch . (.thread))
+-- | Fade the music out over the given time and stop it. When there is no
+--   connection at that moment, wait for the device to come back and then do
+--   it: the user is asleep and will not ask again. Past the deadline it
+--   gives up and touches nothing.
+--
+--   A link that drops half way through leaves the volume low. So the volume
+--   is remembered before the fade, and the next attempt stops the music and
+--   puts that volume back.
+fadeOutBy :: Logger -> IO DeviceEnv -> UTCTime -> NominalDiffTime -> IO ()
+fadeOutBy logger getDevice deadline duration = newIORef Nothing >>= go Warn
+ where
+  go severity before =
+    attempt before `catches` [Handler (again . displayException @ConnectionError), Handler noReply]
+   where
+    -- A link that is gone but not noticed yet looks like this. Any other
+    -- answer would be the same the next time.
+    noReply = \case
+      NoReply -> again (displayException NoReply)
+      other -> throwIO other
+    again why = do
+      logger.logAt severity $ "Sleep timer: " <> why <> ". Trying until the device is back."
+      threadDelay 1_000_000
+      inTime (go Debug before)
+
+  attempt before = do
+    dev <- getDevice
+    -- Again, for the device may have been long in coming.
+    inTime $
+      readIORef before >>= \case
+        Just volume -> runApp dev (stop >> setVolume volume)
+        Nothing -> do
+          (state, volume) <- runApp dev ((,) <$> getPlayState <*> getVolume)
+          when (state == H.Play) $ do
+            writeIORef before (Just volume)
+            runApp dev (fadeOut duration)
+
+  inTime act = do
+    now <- getCurrentTime
+    if now <= deadline then act else logger.logAt Warn "Sleep timer: too late to stop the music, giving up."
+
+-- | Stop the sleep timer, if one is set, and wait until it is over: caught
+--   while the music fades, it first puts the volume back.
+stopTimer :: MVar (Maybe HeosdTimer) -> IO ()
+stopTimer timerVar = modifyMVar_ timerVar $ \timer -> Nothing <$ mapM_ (cancel . (.thread)) timer
 
 -- | A line of the radio search, with the id heos_play_radio takes:
 --   "The Jazz Groove [s138946]"
@@ -424,7 +459,8 @@ failures =
       NowhereToSearch -> failed "No signed-in music service on the player can search for that."
   , Handler $ \case
       AvrNoReply -> failed "The device did not answer over telnet. It may still be switching on or off, which takes about 15 seconds: wait and try again. If it keeps happening, it may be off the network."
-      AvrUnavailable -> failed "heosd has no telnet line to the device, so it cannot switch it on or off."
+      AvrUnavailable -> failed "heosd has no telnet line to the device right now, so nothing was sent. It keeps trying to open one: try again in 10 seconds. If that does not help, network control may be switched off in the device's settings."
+      AvrLineDropped -> failed "The telnet line dropped before the device answered. If this was a switch, it may have worked all the same: check with power read in a few seconds, and do not tell the user it failed before that."
   ]
  where
   failed = pure . toolError

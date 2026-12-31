@@ -193,7 +193,7 @@ spec = do
 
     it "fails a command waiting for its answer when the line drops" $ do
       (result, _) <- bounded $ withAmp hangUpOnCommand askPower
-      result `shouldBe` Left AvrUnavailable
+      result `shouldBe` Left AvrLineDropped
 
     -- Events come whether anyone asked or not. With no command waiting
     -- they go nowhere, and the next answer is still the next answer.
@@ -267,4 +267,5 @@ spec = do
   untilGone ask =
     ask >>= \case
       Left AvrNoReply -> untilGone ask
+      Left AvrLineDropped -> untilGone ask
       other -> pure other

@@ -59,8 +59,8 @@ data AvrParams = AvrParams
   -- ^ How long a command may wait for its answer, and the port for
   --   answering a new connection.
   , reopenDelay :: NominalDiffTime
-  -- ^ The pause before a line that dropped, or did not open, is tried
-  --   again.
+  -- ^ The pause before a line that did not open is tried again. A line
+  --   that held longer than this and then dropped is opened again at once.
   , maxLineLength :: Int
   -- ^ The longest line, in bytes, the device may send.
   , logger :: Logger

@@ -270,6 +270,13 @@ spec = do
         `shouldBe` ["sid=" <> BC.pack (show s) | SourceId s <- sids]
       map length (Map.elems catalogue.criteria) `shouldSatisfy` all (== 4)
 
+    -- Silence is not a refusal: the device is still waking up. Stored as
+    -- "cannot be searched", Tidal would be lost until the next reconnect.
+    it "fails when a source does not answer in time, instead of leaving it without search" $ do
+      reply <- startUpReplies
+      let silent line = if commandPath line == "browse/get_search_criteria" then "" else reply line
+      withFakeWith params{commandTimeout = 0.1} silent (\conn _ -> initialize conn) `shouldThrow` (== NoReply)
+
     it "keeps the players the device lists" $ do
       reply <- startUpReplies
       (DeviceState{catalogue}, _) <- withStartUp reply

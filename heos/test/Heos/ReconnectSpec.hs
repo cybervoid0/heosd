@@ -15,10 +15,10 @@ import Data.Text (Text)
 import GHC.Clock (getMonotonicTime)
 import Heos.App (runApp)
 import Heos.Error (AvrError (..), CommandError (..), ConnectionError (..), DiscoveryError (..))
-import Heos.FakeAmp (poweredAmp, replying)
+import Heos.FakeAmp (ampParams, poweredAmp, replying)
 import Heos.FakeDevice (answeringWith, bounded, complaints, failReply, fixture, freePort, holding, loopback, messageReply, playerInfoLine, playersLine)
 import Heos.FakeDevice qualified as Fake
-import Heos.Internal (AvrParams (..), Command (..), DeviceEnv (..), DeviceParams (..), Catalogue (..), DeviceState (..), HeosParams (..), LiveState (..), reconnecting, sendCommand, withSupervised)
+import Heos.Internal (AvrCommand (GetPower), AvrParams (..), Command (..), DeviceEnv (..), DeviceParams (..), Catalogue (..), DeviceState (..), HeosParams (..), LiveState (..), reconnecting, sendAvrCommand, sendCommand, withAvr, withSupervised)
 import Heos.Logger (Logger, Severity (..), capturing)
 import Heos.Operations (getPower, turnOff)
 import Heos.Types (OnOff (..), PlayerId (..))
@@ -42,6 +42,7 @@ import Network.Socket (
   tupleToHostAddress,
  )
 import System.IO.Error (eofErrorType, isEOFError, mkIOError)
+import System.Posix.Resource (Resource (ResourceOpenFiles), ResourceLimit (..), ResourceLimits (..), getResourceLimit, setResourceLimit)
 import Test.Hspec
 
 -- These tests go through real TCP on the loopback interface, because the
@@ -302,6 +303,33 @@ reconnectingSpec = describe "reconnecting" $ do
         power `shouldBe` On
         runs >>= (`shouldBe` 1)
         wait device
+
+  -- A line that had been working is called again at once: ten seconds
+  -- without power would be ten seconds of "cannot switch it off".
+  it "opens a telnet line that had been working again without waiting" $ do
+    seen <- newTVarIO []
+    withAmpThat (\n sock -> if n == 1 then threadDelay 1200000 else replying (poweredAmp On) seen sock) $ \amp -> do
+      power <- bounded . withAvr (Just (ampParams amp){reopenDelay = 1}) loopback $ \line -> do
+        threadDelay 1400000
+        traverse (\l -> try @AvrError (runApp l (sendAvrCommand GetPower))) line
+      power `shouldBe` Just (Right On)
+
+  -- An amplifier that hangs up on every call is not called in a tight loop.
+  it "waits before it calls again an amplifier that hangs up at once" $ do
+    calls <- newTVarIO (0 :: Int)
+    withAmpThat (\_ _ -> atomically (modifyTVar' calls (+ 1))) $ \amp -> do
+      _ <- bounded . withAvr (Just (ampParams amp){reopenDelay = 0.2}) loopback $ \_ -> threadDelay 500000
+      readTVarIO calls >>= (`shouldSatisfy` (<= 3))
+
+  -- Out of file descriptors for a moment: that costs power, not the music.
+  it "survives a telnet socket that cannot be created" $ do
+    port <- freePort
+    limits <- getResourceLimit ResourceOpenFiles
+    let noFiles = setResourceLimit ResourceOpenFiles limits{softLimit = ResourceLimit 0}
+        restored = setResourceLimit ResourceOpenFiles limits
+    done <- bounded . withAvr (Just (ampParams port){reopenDelay = 0.02}) loopback $ \_ ->
+      (noFiles >> threadDelay 200000 >> pure True) `finally` restored
+    done `shouldBe` True
 
   -- Connected to the bedroom, told to use the kitchen: power is the
   -- kitchen's. Both are this computer: the bedroom is reached as 0.0.0.0,

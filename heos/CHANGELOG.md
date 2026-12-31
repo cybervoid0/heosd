@@ -28,7 +28,8 @@ Fixed:
 
 * When the receiver closes the control line (telnet), the HEOS connection
   stays, and the line opens again by itself. Until then the power actions
-  throw `AvrUnavailable`.
+  throw `AvrUnavailable`; when the line drops after a command went out, they
+  throw the new `AvrLineDropped`, since the receiver may have carried it out.
 * Connecting to an address that does not answer gives up after
   `commandTimeout` instead of the system's minute or more.
 * `fadeOut` could wait forever, and block every later command, when the

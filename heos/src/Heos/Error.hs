@@ -87,10 +87,14 @@ instance Exception CommandError where
 data AvrError
   = -- | No answer came within 'Heos.Device.requestTimeout'.
     AvrNoReply
-  | -- | The control line is not open.
+  | -- | The control line is not open. Nothing was sent.
     AvrUnavailable
+  | -- | The control line dropped after the command went out and before the
+    --   answer came. The receiver may have carried it out.
+    AvrLineDropped
   deriving (Show, Eq)
 
 instance Exception AvrError where
   displayException AvrNoReply = "Heos device did not answer via AVR in time"
   displayException AvrUnavailable = "Heos device is not reachable over AVR"
+  displayException AvrLineDropped = "The AVR line dropped before the Heos device answered"
