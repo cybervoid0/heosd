@@ -12,11 +12,12 @@ import Heos.App (runApp)
 import Heos.Error (AvrError (..), ConnectionError (..))
 import Heos.FakeAmp (Script, ampParams, poweredAmp, replying, replyingWith, statefulAmp, withAmp, withAmpLoggingTo)
 import Heos.FakeDevice (bounded, commandPath, complaints, doing, freePort, holding, loopback, replyTo, withFakeDevice)
-import Heos.Internal (AvrCommand (..), AvrEnv, AvrParams (..), AvrResponse (..), decodeAvrLine, renderAvrCommand, withAvr)
+import Heos.Internal (AvrCommand (..), AvrEnv, AvrParams (..), AvrResponse (..), decodeAvrLine, parseAddress, renderAvrCommand, withAvr)
 import Heos.Internal qualified as Avr
 import Heos.Logger (Logger, Severity (..), capturing)
 import Heos.Operations (getPower, play, playAll, turnOff)
 import Heos.Types (ContainerId (..), OnOff (..), Playable (..), SourceId (..))
+import Network.Socket (tupleToHostAddress)
 import Network.Socket.ByteString (recv, sendAll)
 import Test.Hspec
 
@@ -231,6 +232,14 @@ spec = do
         fst <$> withFakeDevice (Just conn) replyTo (doing (turnOff >> getPower))
       power `shouldBe` Off
       sent `shouldBe` ["PWSTANDBY", "PW?"]
+
+  -- The device sends the address of a player as text.
+  describe "parseAddress" $ do
+    it "reads an address" $
+      parseAddress "192.168.1.20" `shouldBe` Just (tupleToHostAddress (192, 168, 1, 20))
+
+    it "refuses what is not one" $
+      map parseAddress ["", "kitchen", "192.168.1", "300.1.1.1"] `shouldBe` replicate 4 Nothing
 
   -- Playing switches the amplifier on first: left alone, the player wakes
   -- it only some five seconds after the play command. The telnet line is

@@ -16,6 +16,7 @@ module Heos.Connection.Heos (
   sendCommand,
   sendEventCommand,
   subscribe,
+  getPlayer,
   getPlayerId,
 
   -- * A connection over sockets that are already open
@@ -134,9 +135,14 @@ sendOn sock cmd = do
 subscribe :: HeosM (U.TChan HeosEvent)
 subscribe = asks (.state.events) >>= liftIO . U.atomically . U.dupTChan
 
+-- | The player the commands go to, as the device described it when the
+--   connection opened: its name, id and address.
+getPlayer :: HeosM Player
+getPlayer = asks (.state.player) >>= U.readMVar
+
 -- | The id of the player the commands go to.
 getPlayerId :: HeosM PlayerId
-getPlayerId = asks (.state.pid) >>= U.readMVar
+getPlayerId = (.pid) <$> getPlayer
 
 -- | An environment over two sockets that are already connected. The
 --   player is not known until 'savePlayer' has run.
@@ -146,8 +152,8 @@ newEnv params sockets = do
   waiting <- newTVarIO Map.empty
   nextSeq <- newTVarIO 0
   sendLock <- newMVar ()
-  pid <- newEmptyMVar
-  let state = HeosState{events, waiting, nextSeq, sendLock, pid}
+  player <- newEmptyMVar
+  let state = HeosState{events, waiting, nextSeq, sendLock, player}
   pure HeosEnv{sockets, params, state}
 
 -- | Run an action while the connection is being read and kept alive.
@@ -192,7 +198,7 @@ savePlayer = do
   when (isNothing playerName && length players > 1) . logMsg Warn $
     let names = T.unpack . T.intercalate ", " . map (.name) $ players
      in "Several players, taking " <> T.unpack player.name <> ". To choose another, set playerName. Players here: " <> names
-  asks (.state.pid) >>= \cell -> U.putMVar cell player.pid
+  asks (.state.player) >>= \cell -> U.putMVar cell player
 
 -- Runs them all; the first to end or fail stops the rest.
 together :: [HeosM Void] -> HeosM Void

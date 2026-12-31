@@ -12,6 +12,7 @@ module Heos.Connection.Avr (
   withAvr,
   sendAvrCommand,
   answerOf,
+  parseAddress,
 ) where
 
 import Control.Concurrent qualified as CC
@@ -20,6 +21,9 @@ import Control.Concurrent.STM qualified as STM
 import Control.Exception qualified as Ex
 import Control.Monad.Reader (ask, asks)
 import Data.ByteString (ByteString)
+import Data.IP (IPv4, toHostAddress)
+import Data.Text (Text)
+import Data.Text qualified as T
 import Data.Void (Void, absurd)
 import Heos.App (runApp)
 import Heos.Command.Avr (AvrCommand (..), renderAvrCommand)
@@ -32,6 +36,7 @@ import Heos.Logger (HasLogger (..), Logger (..), Severity (..), loggedDebug)
 import Heos.Time (toMicros)
 import Network.Socket qualified as S
 import Network.Socket.ByteString qualified as BS
+import Text.Read (readMaybe)
 import UnliftIO qualified as U
 
 -- What ends a line on the control line.
@@ -103,3 +108,8 @@ answerOf GetPower (PowerStatus pw) = Just pw
 answerOf (SetPower expected) (PowerStatus actual)
   | expected == actual = Just ()
 answerOf _ _ = Nothing
+
+-- | An address out of its text. @"192.168.1.20"@ gives the address a
+--   socket can connect to; @"kitchen"@ and @"300.1.1.1"@ give 'Nothing'.
+parseAddress :: Text -> Maybe S.HostAddress
+parseAddress = fmap toHostAddress . readMaybe @IPv4 . T.unpack

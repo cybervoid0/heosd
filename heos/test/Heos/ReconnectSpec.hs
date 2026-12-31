@@ -7,17 +7,21 @@ import Control.Exception (ErrorCall (..), IOException, bracket, finally, throwIO
 import Control.Monad (forever, void, when)
 import Control.Retry (constantDelay, exponentialBackoff)
 import Data.ByteString (ByteString)
+import Data.ByteString qualified as BS
+import Data.ByteString.Char8 qualified as BC
 import Data.List (isInfixOf, isPrefixOf)
 import Data.Maybe (isJust)
+import Data.Text (Text)
 import GHC.Clock (getMonotonicTime)
 import Heos.App (runApp)
 import Heos.Error (CommandError (..), ConnectionError (..), DiscoveryError (..))
+import Heos.FakeAmp (poweredAmp, replying)
 import Heos.FakeDevice (answeringWith, bounded, complaints, failReply, fixture, freePort, holding, loopback, messageReply, playerInfoLine, playersLine)
 import Heos.FakeDevice qualified as Fake
 import Heos.Internal (AvrParams (..), Command (..), DeviceEnv (..), DeviceParams (..), DeviceState (..), HeosParams (..), LiveState (..), reconnecting, sendCommand, withSupervised)
 import Heos.Logger (Logger, Severity (..), capturing)
-
-import Heos.Types (PlayerId (..))
+import Heos.Operations (turnOff)
+import Heos.Types (OnOff (..), PlayerId (..))
 import Network.Socket (
   Family (AF_INET),
   HostAddress,
@@ -35,6 +39,7 @@ import Network.Socket (
   listen,
   setSocketOption,
   socket,
+  tupleToHostAddress,
  )
 import System.IO.Error (eofErrorType, isEOFError, mkIOError)
 import Test.Hspec
@@ -199,6 +204,29 @@ loggingTo spy = withHeos (\h -> h{logger = spy, heartbeatDelay = h.heartbeatDela
 reports :: [(Severity, String)] -> [String]
 reports entries = [msg | (sev, msg) <- entries, sev >= Info]
 
+-- Connects to 0.0.0.0, a device that lists these players (name, address),
+-- and switches the power off. Returns what the telnet side logged and the
+-- lines the amplifier received.
+powerWith :: Maybe Text -> [(ByteString, ByteString)] -> IO (String, [ByteString])
+powerWith playerName players = do
+  (spy, entries) <- capturing
+  seen <- newTVarIO []
+  withAmpThat (const (replying (poweredAmp On) seen)) $ \amp ->
+    withDeviceOn defaultPort $ \port srv -> do
+      reply <- deviceThat [("player/get_players", listed)]
+      device <- async (serveWith reply srv)
+      let params =
+            DeviceParams
+              { heos = (heosParamsFor port){playerName}
+              , avr = Just AvrParams{port = amp, requestTimeout = 0.2, maxLineLength = 1024, chunkLength = 256, logger = spy}
+              }
+      bounded $ reconnecting params (pure (tupleToHostAddress (0, 0, 0, 0))) (`runApp` turnOff)
+      wait device
+  (,) . unlines . map snd <$> entries <*> (reverse <$> readTVarIO seen)
+ where
+  listed = "{\"heos\": {\"command\": \"player/get_players\", \"result\": \"success\", \"message\": \"\"}, \"payload\": [" <> BS.intercalate ", " (zipWith player [1 :: Int ..] players) <> "]}\r\n"
+  player n (name, ip) = "{\"name\": \"" <> name <> "\", \"pid\": " <> BC.pack (show n) <> ", \"model\": \"HEOS 1\", \"version\": \"3.139.173\", \"ip\": \"" <> ip <> "\", \"network\": \"wifi\", \"lineout\": 0, \"serial\": \"ABCD012345678\"}"
+
 spec :: Spec
 spec = reconnectingSpec >> supervisedSpec
 
@@ -272,6 +300,19 @@ reconnectingSpec = describe "reconnecting" $ do
           pure n
         result `shouldBe` 2
         wait device
+
+  -- Connected to the bedroom, told to use the kitchen: power is the
+  -- kitchen's. Both are this computer: the bedroom is reached as 0.0.0.0,
+  -- the kitchen is 127.0.0.1, and the log tells which one was called.
+  it "sends power to the chosen player, not to the device it is connected to" $ do
+    (called, seen) <- powerWith (Just "Kitchen") [("Bedroom", "0.0.0.0"), ("Kitchen", "127.0.0.1")]
+    called `shouldSatisfy` isInfixOf "connected to 127.0.0.1:"
+    seen `shouldBe` ["PWSTANDBY"]
+
+  it "sends power to the device it is connected to when the player's address is unreadable" $ do
+    (called, seen) <- powerWith Nothing [("Bedroom", "")]
+    called `shouldSatisfy` isInfixOf "connected to 0.0.0.0:"
+    seen `shouldBe` ["PWSTANDBY"]
 
   -- Stage 34a: the telnet port refuses, HEOS is fine. The link comes up
   -- without the telnet line instead of failing as a whole: the action

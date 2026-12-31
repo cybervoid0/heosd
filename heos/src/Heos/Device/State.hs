@@ -19,26 +19,24 @@ module Heos.Device.State (
 
 import Control.Monad (forM, forever)
 import Control.Monad.Reader (asks)
-import Data.List (find)
 import Data.Map.Strict (fromList)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (isJust)
 import Data.Text (unpack)
 import Data.Void (Void)
 import Heos.Command.Heos (Command (..))
-import Heos.Connection.Heos (getPlayerId, sendCommand, sendEventCommand)
+import Heos.Connection.Heos (getPlayer, getPlayerId, sendCommand, sendEventCommand)
 import Heos.Connection.Heos.Types (HeosEnv (..), HeosM)
 import Heos.Device.Parameters (HeosParams (..))
 import Heos.Device.Types (Catalogue (..), DeviceState (..), LiveState (..))
 import Heos.Envelope.Heos (HeosEvent (..), eventPid)
-import Heos.Error (CommandError (..), ConnectionError (..))
+import Heos.Error (CommandError (..))
 import Heos.Logger (Severity (..), logMsg)
 import Heos.ToParam (fromParam)
 import Heos.Types (
   Account (..),
   MusicSource (..),
   OnOff (..),
-  Player (..),
   SearchCriteriaId,
   SearchKind,
   SourceId,
@@ -64,8 +62,7 @@ getCatalogue :: HeosM Catalogue
 getCatalogue = do
   account <- sendCommand AccountCheck >>= maybe signIn (pure . Just)
   players <- sendCommand GetPlayers
-  pid <- getPlayerId
-  player <- maybe (throwIO NoPlayers) pure $ find ((== pid) . (.pid)) players
+  player <- getPlayer
   sources <- sendCommand GetMusicSources
   criteria <- fromList <$> forM sources (\ms -> (ms.sid,) <$> sendCommand (GetSearchCriteria ms.sid))
   pure Catalogue{sources, players, criteria, account, player}

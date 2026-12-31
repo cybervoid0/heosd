@@ -25,7 +25,7 @@ import Heos.Device.Parameters (HeosParams (..))
 import Heos.Envelope.Heos (Envelope, HeosEvent)
 import Heos.Error (ConnectionError)
 import Heos.Logger (HasLogger (..))
-import Heos.Types.Player (PlayerId)
+import Heos.Types.Player (Player)
 import Network.Socket (HostAddress, Socket)
 
 -- | What a waiting command receives: its reply, or the news that the
@@ -60,7 +60,7 @@ data HeosState = HeosState
   -- ^ The sequence number of the next command.
   , sendLock :: MVar ()
   -- ^ Held while a command waits for its reply: one at a time.
-  , pid :: MVar PlayerId
+  , player :: MVar Player
   -- ^ The player the commands go to.
   }
 

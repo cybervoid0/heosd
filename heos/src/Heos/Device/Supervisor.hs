@@ -26,11 +26,12 @@ import Data.Bool (bool)
 import Data.Functor ((<&>))
 import Data.IORef (IORef, newIORef, readIORef)
 import Data.List.NonEmpty qualified as NE
+import Data.Maybe (fromMaybe)
 import Data.Text qualified as T
 import Data.Void (absurd)
 import Heos.App (runApp)
-import Heos.Connection.Avr (withAvr)
-import Heos.Connection.Heos (subscribe, withConnection)
+import Heos.Connection.Avr (parseAddress, withAvr)
+import Heos.Connection.Heos (getPlayer, subscribe, withConnection)
 import Heos.Connection.Heos.Types (HeosEnv (..), HeosM, HeosSockets (..))
 import Heos.Device.Parameters (DeviceParams (..), HeosParams (..))
 import Heos.Device.State (eventTracker, initialize)
@@ -123,11 +124,15 @@ reconnecting params findAddr act = go
         ]
 
 -- On an open connection: opens the control line, reads the state, keeps
--- it current, and runs the action.
+-- it current, and runs the action. The control line goes to the chosen
+-- player, which may be another device than the one we are connected to:
+-- connected to the bedroom, told to use the kitchen, power is the kitchen's.
 deviceInit :: DeviceParams -> IORef Bool -> (DeviceEnv -> IO a) -> HeosM a
 deviceInit params established act = do
   heos <- ask
-  liftIO . withAvr params.avr heos.sockets.address $ \avrEnv -> runApp heos $ do
+  player <- getPlayer
+  let avrAddress = fromMaybe heos.sockets.address (parseAddress player.ip)
+  liftIO . withAvr params.avr avrAddress $ \avrEnv -> runApp heos $ do
     chan <- subscribe
     state <- initialize >>= newTVarIO
     queueLock <- newMVar ()

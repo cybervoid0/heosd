@@ -51,7 +51,7 @@ import Data.Maybe (fromMaybe)
 import Heos.App (runApp)
 import Heos.Internal (AvrEnv, Catalogue (..), DeviceEnv (..), DeviceM, DeviceState (..), Envelope, HeosEnv (..), HeosParams (..), HeosSockets (..), HeosState (..), LiveState (..), decodePayload, emptyPending, feedChunk, newEnv, serving)
 import Heos.Logger (Severity (..))
-import Heos.Types (OnOff (..), PlayState (..), PlayerId (..), RepeatMode (..), SourceId (..))
+import Heos.Types (Network (..), OnOff (..), PlayState (..), Player (..), PlayerId (..), RepeatMode (..), SourceId (..))
 import Network.Socket (
   Family (AF_INET, AF_UNIX),
   HostAddress,
@@ -122,10 +122,11 @@ failReply :: ByteString -> ByteString -> ByteString
 failReply path msg =
   "{\"heos\": {\"command\": \"" <> path <> "\", \"result\": \"fail\", \"message\": \"" <> msg <> "\"}}\r\n"
 
--- | The one player of the fake device, pid 1, as the device spells it.
+-- | The one player of the fake device, pid 1, as the device spells it. Its
+--   address is the loopback one, where the fake amplifier listens.
 playerJson :: ByteString
 playerJson =
-  "{\"name\": \"Marantz MODEL 60n\", \"pid\": 1, \"model\": \"Marantz MODEL 60n\", \"version\": \"3.139.173\", \"ip\": \"192.168.1.241\", \"network\": \"wifi\", \"lineout\": 0, \"serial\": \"ABCD012345678\"}"
+  "{\"name\": \"Marantz MODEL 60n\", \"pid\": 1, \"model\": \"Marantz MODEL 60n\", \"version\": \"3.139.173\", \"ip\": \"127.0.0.1\", \"network\": \"wifi\", \"lineout\": 0, \"serial\": \"ABCD012345678\"}"
 
 -- | A get_players reply with one player, pid 1: what 'withConnection' needs
 --   to find its player. Fits any test that sends its commands to pid 1.
@@ -170,7 +171,9 @@ connected params sockets act = do
 --   about finding it: @connectedAs (PlayerId 1) params sockets act@.
 connectedAs :: PlayerId -> HeosParams -> HeosSockets -> (HeosEnv -> IO a) -> IO a
 connectedAs pid params sockets act =
-  connected params sockets $ \env -> putMVar env.state.pid pid >> act env
+  connected params sockets $ \env -> putMVar env.state.player player >> act env
+ where
+  player = Player{name = "Marantz MODEL 60n", pid, model = "Marantz MODEL 60n", version = "3.139.173", ip = "127.0.0.1", network = WiFi, lineout = 0, serial = "ABCD012345678"}
 
 -- | The operations run in 'DeviceM'; the fakes hand out the device itself.
 --   This runs operations on it: @withLive replyTo (doing (setVolume 7))@.
