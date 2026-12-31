@@ -79,6 +79,11 @@ spec = do
       p <- decodeText @Player "{\"name\": \"Rock %26 Roll\", \"pid\": 1, \"model\": \"HEOS 1\", \"version\": \"1.0\", \"ip\": \"192.168.1.20\", \"network\": \"unknown\"}"
       (p.name, p.network, p.lineout, p.serial) `shouldBe` ("Rock & Roll", UnknownNetwork, Nothing, Nothing)
 
+    -- The example of a get_players reply in the specification has no address.
+    it "decodes a player without an address and a network" $ do
+      p <- decodeText @Player "{\"name\": \"Kitchen\", \"pid\": 1, \"model\": \"HEOS 1\", \"version\": \"1.0\"}"
+      (p.ip, p.network) `shouldBe` (Nothing, UnknownNetwork)
+
     it "takes a network it does not know for an unknown one" $
       decodeText @Network "\"carrier pigeon\"" `shouldReturn` UnknownNetwork
 

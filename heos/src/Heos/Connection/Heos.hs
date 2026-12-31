@@ -36,7 +36,7 @@ import Data.Foldable (asum)
 import Data.List (find)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
-import Data.Maybe (fromMaybe, isNothing)
+import Data.Maybe (fromMaybe, isJust, isNothing)
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Time (NominalDiffTime)
@@ -67,7 +67,7 @@ import Heos.Logger (Severity (..), logMsg, loggedDebug, loggedInfo)
 import Heos.Time (toMicros)
 import Heos.Types (Player (..), PlayerId)
 import Heos.Url (decodeQuery, lookupParam)
-import Network.Socket (Family (..), HostAddress, SockAddr (..), Socket, SocketType (..), close, connect, defaultProtocol, socket)
+import Network.Socket (Family (..), HostAddress, SockAddr (..), Socket, ShutdownCmd (..), SocketType (..), close, connect, defaultProtocol, shutdown, socket)
 import Network.Socket.ByteString (sendAll)
 import Text.Read (readMaybe)
 import UnliftIO qualified as U
@@ -121,7 +121,7 @@ sendEventCommand cmd = loggedInfo (show cmd) $ asks (.sockets.events) >>= (`send
 -- Sends a command on the given socket and waits for its reply.
 sendOn :: Socket -> Command a -> HeosM a
 sendOn sock cmd = do
-  HeosEnv{state, params} <- ask
+  HeosEnv{state} <- ask
   U.withMVar state.sendLock $ \_ -> do
     seqNo <- U.atomically $ U.readTVar state.nextSeq <* U.modifyTVar' state.nextSeq (+ 1)
     box <- U.newEmptyTMVarIO
@@ -129,11 +129,22 @@ sendOn sock cmd = do
         register = U.atomically $ U.modifyTVar' state.waiting (Map.insert seqNo waiting)
         forget = U.atomically $ U.modifyTVar' state.waiting (Map.delete seqNo)
     U.bracket_ register forget $ do
-      U.handle (\(_ :: U.IOException) -> U.throwIO ConnectionLost) $ liftIO (sendAll sock (renderCommand seqNo cmd))
-      env <- U.timeout (toMicros params.commandTimeout) (U.atomically $ U.takeTMVar box) >>= maybe (U.throwIO NoReply) (either U.throwIO pure)
-      case (env.heos.result, env.heos.message) of
-        (Just Fail, mbMsg) -> U.throwIO (findError (fromMaybe "" mbMsg))
-        _ -> either U.throwIO pure $ decodeReply env cmd
+      sending (renderCommand seqNo cmd)
+      env <- inTime (U.atomically $ U.takeTMVar box) >>= maybe (U.throwIO NoReply) (either U.throwIO pure)
+      -- A reply that names an error is one, even without a result.
+      let message = fromMaybe "" env.heos.message
+          failed = env.heos.result == Just Fail || isNothing env.heos.result && isJust (lookupParam "eid" (decodeQuery message))
+      if failed then U.throwIO (findError message) else either U.throwIO pure $ decodeReply env cmd
+ where
+  inTime act = asks (.params.commandTimeout) >>= \limit -> U.timeout (toMicros limit) act
+  -- A device that has stopped reading leaves a command half sent. Nothing
+  -- can follow it on this socket, so the socket is closed: the reader sees
+  -- that, and the connection is made anew.
+  sending bytes =
+    U.handle (\(_ :: U.IOException) -> U.throwIO ConnectionLost) $
+      inTime (liftIO (sendAll sock bytes)) >>= \case
+        Just () -> pure ()
+        Nothing -> liftIO (shutdown sock ShutdownBoth) >> U.throwIO ConnectionLost
 
 -- | A channel with every event the device sends from now on. Keep
 --   reading it for as long as you hold it: unread events pile up in

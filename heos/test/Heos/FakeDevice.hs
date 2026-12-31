@@ -14,6 +14,7 @@ module Heos.FakeDevice (
   fixture,
   commandPath,
   commandQuery,
+  levelOf,
   withFakeDevice,
   withFakeDeviceAfter,
   connected,
@@ -37,7 +38,7 @@ module Heos.FakeDevice (
 
 import Control.Concurrent (newMVar, putMVar)
 import Control.Concurrent.Async (withAsync)
-import Control.Concurrent.STM (atomically, modifyTVar', newTVarIO, readTVarIO)
+import Control.Concurrent.STM (atomically, modifyTVar', newTVarIO, readTVar, readTVarIO)
 import Control.Exception (bracket, throwIO)
 import Control.Monad (forM_, unless, void, when)
 import Control.Monad.IO.Class (liftIO)
@@ -46,8 +47,9 @@ import Data.Aeson (FromJSON, eitherDecodeFileStrict)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
 import Data.ByteString.Char8 qualified as BC
+import Data.Char (toLower)
 import Data.Map.Strict qualified as Map
-import Data.Maybe (fromMaybe)
+import Data.Maybe (fromMaybe, listToMaybe)
 import Heos.App (runApp)
 import Heos.Internal (AvrEnv, Catalogue (..), DeviceEnv (..), DeviceM, DeviceState (..), Envelope, HeosEnv (..), HeosParams (..), HeosSockets (..), HeosState (..), LiveState (..), decodePayload, emptyPending, feedChunk, newEnv, serving)
 import Heos.Logger (Severity (..))
@@ -84,11 +86,11 @@ answering = answeringWith replyTo
 -- | 'answering' with the reply chosen by the test: the function gets the
 --   command line and returns the whole reply line, "\r\n" included.
 answeringWith :: (ByteString -> ByteString) -> (ByteString -> IO ()) -> Socket -> IO ()
-answeringWith reply record = answeringThen reply record (const (pure ()))
+answeringWith reply record = answeringThen (pure . reply) record (const (pure ()))
 
 -- 'answeringWith', and after each reply went out the last callback runs
 -- with the command line: the place for what the device does next.
-answeringThen :: (ByteString -> ByteString) -> (ByteString -> IO ()) -> (ByteString -> IO ()) -> Socket -> IO ()
+answeringThen :: (ByteString -> IO ByteString) -> (ByteString -> IO ()) -> (ByteString -> IO ()) -> Socket -> IO ()
 answeringThen reply record after sock = go emptyPending
  where
   go pending = do
@@ -97,7 +99,7 @@ answeringThen reply record after sock = go emptyPending
       let (complete, pending') = feedChunk lineEnd pending chunk
       forM_ complete $ \line -> do
         record line
-        sendAll sock (reply line)
+        reply line >>= sendAll sock
         after line
       go pending'
 
@@ -152,6 +154,12 @@ commandPath = fst . splitUrl
 commandQuery :: ByteString -> ByteString
 commandQuery = snd . splitUrl
 
+-- | "heos://player/set_volume?pid=1&level=10&SEQUENCE=3" -> Just 10
+levelOf :: ByteString -> Maybe Int
+levelOf line
+  | commandPath line == "player/set_volume" = fst <$> BC.readInt (BS.drop 6 (snd (BS.breakSubstring "level=" line)))
+  | otherwise = Nothing
+
 splitUrl :: ByteString -> (ByteString, ByteString)
 splitUrl line = (path, BS.drop 1 rest)
  where
@@ -173,7 +181,7 @@ connectedAs :: PlayerId -> HeosParams -> HeosSockets -> (HeosEnv -> IO a) -> IO 
 connectedAs pid params sockets act =
   connected params sockets $ \env -> putMVar env.state.player player >> act env
  where
-  player = Player{name = "Marantz MODEL 60n", pid, model = "Marantz MODEL 60n", version = "3.139.173", ip = "127.0.0.1", network = WiFi, lineout = Just 0, serial = Just "ABCD012345678"}
+  player = Player{name = "Marantz MODEL 60n", pid, model = "Marantz MODEL 60n", version = "3.139.173", ip = Just "127.0.0.1", network = WiFi, lineout = Just 0, serial = Just "ABCD012345678"}
 
 -- | The operations run in 'DeviceM'; the fakes hand out the device itself.
 --   This runs operations on it: @withLive replyTo (doing (setVolume 7))@.
@@ -220,7 +228,7 @@ withFakeDeviceAfter after avr reply act =
       queueLock <- newMVar ()
       let record line = atomically (modifyTVar' seen (line :))
       withAsync (answering (const (pure ())) devEvents) $ \_ ->
-        withAsync (answeringThen reply record (after (sendAll devEvents)) devCommands) $ \_ -> do
+        withAsync (answeringThen (replyFrom state) record (after (sendAll devEvents)) devCommands) $ \_ -> do
           let sockets = HeosSockets loopback ourEvents ourCommands
           result <- connectedAs (PlayerId 1) params sockets $ \heos ->
             act DeviceEnv{heos, avr, state, queueLock}
@@ -228,6 +236,25 @@ withFakeDeviceAfter after avr reply act =
           pure (result, commands)
  where
   withPair = bracket (socketPair AF_UNIX Stream 0) (\(a, b) -> close a >> close b)
+  -- The volume and the play state are the device's own: a command changes
+  -- them, a question is answered with them. As if the event about each
+  -- change came at once, the tracked state is the same. What the test
+  -- scripts itself goes out as it is.
+  replyFrom state line
+    | reply line /= replyTo line = pure (reply line)
+    | otherwise = do
+        let told = lookup (commandPath line) changes >>= ($ line)
+        live <- atomically $ do
+          forM_ told $ \change -> modifyTVar' state (\s -> s{live = change s.live})
+          (.live) <$> readTVar state
+        pure $ case commandPath line of
+          "player/get_volume" -> messageReply "player/get_volume" (commandQuery line <> "&level=" <> BC.pack (show live.volume))
+          "player/get_play_state" -> messageReply "player/get_play_state" (commandQuery line <> "&state=" <> BC.map toLower (BC.pack (show live.playState)))
+          _ -> reply line
+  changes =
+    [ ("player/set_volume", fmap (\n live -> live{volume = n}) . levelOf)
+    , ("player/set_play_state", \line -> listToMaybe [\live -> live{playState = p} | p <- [minBound ..], ("state=" <> BC.map toLower (BC.pack (show p))) `BS.isInfixOf` line])
+    ]
   params = HeosParams{playerName = Nothing, commandTimeout = 1, heartbeatDelay = 3600, maxLineLength = 64 * 1024, port = 1255, retryPolicy = constantDelay 10000, account = Nothing, address = Nothing, logger = mempty}
 
 -- | The live state as the tracker left it in 'withFakeDevice'.

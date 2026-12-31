@@ -178,7 +178,7 @@ catalogueWith sources criteria = Catalogue{player = somePlayer, players = [], so
 
 -- 'searchable' does not look at the player; the catalogue just needs one.
 somePlayer :: Player
-somePlayer = Player{name = "Amp", pid = PlayerId 1, model = "Amp", version = "1", ip = "127.0.0.1", network = Wired, lineout = Nothing, serial = Nothing}
+somePlayer = Player{name = "Amp", pid = PlayerId 1, model = "Amp", version = "1", ip = Just "127.0.0.1", network = Wired, lineout = Nothing, serial = Nothing}
 
 source :: Text -> Int -> Bool -> Maybe Text -> MusicSource
 source name n available serviceUsername =

@@ -19,7 +19,7 @@ import Heos.FakeDevice (answering, answeringWith, commandPath, complaints, conne
 import Heos.Internal (Command (..), HeosEnv (..), HeosEvent (..), HeosParams (..), HeosSockets (..), HeosState (..), Waiting (..), decodeQuery, findBox, getPlayerId, readLines, savePlayer)
 import Heos.Internal qualified as Heos
 import Heos.Logger (Severity (..), capturing)
-import Heos.Types (Player (..), PlayerId (..))
+import Heos.Types (ContainerId (..), Player (..), PlayerId (..), SourceId (..))
 import Network.Socket (Family (AF_UNIX), Socket, SocketType (Stream), close, socketPair)
 import Network.Socket.ByteString (recv, sendAll)
 import System.Timeout (timeout)
@@ -327,6 +327,20 @@ spec = do
         run ours $ \conn ->
           exchange conn theirs HeartBeat (const (pure ())) [failedMuteLine]
             `shouldThrow` (== Refused Nothing Nothing)
+
+    it "a reply that names an error is a failure even without a result" $
+      withSocketPair $ \(ours, theirs) ->
+        run ours $ \conn ->
+          exchange conn theirs HeartBeat (const (pure ())) ["{\"heos\": {\"command\": \"system/heart_beat\", \"message\": \"eid=9&text=Out of range\"}}\r\n"]
+            `shouldThrow` (== Refused (Just 9) (Just "Out of range"))
+
+    -- The device keeps the connection but has stopped reading, and what we
+    -- send no longer fits on the way. A name of 5 MB makes that happen at
+    -- once. Every other command waits for this one to end.
+    it "a command the device does not take in ends the connection in time" $
+      withSocketPair $ \(ours, _) ->
+        timeout 3_000_000 (run ours $ \conn -> sendCommand conn (RenamePlaylist (SourceId 1025) (ContainerId "1") (T.decodeUtf8 (BC.replicate 5_000_000 'x'))))
+          `shouldThrow` isConnectionLost
 
     it "nothing is in flight before a command and after its reply" $
       withSocketPair $ \(ours, theirs) ->

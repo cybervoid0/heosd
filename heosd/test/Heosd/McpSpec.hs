@@ -5,10 +5,10 @@
 --   the server uses), and what each call does on the wire and says back.
 module Heosd.McpSpec (spec) where
 
-import Control.Concurrent (MVar, newEmptyMVar, newMVar, putMVar, readMVar, threadDelay)
+import Control.Concurrent (MVar, modifyMVar_, newMVar, readMVar, threadDelay)
 import Control.Concurrent.Async (Async, async, cancel, poll, wait)
 import Control.Exception (throwIO)
-import Control.Monad (forM_, void, when, (>=>))
+import Control.Monad (forM_, when, (>=>))
 import Data.Aeson (Value (..), toJSON)
 import Data.Aeson.Key qualified as Key
 import Data.Aeson.KeyMap qualified as KM
@@ -24,12 +24,12 @@ import Data.Text qualified as T
 import Data.Time (UTCTime, addUTCTime, getCurrentTime)
 import Heos.Error (CommandError (..), ConnectionError (..))
 import Heos.FakeAmp (replyingWith, statefulAmp, withAmp)
-import Heos.FakeDevice (commandPath, doing, emptySearch, eventLine, failReply, fixture, replyTo, scripted, sent, withCatalogue, withFakeDevice, withFakeDeviceAfter, withLive, withLiveState)
-import Heos.Internal (Catalogue (..), DeviceEnv)
+import Heos.FakeDevice (commandPath, doing, emptySearch, eventLine, failReply, fixture, levelOf, messageReply, replyTo, scripted, sent, withCatalogue, withFakeDevice, withFakeDeviceAfter, withLive, withLiveState)
+import Heos.Internal (Catalogue (..), DeviceEnv (..), HeosEnv (..), HeosState (player))
 import Heos.Internal qualified as D (LiveState (..))
 import Heos.Logger (Severity (..), capturing)
 import Heos.Operations (getSources)
-import Heos.Types (ContainerId (..), MediaId (..), MusicSource (..), OnOff (..), Playable (..), QueueId (..), SourceId (..))
+import Heos.Types (ContainerId (..), MediaId (..), MusicSource (..), OnOff (..), Playable (..), Player (..), PlayerId (..), QueueId (..), SourceId (..))
 import Heos.Types qualified as H (PlayState (..), RepeatMode (..), Track (..))
 import Heosd.Mcp
 import MCP.Server (Content (..), ToolCallHandler, ToolDefinition (..), ToolListHandler, ToolResult (..), anonymousContext)
@@ -91,23 +91,6 @@ timerDue seconds thread = do
 soon :: IO UTCTime
 soon = addUTCTime 5 <$> getCurrentTime
 
--- What the device says when no track is loaded: an empty payload.
-nothingPlaying :: ByteString -> ByteString
-nothingPlaying = asking replyTo
-
--- The device that also answers what plays: nothing. The rest is up to the
--- given reply.
-asking :: (ByteString -> ByteString) -> ByteString -> ByteString
-asking reply line
-  | commandPath line == "player/get_now_playing_media" = "{\"heos\": {\"command\": \"player/get_now_playing_media\", \"result\": \"success\", \"message\": \"pid=1\"}, \"payload\": {}}\r\n"
-  | otherwise = reply line
-
--- "heos://player/set_volume?pid=1&level=10&SEQUENCE=3" -> Just 10
-levelOf :: ByteString -> Maybe Int
-levelOf line
-  | commandPath line == "player/set_volume" = fst <$> BC.readInt (BS.drop 6 (snd (BS.breakSubstring "level=" line)))
-  | otherwise = Nothing
-
 -- A timer thread that is still waiting: far longer than a test runs.
 waiting :: IO (Async ())
 waiting = async (threadDelay 600_000_000)
@@ -116,6 +99,14 @@ waiting = async (threadDelay 600_000_000)
 -- the server could not read fails the test.
 askPower :: Text -> DeviceEnv -> IO ToolResult
 askPower value d = callJson d "heos_power" [("power", String value)] >>= either fail pure
+
+-- The device with no music on.
+idle :: DeviceEnv -> IO DeviceEnv
+idle = withLiveState (\l -> l{D.playState = H.Stop})
+
+-- What the device was told to do, without the questions it was asked.
+changes :: [ByteString] -> [(ByteString, ByteString)]
+changes = filter (not . ("player/get_" `BS.isPrefixOf`) . fst) . sent
 
 -- The device as the tracker leaves it after mute=on came in.
 mutedDevice :: DeviceEnv -> IO DeviceEnv
@@ -277,14 +268,14 @@ spec = describe "Heosd.Mcp" $ do
 
   describe "heos_status" $ do
     it "answers from the cache, asking the device nothing" $ do
-      (result, cmds) <- withLive replyTo (call HeosStatus)
+      (result, cmds) <- withLive replyTo (idle >=> call HeosStatus)
       said result `shouldBe` "Nothing is playing. Volume 15. Repeat off. Shuffle off."
       cmds `shouldBe` []
 
     -- Found in the live test: muted, the status said nothing of it, and an
     -- agent asked "why is it quiet" would turn the volume up.
     it "says when the sound is muted" $ do
-      (result, _) <- withLive replyTo (mutedDevice >=> call HeosStatus)
+      (result, _) <- withLive replyTo (idle >=> mutedDevice >=> call HeosStatus)
       said result `shouldBe` "Nothing is playing. Muted. Volume 15. Repeat off. Shuffle off."
 
     forM_
@@ -294,8 +285,12 @@ spec = describe "Heosd.Mcp" $ do
       ]
       $ \(repeatMode, shuffle, note) ->
         it ("says \"" <> T.unpack note <> "\"") $ do
-          (result, _) <- withLive replyTo (inMode repeatMode shuffle >=> call HeosStatus)
+          (result, _) <- withLive replyTo (idle >=> inMode repeatMode shuffle >=> call HeosStatus)
           said result `shouldBe` "Nothing is playing. Volume 15. " <> note
+
+    it "says that music plays even when the track cannot be read" $ do
+      (result, _) <- withLive replyTo (call HeosStatus)
+      said result `shouldBe` "Playing, but the device does not tell what. Volume 15. Repeat off. Shuffle off."
 
     -- On the radio the song is only half the answer: the station is what the
     -- user chose.
@@ -808,7 +803,7 @@ spec = describe "Heosd.Mcp" $ do
       thread <- async (pure ())
       wait thread
       timer <- timerDue (-60) thread
-      (result, _) <- withLive replyTo (callSharing timer HeosStatus)
+      (result, _) <- withLive replyTo (idle >=> callSharing timer HeosStatus)
       said result `shouldBe` "Nothing is playing. Volume 15. Repeat off. Shuffle off."
 
     it "0 stops the timer's thread and forgets it" $ do
@@ -860,63 +855,64 @@ spec = describe "Heosd.Mcp" $ do
       withLive refusing (\d -> soon >>= \deadline -> fadeOutBy mempty (pure d) deadline 0.01) `shouldThrow` (== Refused (Just 9) (Just "Out of range"))
 
     -- The volume is 15 and the link breaks when the fade wants to go from 10
-    -- to 9. What the volume is after that, the test decides.
-    let brokenFade = brokenFadeWith replyTo
-        brokenFadeWith reply found deadline = do
+    -- to 9: the first device answers neither that nor the attempt to put the
+    -- 15 back. What is found after that, the second device decides. Returns
+    -- what that one was told to do.
+    let brokenFade reply found = do
           asked <- newIORef (0 :: Int)
-          device <- newEmptyMVar
-          let cutOff line = if "level=9&" `BS.isInfixOf` line then "" else asking reply line
-              -- As the tracker does it: the state follows the commands. The
-              -- one that puts the volume back is lost with the link.
-              follow _ line = forM_ (levelOf line) $ \n ->
-                when (n >= 10 && n < 15) $ readMVar device >>= void . withLiveState (\live -> live{D.volume = n})
-              getDevice d = do
-                n <- atomicModifyIORef' asked (\n -> (n + 1, n))
-                if n == 0 then pure d else withLiveState found d
-          withFakeDeviceAfter follow Nothing cutOff $ \d -> do
-            putMVar device d
-            due <- deadline
-            fadeOutBy mempty (getDevice d) due 0.01
-        -- What came after the fade itself and its own try to clean up.
-        afterwards = filter ((/= "player/get_now_playing_media") . fst) . drop 1 . dropWhile (/= ("player/set_volume", "pid=1&level=15")) . sent . snd
+          let dead line = if levelOf line `elem` [Just 9, Just 15] then "" else replyTo line
+          fmap (changes . snd) . withLive reply $ \second -> do
+            _ <- found second
+            withLive dead $ \first -> do
+              let getDevice = do
+                    n <- atomicModifyIORef' asked (\n -> (n + 1, n))
+                    pure (if n == 0 then first else second)
+              soon >>= \deadline -> fadeOutBy mempty getDevice deadline 0.01
+        at10 = withLiveState (\live -> live{D.volume = 10})
+        level n = ("player/set_volume", "pid=1&level=" <> BC.pack (show (n :: Int)))
+        stopping = ("player/set_play_state", "pid=1&state=stop")
 
-    it "after a broken fade stops the music and puts back the volume from before it" $ do
-      cmds <- afterwards <$> brokenFade id soon
-      cmds `shouldBe` [("player/set_play_state", "pid=1&state=stop"), ("player/set_volume", "pid=1&level=15")]
+    it "after a broken fade fades the rest, and puts back the volume from before it" $
+      brokenFade replyTo at10 `shouldReturn` map level [9, 8 .. 0] <> [stopping, level 15]
 
-    it "puts the volume back even when the music has stopped already" $ do
-      cmds <- afterwards <$> brokenFade (\live -> live{D.playState = H.Stop}) soon
-      cmds `shouldBe` [("player/set_volume", "pid=1&level=15")]
+    it "puts the volume back even when the music has stopped already" $
+      brokenFade replyTo (idle >=> at10) `shouldReturn` [level 15]
+
+    -- The connection comes back with the kitchen, at 5. The 15 was the
+    -- bedroom's, and so was the timer.
+    it "leaves another player alone when the connection comes back with that one" $ do
+      let kitchen d = do
+            modifyMVar_ d.heos.state.player (\p -> pure p{pid = PlayerId 2})
+            withLiveState (\live -> live{D.volume = 5}) d
+      brokenFade replyTo kitchen `shouldReturn` []
 
     -- The laptop slept, the link died unnoticed, and the user turned the
-    -- knob from 15 down to 12. The remembered 15 is worth nothing: the fade
-    -- starts from 12 and gives 12 back.
-    it "does not trust the remembered volume when the link was dead" $ do
-      asked <- newIORef (0 :: Int)
-      let deadOnce line = if "get_now_playing_media" `BS.isInfixOf` line && "SEQUENCE=0" `BS.isInfixOf` line then "" else nothingPlaying line
-          getDevice d = do
-            n <- atomicModifyIORef' asked (\n -> (n + 1, n))
-            if n == 0 then pure d else withLiveState (\live -> live{D.volume = 12}) d
-      (_, cmds) <- withLive deadOnce $ \d -> soon >>= \deadline -> fadeOutBy mempty (getDevice d) deadline 0.01
-      [q | ("player/set_volume", q) <- sent cmds]
-        `shouldBe` ["pid=1&level=" <> BC.pack (show n) | n <- [11, 10 .. 0 :: Int] <> [12]]
+    -- knob from 15 down to 12. The remembered 15 is worth nothing.
+    it "asks for the volume instead of trusting the remembered one" $ do
+      let turned line = if commandPath line == "player/get_volume" then messageReply "player/get_volume" "pid=1&level=2" else replyTo line
+      (_, cmds) <- withLive turned $ \d -> soon >>= \deadline -> fadeOutBy mempty (pure d) deadline 0.01
+      changes cmds `shouldSatisfy` ([level 1] `isPrefixOf`)
+      last (changes cmds) `shouldBe` level 2
+
+    -- The device was asked in time and answered too late.
+    it "changes nothing when the answer comes after the deadline" $ do
+      let slow _ line = if commandPath line == "player/get_play_state" then threadDelay 400_000 else pure ()
+      (_, cmds) <- withFakeDeviceAfter slow Nothing replyTo $ \d -> do
+        deadline <- addUTCTime 0.2 <$> getCurrentTime
+        fadeOutBy mempty (pure d) deadline 0.01
+      changes cmds `shouldBe` []
+
+    it "0 cancels the timer while the device is away" $ do
+      thread <- waiting
+      timer <- timerDue 600 thread
+      result <- handleTool mempty limits (throwIO Unavailable) timer anonymousContext (HeosSleep 0)
+      said result `shouldBe` "Sleep timer was disabled."
+      poll thread >>= (`shouldSatisfy` isJust)
 
     it "stops the music even when the track that plays cannot be read" $ do
       let odd' line = if commandPath line == "player/get_now_playing_media" then failReply "player/get_now_playing_media" "eid=2&text=ID Not Valid" else replyTo line
       (_, cmds) <- withLive odd' $ \d -> soon >>= \deadline -> fadeOutBy mempty (pure d) deadline 0.01
       sent cmds `shouldSatisfy` elem ("player/set_play_state", "pid=1&state=stop")
-
-    -- Commands 1 to 15 bring the volume from 15 to 0, the next is the stop.
-    it "tries again when the device was busy" $ do
-      let busyOnce line = if "state=stop&SEQUENCE=16" `BS.isInfixOf` line then failReply "player/set_play_state" "eid=13&text=Processing previous command" else replyTo line
-      (_, cmds) <- withLive busyOnce $ \d -> soon >>= \deadline -> fadeOutBy mempty (pure d) deadline 0.01
-      length (filter ((== "player/set_play_state") . fst) (sent cmds)) `shouldBe` 2
-      last (sent cmds) `shouldBe` ("player/set_volume", "pid=1&level=15")
-
-    it "puts the volume back after a broken fade even when the device refuses to stop" $ do
-      let refusing line = if commandPath line == "player/set_play_state" then failReply "player/set_play_state" "eid=9&text=Out of range" else replyTo line
-      cmds <- afterwards <$> brokenFadeWith refusing id soon
-      last cmds `shouldBe` ("player/set_volume", "pid=1&level=15")
 
     -- The link is dead when heosd is told to end. The volume cannot be put
     -- back, and that must not be taken for one more reason to try again.
@@ -1085,14 +1081,14 @@ spec = describe "Heosd.Mcp" $ do
     -- The device's own volume_up takes steps of 1 to 10 only.
     it "changes from the current level by any step, as one set_volume" $ do
       (_, cmds) <- withLive replyTo (call (HeosVolume Nothing (Just (-5)) Nothing))
-      sent cmds `shouldBe` [("player/set_volume", "pid=1&level=10")]
+      changes cmds `shouldBe` [("player/set_volume", "pid=1&level=10")]
       (_, louder) <- withLive replyTo (call (HeosVolume Nothing (Just 20) Nothing))
-      sent louder `shouldBe` [("player/set_volume", "pid=1&level=35")]
+      changes louder `shouldBe` [("player/set_volume", "pid=1&level=35")]
 
     it "keeps within 0 and the ceiling" $ do
       (_, low) <- withLive replyTo (call (HeosVolume Nothing (Just (-50)) Nothing))
       (_, high) <- withLive replyTo (call (HeosVolume (Just 80) Nothing Nothing))
-      map snd (sent low ++ sent high) `shouldBe` ["pid=1&level=0", "pid=1&level=40"]
+      map snd (changes low ++ changes high) `shouldBe` ["pid=1&level=0", "pid=1&level=40"]
 
     -- The agent asked for 80 and has to learn it got less, or it asks again.
     it "says so when the level stopped at the ceiling" $ do
@@ -1102,7 +1098,7 @@ spec = describe "Heosd.Mcp" $ do
     it "a delta stops at the ceiling too" $ do
       (result, cmds) <- withLive replyTo (call (HeosVolume Nothing (Just 30) Nothing))
       said result `shouldBe` "Volume 40, the ceiling."
-      sent cmds `shouldBe` [("player/set_volume", "pid=1&level=40")]
+      changes cmds `shouldBe` [("player/set_volume", "pid=1&level=40")]
 
     -- The user turned the knob to 45, past the ceiling of 40. "A bit
     -- louder" must not make it quieter, and "a bit quieter" is a bit.
@@ -1110,10 +1106,18 @@ spec = describe "Heosd.Mcp" $ do
       let at45 = withLiveState (\l -> l{D.volume = 45})
       (louder, up) <- withLive replyTo (at45 >=> call (HeosVolume Nothing (Just 5) Nothing))
       said louder `shouldBe` "Volume 45, the ceiling."
-      sent up `shouldBe` [("player/set_volume", "pid=1&level=45")]
+      changes up `shouldBe` [("player/set_volume", "pid=1&level=45")]
       (quieter, down) <- withLive replyTo (at45 >=> call (HeosVolume Nothing (Just (-2)) Nothing))
       said quieter `shouldBe` "Volume 43."
-      sent down `shouldBe` [("player/set_volume", "pid=1&level=43")]
+      changes down `shouldBe` [("player/set_volume", "pid=1&level=43")]
+
+    -- The knob was at 45, the agent has just set 5, and the event about it
+    -- is still on its way: remembered is 45.
+    it "a delta counts from what the device says, not from what is remembered" $ do
+      let at5 line = if commandPath line == "player/get_volume" then messageReply "player/get_volume" "pid=1&level=5" else replyTo line
+      (result, cmds) <- withLive at5 (withLiveState (\l -> l{D.volume = 45}) >=> call (HeosVolume Nothing (Just (-2)) Nothing))
+      said result `shouldBe` "Volume 3."
+      changes cmds `shouldBe` [("player/set_volume", "pid=1&level=3")]
 
     it "the ceiling is the one from the settings" $ do
       (result, cmds) <- withLive replyTo (callWith limits{maxVolume = 25} (HeosVolume (Just 80) Nothing Nothing))

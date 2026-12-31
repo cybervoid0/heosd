@@ -25,7 +25,7 @@ module Heos.Types.Player (
   QueueItem (..),
 ) where
 
-import Data.Aeson (FromJSON (parseJSON), withObject, withText, (.:), (.:?))
+import Data.Aeson (FromJSON (parseJSON), withObject, withText, (.!=), (.:), (.:?))
 import Data.Text (Text)
 import Heos.ToParam (ToParam (..))
 import Heos.Types.Browse (MediaId, SourceId)
@@ -67,7 +67,8 @@ data Player = Player
   , model :: Text
   , version :: Text
   -- ^ The firmware version.
-  , ip :: Text
+  , ip :: Maybe Text
+  -- ^ 'Nothing' when the device does not say.
   , network :: Network
   , lineout :: Maybe Int
   -- ^ The line-out level type, as the device reports it.
@@ -82,8 +83,8 @@ instance FromJSON Player where
     pid <- obj .: "pid"
     model <- decodeValue <$> obj .: "model"
     version <- obj .: "version"
-    ip <- obj .: "ip"
-    network <- obj .: "network"
+    ip <- obj .:? "ip"
+    network <- obj .:? "network" .!= UnknownNetwork
     lineout <- obj .:? "lineout"
     serial <- obj .:? "serial"
     pure Player{name, pid, model, version, ip, network, lineout, serial}

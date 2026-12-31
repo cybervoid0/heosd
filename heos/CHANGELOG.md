@@ -11,18 +11,22 @@ New:
 * Power goes to the chosen player, which may be another device than the one
   the library is connected to.
 * `showQueue` and `getPlaylists` return the whole list. The device gives at
-  most 100 items at a time; the rest used to be missing.
+  most 100 items at a time; the rest used to be missing. A device that
+  ignores the range asked for still gives only its first part.
+* `askVolume` and `askPlayState`: like `getVolume` and `getPlayState`, but
+  asked from the device itself.
+* `fadeOutTo`: a `fadeOut` that leaves the volume at the level given.
 * `reopenDelay` in `AvrParams`: how long to wait before the control line is
   tried again.
 
 Changed types:
 
-* `Player`: `lineout` and `serial` are `Maybe`, and `Network` has
+* `Player`: `ip`, `lineout` and `serial` are `Maybe`, and `Network` has
   `UnknownNetwork`. One speaker without a serial number used to make the
   whole list of players unreadable.
 * `Track`: `albumId` is `Maybe`.
 * `GetQueue` and `GetPlaylists` reply with a `Page`: the items, and how many
-  there are in all. `GetPlaylists` takes a `Range`.
+  there are in all, when the device says so. `GetPlaylists` takes a `Range`.
 
 Fixed:
 
@@ -35,6 +39,13 @@ Fixed:
   `commandTimeout` instead of the system's minute or more.
 * `fadeOut` could wait forever, and block every later command, when the
   device did not answer the last one.
+* `fadeOut` puts the volume back even when it is cancelled at the very end,
+  goes on from a volume someone has turned down meanwhile, stays silent
+  while the device is too busy to stop, and leaves the music alone when the
+  computer slept half way. It asks the device for the volume at each step.
+* A device that stops reading no longer blocks every command: the connection
+  is made anew.
+* A reply with an error code but without a `result` is `Refused`.
 * A source that refuses to list its search criteria, or never answers, no
   longer keeps the library from connecting.
 * Names come unescaped: `R&B`, not `R%26B`.

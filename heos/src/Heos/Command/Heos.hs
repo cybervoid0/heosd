@@ -51,8 +51,9 @@ instance ToParam Range where
 --   at most 100 items in one reply.
 data Page a = Page
   { items :: [a]
-  , total :: Int
-  -- ^ How many items the whole list has.
+  , total :: Maybe Int
+  -- ^ How many items the whole list has; 'Nothing' when the device does
+  --   not say.
   }
   deriving (Show, Eq)
 
@@ -308,11 +309,10 @@ decodeReply env = \case
  where
   readText :: (Read a) => Text -> Maybe a
   readText = readMaybe . T.unpack
-  -- Without a count in the reply the list is what came.
   decodePage :: (FromJSON b) => Either CommandError (Page b)
   decodePage = do
     items <- decodePayload env
-    pure Page{items, total = either (const (length items)) id (fromMessage "count" readText env)}
+    pure Page{items, total = either (const Nothing) Just (fromMessage "count" readText env)}
   inPayload key = maybe (Left . Unreadable $ "no " <> key <> " in payload") Right
 
 -- | The bytes to send for a command, with the line ending. Takes the

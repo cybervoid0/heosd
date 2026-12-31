@@ -131,7 +131,7 @@ deviceInit :: DeviceParams -> IORef Bool -> (DeviceEnv -> IO a) -> HeosM a
 deviceInit params established act = do
   heos <- ask
   player <- getPlayer
-  let avrAddress = fromMaybe heos.sockets.address (parseAddress player.ip)
+  let avrAddress = fromMaybe heos.sockets.address (player.ip >>= parseAddress)
   liftIO . withAvr params.avr avrAddress $ \avrEnv -> runApp heos $ do
     chan <- subscribe
     state <- initialize >>= newTVarIO

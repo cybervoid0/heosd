@@ -8,6 +8,7 @@ import Control.Monad (void)
 import Data.ByteString.Char8 qualified as BC
 import Data.List (isInfixOf, isPrefixOf)
 import Data.Maybe (isJust)
+import GHC.Clock (getMonotonicTime)
 import Heos.App (runApp)
 import Heos.Error (AvrError (..))
 import Heos.FakeAmp (ampParams, poweredAmp, replying, replyingWith, statefulAmp, withAmp, withAmpLoggingTo)
@@ -204,8 +205,14 @@ spec = do
 
     -- A line with no end would grow the buffer for good.
     it "gives up on a line that never ends" $ do
-      let endless _ sock = sendAll sock (BC.replicate 2000 'x') >> holding sock
-      (result, _) <- bounded $ withAmp endless (untilGone . askPower)
+      let endless _ sock = sendAll sock (BC.replicate 2000 'x') >> holding sock >> threadDelay 1_000_000
+      ((result, took), _) <- bounded . withAmp endless $ \conn -> do
+        began <- getMonotonicTime
+        answer <- untilGone (askPower conn)
+        ended <- getMonotonicTime
+        pure (answer, ended - began)
+      -- Our side hung up: the amplifier would have held the line for a second.
+      took `shouldSatisfy` (< 0.8)
       result `shouldBe` Left AvrUnavailable
 
   -- The power operations over a whole device whose telnet line goes to

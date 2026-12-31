@@ -5,23 +5,28 @@
 --   ConnectionSpec's job. The telnet side is AvrSpec's.
 module Heos.OperationsSpec (spec) where
 
-import Control.Concurrent (forkIO, newEmptyMVar, putMVar, takeMVar, threadDelay)
-import Control.Concurrent.Async (wait, withAsync)
-import Control.Monad (void, when, (>=>))
+import Control.Concurrent (forkIO, newEmptyMVar, putMVar, takeMVar, threadDelay, withMVar)
+import Control.Concurrent.Async (async, cancel, wait, withAsync)
+import Control.Monad (forever, void, when, (>=>))
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
 import Data.ByteString.Char8 qualified as BC
+import Data.Char (isDigit)
 import Data.IORef (atomicModifyIORef', newIORef, readIORef)
 import Data.Map qualified as Map
 import Data.Text qualified as T
 import GHC.Clock (getMonotonicTime)
 import Heos.Error (AvrError (..), CommandError (..))
-import Heos.FakeDevice (commandPath, commandQuery, doing, dropSeq, emptySearch, eventLine, failReply, fixture, replyTo, scripted, sent, withCatalogue, withFakeDeviceAfter, withLive, withLiveState)
-import Heos.Internal (Catalogue (..), LiveState (..))
+import Heos.FakeDevice (commandPath, commandQuery, doing, dropSeq, emptySearch, eventLine, failReply, fixture, levelOf, replyTo, scripted, sent, withCatalogue, withFakeDeviceAfter, withLive, withLiveState)
+import Heos.Internal (Catalogue (..), DeviceEnv (..), HeosEnv (..), HeosState (..), LiveState (..))
 import Heos.Operations
 import Heos.Types
 import System.Timeout (timeout)
 import Test.Hspec
+
+-- What the device was told to do, without the questions it was asked.
+changes :: [ByteString] -> [(ByteString, ByteString)]
+changes = filter (not . ("player/get_" `BS.isPrefixOf`) . fst) . sent
 
 isUnreadable :: CommandError -> Bool
 isUnreadable = \case Unreadable _ -> True; _ -> False
@@ -36,6 +41,13 @@ longQueue total line
   part = [track n | n <- [from + 1 .. min total (from + 100)]]
   track n = "{\"song\": \"s\", \"album\": \"a\", \"artist\": \"b\", \"image_url\": \"\", \"qid\": " <> num n <> ", \"mid\": \"1\", \"album_id\": \"2\"}"
   num = BC.pack . show
+
+-- The same reply with another count, and with none.
+counting :: ByteString -> Int -> ByteString
+counting reply n = let (before, after) = BS.breakSubstring "&count=" reply in before <> "&count=" <> BC.pack (show n) <> BC.dropWhile isDigit (BS.drop 7 after)
+
+withoutCount :: ByteString -> ByteString
+withoutCount reply = let (before, after) = BS.breakSubstring "&count=" reply in before <> BC.dropWhile isDigit (BS.drop 7 after)
 
 spec :: Spec
 spec = describe "Heos.Operations" $ do
@@ -131,10 +143,12 @@ spec = describe "Heos.Operations" $ do
 
   -- The cached volume is 15.
   describe "fadeOut" $ do
+    let level n = ("player/set_volume", "pid=1&level=" <> BC.pack (show (n :: Int)))
+        stopping = ("player/set_play_state", "pid=1&state=stop")
+
     it "steps down to silence, stops, and puts the volume back" $ do
       (_, cmds) <- withLive replyTo (doing (fadeOut 0.15))
-      let level n = ("player/set_volume", "pid=1&level=" <> BC.pack (show (n :: Int)))
-      sent cmds `shouldBe` map level [14, 13 .. 0] <> [("player/set_play_state", "pid=1&state=stop"), level 15]
+      changes cmds `shouldBe` map level [14, 13 .. 0] <> [stopping, level 15]
 
     it "takes the time it is given" $ do
       began <- getMonotonicTime
@@ -143,10 +157,45 @@ spec = describe "Heos.Operations" $ do
       (ended - began) `shouldSatisfy` (>= 0.29)
 
     it "puts the volume back even when the device refuses to stop" $ do
-      let refused = scripted [("player/set_play_state", failReply "player/set_play_state" "eid=13&text=busy")]
+      let refused = scripted [("player/set_play_state", failReply "player/set_play_state" "eid=9&text=Out of range")]
       (_, cmds) <- withLive refused $ \d ->
-        doing (fadeOut 0.01) d `shouldThrow` (== Refused (Just 13) (Just "busy"))
-      last (sent cmds) `shouldBe` ("player/set_volume", "pid=1&level=15")
+        doing (fadeOut 0.01) d `shouldThrow` (== Refused (Just 9) (Just "Out of range"))
+      last (sent cmds) `shouldBe` level 15
+
+    -- The music has gone silent, and the device is still busy with the last
+    -- step. Putting the volume back now would wake the sleeper up.
+    it "stays silent while the device is too busy to stop" $ do
+      let -- Fails the first stop only: that one is command 34.
+          reply line = if "state=stop&SEQUENCE=34" `BS.isInfixOf` line then failReply "player/set_play_state" "eid=13&text=Processing previous command" else replyTo line
+      (_, cmds) <- withLive reply (doing (fadeOut 0.01))
+      changes cmds `shouldBe` map level [14, 13 .. 0] <> [stopping, stopping, level 15]
+
+    -- The user turns the volume from 9 down to 3 while the music fades.
+    it "goes on from a volume turned down meanwhile, and puts back that one" $ do
+      device <- newEmptyMVar
+      let turning _ line = when (levelOf line == Just 9) $ takeMVar device >>= void . withLiveState (\l -> l{volume = 3})
+      (_, cmds) <- withFakeDeviceAfter turning Nothing replyTo (\d -> putMVar device d >> doing (fadeOut 0.01) d)
+      changes cmds `shouldBe` map level [14, 13 .. 9] <> map level [2, 1, 0] <> [stopping, level 3]
+
+    -- The music has stopped, and the volume waits for its turn to be put
+    -- back: another command is on the wire. Right then the timer is
+    -- cancelled.
+    it "puts the volume back even when cancelled while it waits for its turn" $ do
+      stopped <- newEmptyMVar
+      device <- newEmptyMVar
+      let crowded _ line
+            | levelOf line == Just 0 = do
+                lock <- (.heos.state.sendLock) <$> takeMVar device
+                void . forkIO . forever $ withMVar lock (const (threadDelay 50_000))
+            | commandPath line == "player/set_play_state" = putMVar stopped ()
+            | otherwise = pure ()
+      (_, cmds) <- withFakeDeviceAfter crowded Nothing replyTo $ \d -> do
+        putMVar device d
+        fading <- async (doing (fadeOut 0.01) d)
+        takeMVar stopped
+        threadDelay 10_000
+        cancel fading
+      changes cmds `shouldBe` map level [14, 13 .. 0] <> [stopping, level 15]
 
     -- The device is gone quiet at the very end. The last command must give
     -- up in time like any other: it holds the lock all commands wait for.
@@ -155,15 +204,19 @@ spec = describe "Heos.Operations" $ do
       ended <- timeout 4000000 . withLive quiet $ \d -> do
         doing (fadeOut 0.01) d `shouldThrow` (== NoReply)
         doing (setVolume 7) d
-      fmap (last . sent . snd) ended `shouldBe` Just ("player/set_volume", "pid=1&level=7")
+      fmap (last . sent . snd) ended `shouldBe` Just (level 7)
 
-    it "does nothing when no music plays" $ do
+    it "changes nothing when no music plays" $ do
       (_, cmds) <- withLive replyTo (withLiveState (\l -> l{playState = Pause}) >=> doing (fadeOut 0.01))
-      cmds `shouldBe` []
+      changes cmds `shouldBe` []
 
     it "at volume 0 only stops" $ do
       (_, cmds) <- withLive replyTo (withLiveState (\l -> l{volume = 0}) >=> doing (fadeOut 0.01))
-      sent cmds `shouldBe` [("player/set_play_state", "pid=1&state=stop"), ("player/set_volume", "pid=1&level=0")]
+      changes cmds `shouldBe` [stopping, level 0]
+
+    it "fadeOutTo leaves the volume at the level given" $ do
+      (_, cmds) <- withLive replyTo (withLiveState (\l -> l{volume = 2}) >=> doing (fadeOutTo 0.01 25))
+      changes cmds `shouldBe` [level 1, level 0, stopping, level 25]
 
   -- Found on the real amplifier: it answers add_to_queue with success in
   -- 2 ms, puts the album in place some 0.8 s later and then sends
@@ -316,6 +369,21 @@ spec = describe "Heos.Operations" $ do
     it "showQueue does not repeat a part when the device ignores the range" $ do
       (items, _) <- withLive (const (longQueue 250 "")) (doing showQueue)
       length items `shouldBe` 100
+
+    it "showQueue does not repeat tracks when the parts differ in length" $ do
+      let ignoring line = if "range=" `BS.isInfixOf` line then longQueue 250 "" else longQueue 50 line `counting` 250
+      (items, _) <- withLive ignoring (doing showQueue)
+      length items `shouldBe` 50
+
+    -- The example of a get_queue reply in the specification has no count.
+    it "showQueue reads a long queue to the end when the device does not say how long it is" $ do
+      (items, _) <- withLive (\line -> withoutCount (longQueue 250 line)) (doing showQueue)
+      length items `shouldBe` 250
+
+    it "showQueue remembers the count of the first part when a later one has none" $ do
+      let part line = if "range=" `BS.isInfixOf` line then withoutCount (longQueue 220 line) else longQueue 220 line
+      (items, _) <- withLive part (doing showQueue)
+      length items `shouldBe` 220
 
     it "a queue reply without payload is Unreadable" $
       withLive replyTo (doing showQueue) `shouldThrow` isUnreadable

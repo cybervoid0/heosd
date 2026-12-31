@@ -33,7 +33,7 @@ import Control.Applicative ((<|>))
 import Control.Concurrent (readMVar, threadDelay)
 import Control.Concurrent.Async (Async)
 import Control.Exception (Handler (..), catches, throwIO)
-import Control.Monad (forM_, mfilter, void, when)
+import Control.Monad (forM_, mfilter, when)
 import Control.Monad.Reader (ReaderT (runReaderT), liftIO)
 import Data.Bool (bool)
 import Data.IORef (newIORef, readIORef, writeIORef)
@@ -42,7 +42,8 @@ import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Time (NominalDiffTime, UTCTime, addUTCTime, diffUTCTime, getCurrentTime)
 import Heos.App (runApp)
-import Heos.Device (DeviceEnv, DeviceM)
+import Heos (getPlayerId)
+import Heos.Device (DeviceEnv, DeviceM, onHeos)
 import Heos.Error (AvrError (..), CommandError (..), ConnectionError (..))
 import Heos.Logger (Logger (logAt), Severity (Debug, Warn), loggedInfo, timed)
 import Heos.Operations
@@ -188,7 +189,10 @@ handleTool logger settings getDevice timerVar _ tool = logging onDevice `catches
  where
   HeosToolSettings{searchResAmount, maxVolume, timerEndsWithClient} = settings
   -- Единственный вход в DeviceM: устройство берётся заново на каждый вызов.
-  onDevice = getDevice >>= \dev -> runApp dev (run tool)
+  -- Таймеру устройство не нужно: отменить его можно и без связи.
+  onDevice = case tool of
+    HeosSleep{minutes} -> sleepTimer minutes
+    _ -> getDevice >>= \dev -> runApp dev (run tool)
   -- В лог попадает и неудача getDevice: устройства в этот момент ещё нет,
   -- поэтому окружением служит сам логгер.
   logging act = runReaderT (loggedInfo ("MCP " <> show tool) (liftIO act)) logger
@@ -251,7 +255,9 @@ handleTool logger settings getDevice timerVar _ tool = logging onDevice `catches
         Next -> next >> pure "Skipped to the next track."
         Previous -> prev >> pure "Back to the previous track."
     HeosVolume{level, delta, muted} -> do
-      volume <- getVolume
+      -- "Quieter" right after "set it to 5": the remembered volume may still
+      -- be the 45 from before, so a step is counted from what the device says.
+      volume <- if isJust delta && not (isJust level) then askVolume else getVolume
       muteState <- getMute
       -- Computed here rather than sent as volume_up/volume_down: the device
       -- takes steps of 1 to 10 only, and an agent may well ask for 20.
@@ -273,34 +279,7 @@ handleTool logger settings getDevice timerVar _ tool = logging onDevice `catches
         On -> turnOn >> pure "Turned power on."
         Off -> turnOff >> pure "Turned power off."
         Read -> getPower >>= \p -> pure $ "Device is " <> bool "in standby mode." "on." (p == H.On)
-    HeosSleep{minutes} -> case compare minutes 0 of
-      -- Informs the agent that the minutes value below 0 is illegal
-      LT -> pure . toolError $ "Minutes cannot be negative: give a number such as 30, or 0 to cancel the timer."
-      -- By providing 0 (minutes), the agent can cancel the currently running timer
-      EQ -> do
-        liftIO $ stopTimer timerVar
-        pure . done $ "Sleep timer was disabled."
-      -- By providing minutes > 0 the agent cancels the running timer and sets a new one
-      GT -> do
-        now <- liftIO getCurrentTime
-        let endsAt = addUTCTime (fromIntegral (minutes * 60)) now
-        modifyMVar_ timerVar $ \oldMb -> do
-          -- shut down old timer
-          forM_ oldMb (cancel . (.thread))
-          -- run new thread
-          thread <- liftIO . async $ handleAny logFailure (runThread endsAt)
-          -- putting new timer to MVar
-          pure $ Just HeosdTimer{thread, endsAt}
-        pure . done $ "Music will fade out and stop in " <> T.show minutes <> " min. Call again with 0 to cancel." <> sessionNote
-       where
-        -- The user has to hear it now: once the app is closed, nobody can
-        -- tell them that the music will play till morning.
-        sessionNote = if timerEndsWithClient then " This works only while this app stays open: tell the user not to close it." else ""
-        runThread endsAt = do
-          waitUntil endsAt
-          fadeOutBy logger getDevice (addUTCTime timerPatience endsAt) 30
-
-        logFailure e = logger.logAt Warn $ "Sleep timer has failed with: " <> displayException e
+    HeosSleep{minutes} -> liftIO (sleepTimer minutes)
     HeosPlayMode{repeat = newRepeat, shuffle = newShuffle} -> do
       (repeatMode, shuffle) <- getPlayMode
       let mode = maybe repeatMode toRepeatMode newRepeat
@@ -332,6 +311,36 @@ handleTool logger settings getDevice timerVar _ tool = logging onDevice `catches
           | any (\pl -> pl.name == n) playlists -> pure . toolError $ "A playlist named \"" <> n <> "\" already exists. Choose another name, or delete it first if the user agrees."
           | otherwise -> saveQueueAsPlaylist n >> pure (done ("The queue is saved as \"" <> n <> "\"."))
 
+  sleepTimer :: Int -> IO ToolResult
+  sleepTimer minutes = case compare minutes 0 of
+      -- Informs the agent that the minutes value below 0 is illegal
+      LT -> pure . toolError $ "Minutes cannot be negative: give a number such as 30, or 0 to cancel the timer."
+      -- By providing 0 (minutes), the agent can cancel the currently running timer
+      EQ -> do
+        stopTimer timerVar
+        pure . done $ "Sleep timer was disabled."
+      -- By providing minutes > 0 the agent cancels the running timer and sets a new one
+      GT -> do
+        now <- getCurrentTime
+        let endsAt = addUTCTime (fromIntegral (minutes * 60)) now
+        modifyMVar_ timerVar $ \oldMb -> do
+          -- shut down old timer
+          forM_ oldMb (cancel . (.thread))
+          -- run new thread
+          thread <- async $ handleAny logFailure (runThread endsAt)
+          -- putting new timer to MVar
+          pure $ Just HeosdTimer{thread, endsAt}
+        pure . done $ "Music will fade out and stop in " <> T.show minutes <> " min. Call again with 0 to cancel." <> sessionNote
+       where
+        -- The user has to hear it now: once the app is closed, nobody can
+        -- tell them that the music will play till morning.
+        sessionNote = if timerEndsWithClient then " This works only while this app stays open: tell the user not to close it." else ""
+        runThread endsAt = do
+          waitUntil endsAt
+          fadeOutBy logger getDevice (addUTCTime timerPatience endsAt) 30
+
+        logFailure e = logger.logAt Warn $ "Sleep timer has failed with: " <> displayException e
+
 -- | Wait until this moment by the clock on the wall. One long 'threadDelay'
 --   would not do: on Linux it stands still while a laptop sleeps, and would
 --   end that much later.
@@ -352,8 +361,9 @@ timerPatience = 60 * 60
 --   gives up and touches nothing.
 --
 --   A link that drops half way leaves the volume low. Say it was 25 before
---   the fade and is 8 now: the next attempt stops the music and puts the 25
---   back. It does not ask who made it 8: the music stops either way.
+--   the fade and is 8 now: the next attempt fades the rest and puts the 25
+--   back. Only on the same player: the connection may come back with the
+--   kitchen, and the 25 was the bedroom's.
 fadeOutBy :: Logger -> IO DeviceEnv -> UTCTime -> NominalDiffTime -> IO ()
 fadeOutBy logger getDevice deadline duration = newIORef Nothing >>= go Warn
  where
@@ -375,22 +385,18 @@ fadeOutBy logger getDevice deadline duration = newIORef Nothing >>= go Warn
   -- The time is checked on both sides: the device may never come, or be
   -- long in coming.
   attempt before =
-    inTime $
-      getDevice >>= \dev -> inTime $ do
-        -- The state is only remembered, and on a link that died unnoticed
-        -- it is old. So first a question the device itself has to answer,
-        -- no matter what.
-        runApp dev $ void askNowPlaying `catch` \case NoReply -> liftIO (throwIO NoReply); _ -> pure ()
-        (state, volume) <- runApp dev ((,) <$> getPlayState <*> getVolume)
-        let playing = state == H.Play
-        readIORef before >>= \case
-          Just old | volume < old -> runApp dev (when playing (stop `catch` refusedStop) >> setVolume old)
-          _ -> when playing $ writeIORef before (Just volume) >> runApp dev (fadeOut duration)
-
-  -- No reason to leave the volume low as well.
-  refusedStop = \case
-    Refused eid why | eid /= Just 13 -> liftIO . logger.logAt Warn $ "Sleep timer: the device refused to stop" <> foldMap ((": " <>) . T.unpack) why
-    other -> liftIO (throwIO other)
+    inTime $ do
+      dev <- getDevice
+      -- Asked, not remembered: on a link that died unnoticed, or right after
+      -- the laptop woke, the remembered state is old.
+      (player, state, volume) <- runApp dev ((,,) <$> onHeos getPlayerId <*> askPlayState <*> askVolume)
+      inTime $ do
+        remembered <- readIORef before
+        when (maybe False ((/= player) . fst) remembered) $ throwIO Unavailable
+        let back = maybe volume (max volume . snd) remembered
+        if state == H.Play
+          then writeIORef before (Just (player, back)) >> runApp dev (fadeOutTo duration back)
+          else when (volume < back) $ runApp dev (setVolume back)
 
   inTime act = do
     now <- getCurrentTime
@@ -498,6 +504,7 @@ describe :: H.Found -> Text
 describe f = f.name <> foldMap (" by " <>) f.artist <> foldMap (", from " <>) (mfilter (/= f.name) f.album)
 
 nowLine :: H.PlayState -> Maybe H.Track -> Text
+nowLine H.Play Nothing = "Playing, but the device does not tell what."
 nowLine _ Nothing = "Nothing is playing."
 nowLine H.Stop _ = "Stopped."
 nowLine state (Just t) = verb <> trackLine t.song t.artist t.album <> foldMap (", on " <>) (mfilter (`notElem` ["", t.song]) t.station) <> "."

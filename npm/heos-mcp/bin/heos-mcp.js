@@ -27,6 +27,12 @@ const findBinary = () => {
 const args = process.argv.slice(2);
 const child = spawn(findBinary(), args.length > 0 ? args : ["stdio"], { stdio: "inherit" });
 
-for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) process.on(signal, () => child.kill(signal));
+const signals = ["SIGINT", "SIGTERM", "SIGHUP"];
+for (const signal of signals) process.on(signal, () => child.kill(signal));
 child.on("error", (e) => fail(e.message));
-child.on("exit", (code) => process.exit(code ?? 1));
+child.on("exit", (code, signal) => {
+  if (signal === null) process.exit(code);
+  // Ended by a signal: end by the same one, so that whoever started us sees why.
+  for (const s of signals) process.removeAllListeners(s);
+  process.kill(process.pid, signal);
+});
