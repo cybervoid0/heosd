@@ -7,14 +7,14 @@ module Heos.OperationsSpec (spec) where
 
 import Control.Concurrent (forkIO, modifyMVar_, newEmptyMVar, putMVar, readMVar, takeMVar, threadDelay, withMVar)
 import Control.Concurrent.Async (async, cancel, wait, withAsync)
-import Control.Concurrent.STM (atomically, check, readTVar)
+import Control.Concurrent.STM (atomically, check, readTVar, readTVarIO)
 import Control.Exception (throwIO)
 import Control.Monad (forM_, forever, void, when, (>=>))
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
 import Data.ByteString.Char8 qualified as BC
 import Data.Char (isDigit)
-import Data.IORef (atomicModifyIORef', newIORef, readIORef)
+import Data.IORef (atomicModifyIORef', modifyIORef, newIORef, readIORef)
 import Data.Map qualified as Map
 import Data.Text qualified as T
 import Data.Time (UTCTime, addUTCTime, getCurrentTime)
@@ -120,6 +120,28 @@ broken silent found =
     fst <$> withLive (silentOn silent) (\first -> do
       getDevice <- inTurn [pure first, pure second]
       soon >>= \end -> fadeOutBy mempty getDevice ours end 0.01))
+
+-- A fade from 15 on a device that still plays for this long after it has
+-- been stopped, in microseconds. Returns whether it played when the 15 came
+-- back, and what it was told to do.
+stoppingAfter :: Int -> IO ([PlayState], [(ByteString, ByteString)])
+stoppingAfter lag = do
+  device <- newEmptyMVar
+  found <- newIORef []
+  let set d state = void $ withLiveState (\l -> l{playState = state}) d
+      lagging _ line
+        | "state=stop" `BS.isInfixOf` line = do
+            d <- readMVar device
+            set d Play
+            void . forkIO $ threadDelay lag >> set d Stop
+        | levelOf line == Just 15 = do
+            now <- readMVar device >>= readTVarIO . (.state)
+            modifyIORef found (now.live.playState :)
+        | otherwise = pure ()
+  (_, cmds) <- withFakeDeviceAfter lagging Nothing replyTo $ \d -> do
+    putMVar device d
+    soon >>= \end -> fadeOutBy mempty (pure d) ours end 0.01 `shouldReturn` True
+  (,changes cmds) <$> readIORef found
 
 -- A fade that broke at 9 and is cancelled while there is no connection.
 -- Returns what the device that comes next was told to do.
@@ -414,6 +436,15 @@ spec = describe "Heos.Operations" $ do
         end <- addUTCTime 0.6 <$> getCurrentTime
         fadeOutBy mempty (pure d) ours end 0.01 `shouldReturn` True
       changes cmds `shouldBe` map level [14, 13 .. 0] <> [stopping, level 15]
+
+    -- The amplifier says "stopped" after 2 ms and plays on for 0.4 s. The
+    -- 15 must not come into that: somebody has just fallen asleep.
+    it "puts the volume back only when the music is really off" $
+      stoppingAfter 400_000 `shouldReturn` ([Stop], map level [14, 13 .. 0] <> [stopping, level 15])
+
+    -- One that says "playing" for ever does not keep the volume at 0.
+    it "does not wait for ever for the music to be off" $
+      stoppingAfter 60_000_000 `shouldReturn` ([Play], map level [14, 13 .. 0] <> [stopping, level 15])
 
     it "stops trying once it is too late" $ do
       end <- addUTCTime 0.5 <$> getCurrentTime

@@ -42,6 +42,9 @@ Fixed:
   `commandTimeout` instead of the system's minute or more.
 * `fadeOut` could wait forever, and block every later command, when the
   device did not answer the last one.
+* `fadeOut` waits until the music is really off before it puts the volume
+  back. The device says "stopped" at once and plays on for 0.4 s, so the
+  last thing to be heard could be loud.
 * `fadeOut` puts the volume back when the music has stopped or the fade is
   cancelled, even at the very end. When the device will not stop the music,
   the volume stays low: it used to come back loud. It goes on from a volume

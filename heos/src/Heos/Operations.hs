@@ -289,7 +289,11 @@ fadeDown memory deadline duration = do
           now
             | now > deadline -> False <$ writeIORef memory Nothing
             | fading.stopped -> True <$ remember fading
-            | fading.level <= 0 -> remember fading >> stop >> True <$ remember fading{stopped = True}
+            | fading.level <= 0 -> do
+                remember fading
+                stop
+                remember fading{stopped = True}
+                True <$ untilSilent (30 :: Int)
             | otherwise -> do
                 let lower = fading{level = fading.level - 1}
                 -- Remembered before it is sent: the reply may get lost.
@@ -299,6 +303,13 @@ fadeDown memory deadline duration = do
                 askVolume >>= go . (`noticing` lower)
  where
   remember = writeIORef memory . Just
+
+  -- The device says "stopped" at once and plays on for 0.4 s (measured).
+  -- Asks every 0.1 s until it is over, so that the volume does not come
+  -- back into it. Takes how many times to ask at most.
+  untilSilent tries = do
+    state <- askPlayState
+    when (state == Play && tries > 0) $ threadDelay 100_000 >> untilSilent (tries - 1)
 
 -- Puts the volume back to where the fade has found it, if it is lower now.
 -- Not when somebody has turned it up after the music stopped: they are
