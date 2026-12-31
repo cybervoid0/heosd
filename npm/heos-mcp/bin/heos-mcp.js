@@ -24,8 +24,22 @@ const findBinary = () => {
   }
 };
 
+const usage = `Usage: heos-mcp [stdio | http]
+
+  stdio   talk over stdin and stdout, as an MCP client expects (default)
+  http    listen on http://localhost:3000/mcp
+
+Settings are read from ~/.config/heosd/config.yaml, if there is one.`;
+
 const args = process.argv.slice(2);
-const child = spawn(findBinary(), args.length > 0 ? args : ["stdio"], { stdio: "inherit" });
+if (args.length === 1 && ["--help", "-h", "help"].includes(args[0])) {
+  console.log(usage);
+  process.exit(0);
+}
+const [mode = "stdio", ...rest] = args;
+if (!["stdio", "http"].includes(mode) || rest.length > 0) fail(`cannot understand "${args.join(" ")}".\n\n${usage}`);
+
+const child = spawn(findBinary(), [mode], { stdio: "inherit" });
 
 const signals = ["SIGINT", "SIGTERM", "SIGHUP"];
 for (const signal of signals) process.on(signal, () => child.kill(signal));

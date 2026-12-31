@@ -153,6 +153,7 @@ test-suite heos-test
                     , aeson
                     , containers
                     , mtl
+                    , time
                     , hspec       ^>=2.11
                     , QuickCheck  ^>=2.14 || ^>=2.15 || ^>=2.16 || ^>=2.17 || ^>=2.18
                     , directory   ^>=1.3

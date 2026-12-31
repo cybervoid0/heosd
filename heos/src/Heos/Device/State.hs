@@ -19,7 +19,7 @@ module Heos.Device.State (
 
 import Control.Monad (forM, forever)
 import Control.Monad.Reader (asks)
-import Data.Map.Strict (fromList)
+import Data.Map.Strict (Map, fromList)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (isJust)
 import Data.Text (unpack)
@@ -39,6 +39,7 @@ import Heos.Types (
   OnOff (..),
   PlayerId,
   SearchCriteriaId,
+  SearchCriterion,
   SearchKind,
   SourceId,
   Track,
@@ -46,7 +47,7 @@ import Heos.Types (
  )
 import Heos.Url (lookupParam, renderUrlParams)
 import Text.Read (readMaybe)
-import UnliftIO (TChan, TVar, atomically, catch, displayException, handle, modifyTVar', readTChan, throwIO, try)
+import UnliftIO (TChan, TVar, atomically, catch, displayException, handle, modifyTVar', readTChan, readTVarIO, throwIO, try)
 
 -- | Read everything about the device: its players, sources and
 --   account, and what it is doing now. Signs in with the account of
@@ -54,14 +55,15 @@ import UnliftIO (TChan, TVar, atomically, catch, displayException, handle, modif
 initialize :: HeosM DeviceState
 initialize = do
   _ <- sendEventCommand (RegisterForChangeEvents Off)
-  catalogue <- getCatalogue
+  catalogue <- getCatalogue Map.empty
   live <- getLiveState
   _ <- sendEventCommand (RegisterForChangeEvents On)
   pure DeviceState{catalogue, live}
 
 -- Reads what the device is: account, players, sources and how to search them.
-getCatalogue :: HeosM Catalogue
-getCatalogue = do
+-- Takes the search criteria known so far.
+getCatalogue :: Map SourceId [SearchCriterion] -> HeosM Catalogue
+getCatalogue known = do
   account <- sendCommand AccountCheck >>= maybe signIn (pure . Just)
   players <- sendCommand GetPlayers
   player <- getPlayer
@@ -69,12 +71,13 @@ getCatalogue = do
   criteria <- fromList <$> forM sources (\ms -> (ms.sid,) <$> criteriaOf ms)
   pure Catalogue{sources, players, criteria, account, player}
  where
-  -- One source that does not tell how to search it is left without search;
-  -- the rest of the device works. Silence may only mean that the device is
-  -- waking up, so a silent source is asked once more.
+  -- One source that does not tell how to search it keeps what was known
+  -- about it, or is left without search; the rest of the device works.
+  -- Silence may only mean that the device is waking up, so a silent source
+  -- is asked once more.
   criteriaOf ms =
     ask `catch` (\case NoReply -> ask; e -> throwIO e) `catch` \(e :: CommandError) ->
-      [] <$ logMsg Warn ("No search in " <> unpack ms.name <> ": " <> displayException e)
+      Map.findWithDefault [] ms.sid known <$ logMsg Warn ("Cannot read how to search in " <> unpack ms.name <> ": " <> displayException e)
    where
     ask = sendCommand (GetSearchCriteria ms.sid)
 
@@ -89,13 +92,14 @@ getLiveState = do
   (repeatMode, shuffle) <- sendCommand (GetPlayMode pid)
   pure LiveState{nowPlaying, volume, muted, playState, repeatMode, shuffle}
 
--- The track that is playing. One the library cannot read is logged and
--- gives Nothing: that is no reason to lose the whole device.
+-- The track that is playing. When the device refuses to name it, or the
+-- library cannot read it, that is logged and gives Nothing: no reason to
+-- lose the whole device. Silence is one: the connection may be dead.
 askTrack :: PlayerId -> HeosM (Maybe Track)
 askTrack pid =
   sendCommand (GetNowPlayingMedia pid) `catch` \case
-    Unreadable why -> Nothing <$ logMsg Warn ("Cannot read the track that is playing: " <> unpack why)
-    other -> throwIO other
+    NoReply -> throwIO NoReply
+    why -> Nothing <$ logMsg Warn ("Cannot read the track that is playing: " <> displayException why)
 
 -- Signs in with the account of the parameters, if one is given. A refusal
 -- is logged and gives Nothing.
@@ -152,8 +156,10 @@ eventTracker chan state =
   skipped :: String -> CommandError -> HeosM ()
   skipped what e = logMsg Warn (what <> ": " <> displayException e)
   refreshCatalogue =
-    handle (skipped "Catalogue") $
-      getCatalogue >>= \catalogue -> update $ \s -> s{catalogue}
+    handle (skipped "Catalogue") $ do
+      known <- (.catalogue.criteria) <$> readTVarIO state
+      catalogue <- getCatalogue known
+      update $ \s -> s{catalogue}
 
 -- | Every source where this kind of item can be searched now, with the
 --   criterion to use on each. A source counts when it is available and

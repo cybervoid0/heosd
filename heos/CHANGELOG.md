@@ -9,13 +9,16 @@ New:
   When nobody has that name, connecting fails with the new
   `PlayerNotFound`, which lists the names there are.
 * Power goes to the chosen player, which may be another device than the one
-  the library is connected to.
+  the library is connected to. When the device does not say its address,
+  there is no power control.
 * `showQueue` and `getPlaylists` return the whole list. The device gives at
-  most 100 items at a time; the rest used to be missing. A device that
-  ignores the range asked for still gives only its first part.
+  most 100 items at a time; the rest used to be missing. A list that changes
+  while it is read is read again. A device that ignores the range asked for
+  still gives only its first part.
 * `askVolume` and `askPlayState`: like `getVolume` and `getPlayState`, but
   asked from the device itself.
-* `fadeOutTo`: a `fadeOut` that leaves the volume at the level given.
+* `fadeOutBy`: a `fadeOut` for a sleep timer. It goes on after a dropped
+  connection, and only on the player it was meant for.
 * `reopenDelay` in `AvrParams`: how long to wait before the control line is
   tried again.
 
@@ -39,15 +42,22 @@ Fixed:
   `commandTimeout` instead of the system's minute or more.
 * `fadeOut` could wait forever, and block every later command, when the
   device did not answer the last one.
-* `fadeOut` puts the volume back even when it is cancelled at the very end,
-  goes on from a volume someone has turned down meanwhile, stays silent
-  while the device is too busy to stop, and leaves the music alone when the
-  computer slept half way. It asks the device for the volume at each step.
+* `fadeOut` puts the volume back when the music has stopped or the fade is
+  cancelled, even at the very end. When the device will not stop the music,
+  the volume stays low: it used to come back loud. It goes on from a volume
+  someone has turned down meanwhile, and leaves the music alone when the
+  computer slept half way.
+* A reply that comes too late no longer passes for that of the next command
+  of the same name: after a `getVolume` without an answer, the next one could
+  give the volume from before. The connection is made anew then.
+* A cancelled command no longer leaves half a line behind, nor its reply for
+  the next one.
 * A device that stops reading no longer blocks every command: the connection
   is made anew.
 * A reply with an error code but without a `result` is `Refused`.
 * A source that refuses to list its search criteria, or never answers, no
-  longer keeps the library from connecting.
+  longer keeps the library from connecting, and one that was searchable stays
+  so. Neither does a device that refuses to name the track that plays.
 * Names come unescaped: `R&B`, not `R%26B`.
 * `GetNowPlayingMedia` gives `Nothing` only when nothing plays; a reply that
   cannot be read is `Unreadable`.

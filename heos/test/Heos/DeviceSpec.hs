@@ -20,7 +20,7 @@ import Data.Text (Text)
 import Data.Void (Void, absurd)
 import Heos.App (runApp)
 import Heos.Error (CommandError (..))
-import Heos.FakeDevice (answeringWith, commandPath, commandQuery, complaints, connectedAs, dropSeq, eventLine, failReply, fixture, messageReply, scripted)
+import Heos.FakeDevice (answeringWith, commandPath, commandQuery, complaints, connectedAs, dropSeq, eventLine, failReply, fixture, messageReply, numbered, scripted)
 import Heos.Internal (Catalogue (..), DeviceState (..), HeosEnv, HeosEvent, HeosParams (..), HeosSockets (..), LiveState (..), searchable)
 import Heos.Internal qualified as Device
 import Heos.Internal qualified as Heos
@@ -79,20 +79,23 @@ startUpReplies = do
   sources <- fixture "get_music_sources.json"
   criteria <- fixture "search_criteria.json"
   nowPlaying <- fixture "now_playing.json"
-  pure $
-    scripted
-      [ ("system/check_account", messageReply "system/check_account" "signed_out")
-      , ("system/sign_in", messageReply "system/sign_in" "signed_in&un=listener@example.com")
-      , ("player/get_player_info", player)
-      , ("player/get_players", players)
-      , ("browse/get_music_sources", sources)
-      , ("browse/get_search_criteria", criteria)
-      , ("player/get_now_playing_media", nowPlaying)
-      , ("player/get_volume", messageReply "player/get_volume" "pid=-1245882071&level=15")
-      , ("player/get_mute", messageReply "player/get_mute" "pid=-1245882071&state=off")
-      , ("player/get_play_state", messageReply "player/get_play_state" "pid=-1245882071&state=play")
-      , ("player/get_play_mode", messageReply "player/get_play_mode" "pid=-1245882071&repeat=on_all&shuffle=on")
-      ]
+  let answer line
+        | commandPath line == "browse/get_search_criteria" = numbered line criteria
+        | otherwise = others line
+      others =
+        scripted
+          [ ("system/check_account", messageReply "system/check_account" "signed_out")
+          , ("system/sign_in", messageReply "system/sign_in" "signed_in&un=listener@example.com")
+          , ("player/get_player_info", player)
+          , ("player/get_players", players)
+          , ("browse/get_music_sources", sources)
+          , ("player/get_now_playing_media", nowPlaying)
+          , ("player/get_volume", messageReply "player/get_volume" "pid=-1245882071&level=15")
+          , ("player/get_mute", messageReply "player/get_mute" "pid=-1245882071&state=off")
+          , ("player/get_play_state", messageReply "player/get_play_state" "pid=-1245882071&state=play")
+          , ("player/get_play_mode", messageReply "player/get_play_mode" "pid=-1245882071&repeat=on_all&shuffle=on")
+          ]
+  pure answer
 
 -- A connection to a device answering with `reply` on both lanes. The test
 -- gets the connection and the device's end of the events lane, to push
@@ -788,6 +791,20 @@ spec = do
         _ <- awaitState state ((== 3) . (.volume))
         st <- readTVarIO state
         st.catalogue.sources `shouldBe` []
+
+    -- Read for the second time, and the device is busy at just the moment
+    -- it is asked how to search. The first reading takes commands 0 to 13.
+    it "still knows how to search when that cannot be read again" $ do
+      reply <- startUpReplies
+      let number = maybe 0 fst . BC.readInt . BS.drop 9 . snd . BS.breakSubstring "SEQUENCE="
+          busyLater line
+            | commandPath line == "browse/get_search_criteria" && number line > 13 = failReply "browse/get_search_criteria" "eid=13&text=Processing previous command"
+            | otherwise = reply line
+          events = [bareEvent "sources_changed", bareEvent "sources_changed", eventLine "player_volume_changed" "pid=-1245882071&level=3&mute=off"]
+      (st, commands) <- withTrackerSeen params busyLater events $ \state ->
+        awaitState state ((== 3) . (.volume)) >> readTVarIO state
+      length (filter ((== "browse/get_search_criteria") . commandPath . snd) commands) `shouldBe` 22
+      searchable TrackKind st.catalogue `shouldBe` [(SourceId 10, SearchCriteriaId 3)]
 
     it "survives a catalogue re-read the device never answers" $ do
       reply <- startUpReplies

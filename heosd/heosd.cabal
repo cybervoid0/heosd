@@ -57,6 +57,7 @@ library
     hs-source-dirs:   src
     exposed-modules:  Heosd.Config
                       Heosd.Mcp
+                      Heosd.Signals
     build-depends:    heos
                     , text
                     , mtl
@@ -67,6 +68,7 @@ library
                     , aeson
                     , yaml
                     , iproute
+                    , unix ^>=2.8
 
 executable heosd
     import:           defaults
@@ -86,7 +88,6 @@ executable heosd
                     , directory
                     , iproute
                     , mcp-server ^>=0.2.0.2
-                    , unix ^>=2.8
     ghc-options:      -threaded -rtsopts
 
 test-suite heosd-test
@@ -99,6 +100,7 @@ test-suite heosd-test
     main-is:          Main.hs
     other-modules:    Heosd.McpSpec
                       Heosd.ConfigSpec
+                      Heosd.SignalsSpec
                       Heos.FakeDevice
                       Heos.FakeAmp
     build-tool-depends: hspec-discover:hspec-discover
@@ -120,3 +122,4 @@ test-suite heosd-test
                     , containers
                     , mcp-server ^>=0.2.0.2
                     , mtl
+                    , unix

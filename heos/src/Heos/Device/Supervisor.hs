@@ -26,12 +26,13 @@ import Data.Bool (bool)
 import Data.Functor ((<&>))
 import Data.IORef (IORef, newIORef, readIORef)
 import Data.List.NonEmpty qualified as NE
-import Data.Maybe (fromMaybe)
+import Data.Maybe (isNothing)
 import Data.Text qualified as T
 import Data.Void (absurd)
 import Heos.App (runApp)
+import Heos.Command.Heos (Command (GetPlayers))
 import Heos.Connection.Avr (parseAddress, withAvr)
-import Heos.Connection.Heos (getPlayer, subscribe, withConnection)
+import Heos.Connection.Heos (getPlayer, sendCommand, subscribe, withConnection)
 import Heos.Connection.Heos.Types (HeosEnv (..), HeosM, HeosSockets (..))
 import Heos.Device.Parameters (DeviceParams (..), HeosParams (..))
 import Heos.Device.State (eventTracker, initialize)
@@ -127,12 +128,15 @@ reconnecting params findAddr act = go
 -- it current, and runs the action. The control line goes to the chosen
 -- player, which may be another device than the one we are connected to:
 -- connected to the bedroom, told to use the kitchen, power is the kitchen's.
+-- When the device does not say where the kitchen is, there is no control
+-- line: the only address left is the bedroom's.
 deviceInit :: DeviceParams -> IORef Bool -> (DeviceEnv -> IO a) -> HeosM a
 deviceInit params established act = do
   heos <- ask
   player <- getPlayer
-  let avrAddress = fromMaybe heos.sockets.address (player.ip >>= parseAddress)
-  liftIO . withAvr params.avr avrAddress $ \avrEnv -> runApp heos $ do
+  avrAddress <- maybe (addressOfOnly heos player) (pure . Just) (player.ip >>= parseAddress)
+  let controlLine = maybe (withAvr Nothing heos.sockets.address) (withAvr params.avr) avrAddress
+  liftIO . controlLine $ \avrEnv -> runApp heos $ do
     chan <- subscribe
     state <- initialize >>= newTVarIO
     queueLock <- newMVar ()
@@ -141,6 +145,14 @@ deviceInit params established act = do
     inDevice initLog
     writeIORef established True
     (race (eventTracker chan state) (liftIO (act devEnv)) >>= either absurd pure) `finally` inDevice exitLog
+ where
+  -- A player without an address that is the only one is the device we are
+  -- connected to.
+  addressOfOnly heos player =
+    sendCommand GetPlayers >>= \case
+      [_] -> pure (Just heos.sockets.address)
+      _ | isNothing params.avr -> pure Nothing
+      _ -> Nothing <$ logMsg Warn ("No power control: the device does not say the address of " <> T.unpack player.name)
 
 initLog :: DeviceM ()
 initLog = do

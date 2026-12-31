@@ -138,7 +138,7 @@
 | `Heos.Discovery` | поиск аппарата по SSDP | `discover` |
 | `Heos.Connection.Framing` | байты в строки, общий цикл чтения сокета | `readLines`, `feedChunk`, `Pending` |
 | `Heos.Connection.Heos.Types` | записи HEOS-соединения | `HeosEnv`, `HeosM`, `HeosSockets`, `HeosState`, `Waiting` |
-| `Heos.Connection.Heos` | два сокета, читатели, heartbeat, отправка команд | `withConnection`, `sendCommand`, `sendEventCommand`, `subscribe`, `getPlayerId`, `newEnv`, `serving`, `findBox` |
+| `Heos.Connection.Heos` | два сокета, читатели, heartbeat, отправка команд | `withConnection`, `sendCommand`, `sendEventCommand`, `subscribe`, `getPlayerId`, `newEnv`, `serving`, `ownerOf` |
 | `Heos.Connection.Avr.Types` | запись telnet-линии | `AvrEnv`, `AvrM` |
 | `Heos.Connection.Avr` | telnet-линия усилителя | `withAvr`, `sendAvrCommand`, `answerOf` |
 
@@ -146,7 +146,9 @@ HEOS-соединение это два сокета, как советует п
 события, по другому команды. Что у них общего:
 
 - На каждый сокет свой читатель (`readLines` из `Framing`) и свой heartbeat.
-- Команды уходят по одной (`sendLock`). Ответ находит ждущего через `findBox`: по номеру `SEQUENCE`, а где аппарат его не вернул, по имени команды.
+- Команды уходят по одной (`sendLock`). Чей это ответ, решает `ownerOf`: по номеру `SEQUENCE`, а где аппарат его не вернул, по имени команды.
+- Команда, ответа на которую не дождались, остаётся в списке `waiting`. Если вслед за ней спросили то же самое и пришёл ответ без номера, он может быть на любую из двух. Гадать нельзя: соединение открывается заново.
+- Обмен идёт в своём потоке. Если того, кто спросил, отменили, он уходит сразу, а команда остаётся на проводе до ответа, и следующая ждёт.
 - Плеер не параметр: после подключения `readPid` спрашивает `get_players`, берёт первого и кладёт его номер в `state.pid`. Дальше его читает `getPlayerId`. Пустой список это `NoPlayers`.
 - `withConnection` открывает сокеты и делает три шага: `newEnv` создаёт окружение, `serving` запускает читателей и heartbeat рядом с действием, `readPid` узнаёт плеер. `newEnv` и `serving` принимают готовые сокеты, поэтому тесты подставляют свои.
 
@@ -214,6 +216,7 @@ Tidal это `(10, 3)`, и берётся первая. Если искать н
 | модуль | что в нём | главное |
 | -- | -- | -- |
 | `Heosd.Mcp` | инструменты агента и их ответы словами | `HeosTool`, `handleTool`, `serverInfo`, `descriptions` |
+| `Heosd.Signals` | завершение по Ctrl-C и SIGTERM: сначала вернуть громкость | `untilToldToEnd` |
 | `Heosd.Config` | форма YAML-файла; каждая секция необязательна; `Seconds` пропускает только положительное число | `Config`, `Seconds` |
 
 Один конструктор `HeosTool` это один инструмент: `heos_status`,
@@ -256,7 +259,7 @@ Tidal это `(10, 3)`, и берётся первая. Если искать н
 | -- | -- |
 | `UrlSpec`, `CommandSpec`, `EnvelopeSpec`, `PayloadSpec` | протокол: строки, команды, разбор ответов и записанных ответов аппарата |
 | `FramingSpec` | разрезание потока байт на строки: `splitLines`, `feedChunk` |
-| `ConnectionSpec` | HEOS-соединение: читатель, отправка, `findBox` |
+| `ConnectionSpec` | HEOS-соединение: читатель, отправка, `ownerOf` |
 | `AvrSpec` | telnet-линия и питание |
 | `DeviceSpec` | старт, вход в аккаунт, `eventTracker`, `searchable` |
 | `ReconnectSpec` | `reconnecting`: обрывы и повторы |

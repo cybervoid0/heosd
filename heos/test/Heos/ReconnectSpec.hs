@@ -344,6 +344,11 @@ reconnectingSpec = describe "reconnecting" $ do
     called `shouldSatisfy` isInfixOf "connected to 0.0.0.0:"
     seen `shouldBe` ["PWSTANDBY"]
 
+  -- Connected to the bedroom, told to use the kitchen, and nobody says where
+  -- the kitchen is. The only address left is the bedroom's: no power then.
+  it "sends power nowhere when the chosen player is one of several and has no address" $
+    powerWith (Just "Kitchen") [("Bedroom", "0.0.0.0"), ("Kitchen", "")] `shouldThrow` (== AvrDisabled)
+
   -- Stage 34a: the telnet port refuses, HEOS is fine. The link comes up
   -- without the telnet line instead of failing as a whole: the action
   -- runs once, on the first connection, and only power is not available.
@@ -403,6 +408,15 @@ reconnectingSpec = describe "reconnecting" $ do
       playing `shouldBe` Nothing
       wait device
 
+  it "comes up when the device refuses to name the track that is playing" $
+    withDevice $ \params srv -> do
+      refusing <- deviceThat [("player/get_now_playing_media", failReply "player/get_now_playing_media" "eid=4&text=Requested data not available")]
+      device <- async (serveWith refusing srv)
+      live <- bounded $ reconnecting params (pure loopback) (\dev -> (.live) <$> readTVarIO dev.state)
+      live.nowPlaying `shouldBe` Nothing
+      live.volume `shouldBe` 15
+      wait device
+
   -- The device is switched off at the wall: its address does not refuse,
   -- it is silent. 192.0.2.1 is set aside for examples, nobody is there.
   -- Left to the system, one attempt would take over a minute.
@@ -410,8 +424,11 @@ reconnectingSpec = describe "reconnecting" $ do
     withDevice $ \params srv -> do
       (findAddr, asked) <- scripted [Right (tupleToHostAddress (192, 0, 2, 1)), Right loopback]
       device <- async (serve srv)
+      began <- getMonotonicTime
       result <- bounded $ reconnecting (withHeos (\h -> h{commandTimeout = 0.2}) params) findAddr (\_ -> pure True)
+      ended <- getMonotonicTime
       result `shouldBe` True
+      when (ended - began < 0.2) $ pendingWith "this network refuses 192.0.2.1 at once, so nothing had to be waited for"
       asked >>= (`shouldBe` 2)
       wait device
 

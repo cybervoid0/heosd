@@ -4,7 +4,7 @@ import Control.Concurrent (threadDelay)
 import Control.Concurrent.Async (concurrently)
 import Control.Concurrent.STM (atomically, newTVarIO, stateTVar)
 import Control.Exception (try)
-import Control.Monad (void)
+import Control.Monad (void, when)
 import Data.ByteString.Char8 qualified as BC
 import Data.List (isInfixOf, isPrefixOf)
 import Data.Maybe (isJust)
@@ -160,8 +160,11 @@ spec = do
     -- 192.0.2.1 is set aside for examples: nobody answers there. Left to
     -- the system, the attempt would take over a minute.
     it "does not wait long for an address that does not answer" $ do
+      began <- getMonotonicTime
       result <- bounded $ withAvr (Just (ampParams 23)) (tupleToHostAddress (192, 0, 2, 1)) (traverse askPower)
+      ended <- getMonotonicTime
       result `shouldBe` Just (Left AvrUnavailable)
+      when (realToFrac (ended - began) < (ampParams 23).requestTimeout) $ pendingWith "this network refuses 192.0.2.1 at once, so nothing had to be waited for"
 
     -- Switched off in the config ("avr: false"): no parameters, so no
     -- connection is tried and nothing is said about it. Not a failure,

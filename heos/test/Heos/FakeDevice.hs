@@ -1,12 +1,13 @@
 -- | A stand-in for the receiver on the far end of a socket. Answers every
 --   command with a success reply that echoes the command's path and query,
---   SEQUENCE included, the way the real device does; so 'findBox' finds the
---   right box and the connection code can't tell it from a real one.
+--   SEQUENCE included, the way the real device does; so 'ownerOf' finds the
+--   right command and the connection code can't tell it from a real one.
 module Heos.FakeDevice (
   answering,
   answeringWith,
   replyTo,
   scripted,
+  numbered,
   messageReply,
   failReply,
   playersLine,
@@ -107,6 +108,17 @@ answeringThen reply record after sock = go emptyPending
 replyTo :: ByteString -> ByteString
 replyTo line =
   "{\"heos\": {\"command\": \"" <> commandPath line <> "\", \"result\": \"success\", \"message\": \"" <> commandQuery line <> "\"}}\r\n"
+
+-- | The recorded reply with the SEQUENCE of this command, as the device
+--   sends it: it copies the arguments of the request into the message.
+--   (The recordings were made without one.)
+numbered :: ByteString -> ByteString -> ByteString
+numbered line reply = start <> message <> "&" <> number <> rest
+ where
+  (start, after) = let (a, b) = BS.breakSubstring opening reply in (a <> opening, BS.drop (BS.length opening) b)
+  (message, rest) = BC.break (== '"') after
+  number = snd (BS.breakSubstring "SEQUENCE=" line)
+  opening = "\"message\": \""
 
 -- | Answer from a table by command path; anything else gets the echo reply.
 scripted :: [(ByteString, ByteString)] -> ByteString -> ByteString
@@ -238,8 +250,9 @@ withFakeDeviceAfter after avr reply act =
   withPair = bracket (socketPair AF_UNIX Stream 0) (\(a, b) -> close a >> close b)
   -- The volume and the play state are the device's own: a command changes
   -- them, a question is answered with them. As if the event about each
-  -- change came at once, the tracked state is the same. What the test
-  -- scripts itself goes out as it is.
+  -- change came at once, the tracked state is the same. These answers carry
+  -- no SEQUENCE, as on the amplifier. What the test scripts itself goes out
+  -- as it is.
   replyFrom state line
     | reply line /= replyTo line = pure (reply line)
     | otherwise = do
@@ -248,8 +261,8 @@ withFakeDeviceAfter after avr reply act =
           forM_ told $ \change -> modifyTVar' state (\s -> s{live = change s.live})
           (.live) <$> readTVar state
         pure $ case commandPath line of
-          "player/get_volume" -> messageReply "player/get_volume" (commandQuery line <> "&level=" <> BC.pack (show live.volume))
-          "player/get_play_state" -> messageReply "player/get_play_state" (commandQuery line <> "&state=" <> BC.map toLower (BC.pack (show live.playState)))
+          "player/get_volume" -> messageReply "player/get_volume" (dropSeq (commandQuery line) <> "&level=" <> BC.pack (show live.volume))
+          "player/get_play_state" -> messageReply "player/get_play_state" (dropSeq (commandQuery line) <> "&state=" <> BC.map toLower (BC.pack (show live.playState)))
           _ -> reply line
   changes =
     [ ("player/set_volume", fmap (\n live -> live{volume = n}) . levelOf)

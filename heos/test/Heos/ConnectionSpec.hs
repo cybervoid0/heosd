@@ -1,7 +1,7 @@
 module Heos.ConnectionSpec (spec) where
 
 import Control.Concurrent (forkIO, newEmptyMVar, putMVar, takeMVar, threadDelay)
-import Control.Concurrent.Async (concurrently, race, withAsync)
+import Control.Concurrent.Async (async, cancel, concurrently, race, wait, withAsync)
 import Control.Concurrent.STM (TChan, TVar, atomically, check, modifyTVar', newEmptyTMVarIO, newTVarIO, readTChan, readTVar, readTVarIO)
 import Control.Exception (SomeException, bracket, try)
 import Control.Monad (forever)
@@ -11,12 +11,12 @@ import Data.ByteString qualified as BS
 import Data.ByteString.Char8 qualified as BC
 import Data.List (isInfixOf)
 import Data.Map.Strict qualified as Map
-import Data.Maybe (isNothing)
+import Data.Maybe (isJust, isNothing)
 import Data.Text.Encoding qualified as T
 import Heos.App (runApp)
 import Heos.Error (CommandError (..), ConnectionError (..))
 import Heos.FakeDevice (answering, answeringWith, commandPath, complaints, connected, connectedAs, eventLine, failReply, fixture, loopback, messageReply, scripted)
-import Heos.Internal (Command (..), HeosEnv (..), HeosEvent (..), HeosParams (..), HeosSockets (..), HeosState (..), Waiting (..), decodeQuery, findBox, getPlayerId, readLines, savePlayer)
+import Heos.Internal (Command (..), HeosEnv (..), HeosEvent (..), HeosParams (..), HeosSockets (..), HeosState (..), Owner (..), Waiting (..), decodeQuery, getPlayerId, ownerOf, readLines, savePlayer)
 import Heos.Internal qualified as Heos
 import Heos.Logger (Severity (..), capturing)
 import Heos.Types (ContainerId (..), Player (..), PlayerId (..), SourceId (..))
@@ -93,6 +93,13 @@ volumeReply n =
 failedLine :: ByteString
 failedLine =
   "{\"heos\": {\"command\": \"player/get_players\", \"result\": \"fail\", \"message\": \"eid=2&text=ID Not Valid\"}}\r\n"
+
+-- The volume as asked for, and as the amplifier tells it: without SEQUENCE.
+askLevel :: Command Int
+askLevel = GetVolume (PlayerId 1)
+
+levelReply :: ByteString -> ByteString
+levelReply level = messageReply "player/get_volume" ("pid=1&level=" <> level)
 
 -- A fail reply to a command without a result: nothing to decode, so the
 -- only way to notice it is the result field itself.
@@ -176,9 +183,9 @@ runWith params ours act =
 run :: Socket -> (HeosEnv -> IO a) -> IO a
 run = runWith testParams
 
--- How many commands are in flight right now.
+-- How many commands are waited for right now.
 inFlight :: HeosEnv -> IO Int
-inFlight conn = Map.size <$> readTVarIO conn.state.waiting
+inFlight conn = Map.size . Map.filter (isJust . (.box)) <$> readTVarIO conn.state.waiting
 
 spec :: Spec
 spec = do
@@ -366,15 +373,17 @@ spec = do
           answer <- exchange conn theirs (GetVolume (PlayerId 1)) (const (pure ())) [late, volumeReply 0]
           answer `shouldBe` 10
 
-    -- Stage 19: whoever gives up waiting (a timeout, a cancelled thread)
-    -- must leave nothing behind, or a late reply would find a box nobody
-    -- reads and the next command would be routed by a map with ghosts in it.
-    it "removes its box from the map when the wait is cancelled" $
-      withSocketPair $ \(ours, _) ->
+    -- The one who asked is gone at once; the command itself stays in flight
+    -- until the device answers it.
+    it "a cancelled command leaves nothing behind once it is answered" $
+      withSocketPair $ \(ours, theirs) ->
         run ours $ \conn -> do
           gaveUp <- timeout 100000 (sendCommand conn HeartBeat)
           gaveUp `shouldSatisfy` isNothing
-          inFlight conn `shouldReturn` 0
+          inFlight conn `shouldReturn` 1
+          sendAll theirs heartBeatLine
+          threadDelay 50000
+          Map.size <$> readTVarIO conn.state.waiting `shouldReturn` 0
 
     it "lets the next command through after a cancelled one" $
       withSocketPair $ \(ours, theirs) ->
@@ -660,6 +669,60 @@ spec = do
           exchange conn theirs (SetVolume (PlayerId 1) 20) (const (pure ())) [heartBeatLine, failReply "player/set_volume" "eid=9&text=Out of range"]
             `shouldThrow` (== Refused (Just 9) (Just "Out of range"))
 
+    -- The volume was 45 when it was asked for, and the device took too long.
+    -- Then somebody turned it down to 5, and it is asked for once more. The
+    -- amplifier puts no SEQUENCE in this reply: 45 must not pass for the
+    -- volume of now, a sleep timer would put it "back".
+    it "does not take a late volume for that of now, and connects anew" $
+      withSocketPair $ \(ours, theirs) ->
+        runWith
+          testParams{commandTimeout = 0.1}
+          ours
+          ( \conn -> do
+              _ <- try @CommandError (sendCommand conn askLevel) -- times out
+              _ <- recv theirs 4096
+              exchange conn theirs askLevel (const (pure ())) [levelReply "45", levelReply "5"]
+          )
+          `shouldThrow` isConnectionLost
+
+    it "asks for the volume again when the late reply came before that" $
+      withSocketPair $ \(ours, theirs) ->
+        runWith testParams{commandTimeout = 0.1} ours $ \conn -> do
+          _ <- try @CommandError (sendCommand conn askLevel) -- times out
+          _ <- recv theirs 4096
+          sendAll theirs (levelReply "45")
+          threadDelay 50000
+          exchange conn theirs askLevel (const (pure ())) [levelReply "5"] `shouldReturn` 5
+
+  describe "a cancelled command" $ do
+    it "keeps the next one waiting until it is answered, and takes its own answer" $
+      withSocketPair $ \(ours, theirs) ->
+        run ours $ \conn -> do
+          first <- async (sendCommand conn askLevel)
+          _ <- recv theirs 4096
+          cancel first
+          second <- async (sendCommand conn askLevel)
+          timeout 100_000 (recv theirs 4096) `shouldReturn` Nothing
+          sendAll theirs (levelReply "45")
+          _ <- recv theirs 4096
+          sendAll theirs (levelReply "5")
+          wait second `shouldReturn` 5
+
+    -- A megabyte does not fit on the way at once: the cancel comes when a
+    -- part of the line is gone. The rest has to follow it.
+    it "does not leave half a line for the next one to be glued to" $
+      withSocketPair $ \(ours, theirs) ->
+        run ours $ \conn -> do
+          long <- async (sendCommand conn (RenamePlaylist (SourceId 1025) (ContainerId "1") (T.decodeUtf8 (BC.replicate 1_000_000 'x'))))
+          threadDelay 50_000
+          cancel long
+          seen <- newTVarIO []
+          -- A short reply: an echo of the megabyte would be too long a line.
+          withAsync (answeringWith (\line -> messageReply (commandPath line) "") (\line -> atomically (modifyTVar' seen (line :))) theirs) $ \_ ->
+            sendCommand conn HeartBeat
+          commands <- reverse <$> readTVarIO seen
+          map commandPath commands `shouldBe` ["browse/rename_playlist", "system/heart_beat"]
+
   -- Stage 22. Heartbeats every 50 ms here; the daemon sends one every 30 s.
   describe "heartbeat" $ do
     -- The device drops a socket that stays silent, so each lane gets its
@@ -804,58 +867,65 @@ spec = do
         runConn testParams sockets (\_ -> close dev.devEvents >> forever (threadDelay 100000) :: IO ())
           `shouldThrow` isConnectionLost
 
-  describe "findBox" $ do
+  describe "ownerOf" $ do
     -- Boxes are TMVars, which compare by identity but have no Show: hence
     -- `is` instead of shouldBe.
     let is got want = (got == want) `shouldBe` True
+        volume = "player/get_volume"
+        waitingFor path box = Waiting{path, box = Just box}
+        givenUp path = Waiting{path, box = Nothing}
         twoInFlight = do
           a <- newEmptyTMVarIO
           b <- newEmptyTMVarIO
-          pure (a, b, Map.fromList [(7, Waiting "player/get_volume" a), (8, Waiting "browse/search" b)])
-        oneInFlight path = do
-          c <- newEmptyTMVarIO
-          pure (c, Map.singleton 3 (Waiting path c))
+          pure (a, b, Map.fromList [(7, waitingFor volume a), (8, waitingFor "browse/search" b)])
 
-    it "picks the box with the reply's SEQUENCE" $ do
-      (a, b, boxes) <- twoInFlight
-      findBox "browse/search" (Just "sid=10&SEQUENCE=8") boxes `is` Just b
-      findBox "player/get_volume" (Just "SEQUENCE=7&pid=1") boxes `is` Just a
+    it "goes by the reply's SEQUENCE" $ do
+      (a, b, commands) <- twoInFlight
+      ownerOf "browse/search" (Just "sid=10&SEQUENCE=8") commands `is` Owner b
+      ownerOf volume (Just "SEQUENCE=7&pid=1") commands `is` Owner a
 
-    it "finds nothing for a SEQUENCE nobody is waiting for" $ do
-      (_, _, boxes) <- twoInFlight
-      findBox "browse/search" (Just "pid=1&SEQUENCE=9") boxes `is` Nothing
+    it "finds nobody for a SEQUENCE nobody is waiting for" $ do
+      (_, _, commands) <- twoInFlight
+      ownerOf "browse/search" (Just "pid=1&SEQUENCE=9") commands `is` Stranger
 
-    -- The number matches but the command does not: a stale box under a
-    -- reused number, or a device echoing the wrong thing. Not ours.
+    -- The number matches but the command does not: a device echoing the
+    -- wrong thing. Not ours.
     it "refuses a SEQUENCE match when the command differs" $ do
-      (_, _, boxes) <- twoInFlight
-      findBox "player/get_volume" (Just "sid=10&SEQUENCE=8") boxes `is` Nothing
+      (_, _, commands) <- twoInFlight
+      ownerOf volume (Just "sid=10&SEQUENCE=8") commands `is` Stranger
 
-    -- No SEQUENCE: the reply can only be for the single command in flight,
-    -- and the command it names must be that one.
-    it "without a SEQUENCE picks the one box in flight" $ do
-      (c, boxes) <- oneInFlight "system/heart_beat"
-      findBox "system/heart_beat" (Just "") boxes `is` Just c
+    it "without a SEQUENCE goes by the name of the command" $ do
+      (a, _, commands) <- twoInFlight
+      ownerOf volume (Just "pid=1&level=10") commands `is` Owner a
 
-    it "without a SEQUENCE and no message still picks the one box in flight" $ do
-      (c, boxes) <- oneInFlight "system/heart_beat"
-      findBox "system/heart_beat" Nothing boxes `is` Just c
+    it "without a SEQUENCE and no message still goes by the name" $ do
+      c <- newEmptyTMVarIO
+      ownerOf "system/heart_beat" Nothing (Map.singleton 3 (waitingFor "system/heart_beat" c)) `is` Owner c
 
-    -- The review's case: a late reply to a command that already timed out,
-    -- arriving while the next command's box is the only one there.
-    it "without a SEQUENCE does not take the one box in flight when it waits for another command" $ do
-      (_, boxes) <- oneInFlight "player/get_volume"
-      findBox "browse/search" (Just "eid=12&text=System error") boxes `is` Nothing
+    it "without a SEQUENCE is nobody's when the command waited for is another" $ do
+      c <- newEmptyTMVarIO
+      ownerOf "browse/search" (Just "eid=12&text=System error") (Map.singleton 3 (waitingFor volume c)) `is` Stranger
 
-    -- Guessing between several would hand a reply to the wrong command.
-    it "without a SEQUENCE and several in flight refuses to guess" $ do
-      (_, _, boxes) <- twoInFlight
-      findBox "browse/search" (Just "") boxes `is` Nothing
-
-    it "without a SEQUENCE and nothing in flight finds nothing" $
-      findBox "system/heart_beat" (Just "") Map.empty `is` Nothing
+    it "with nothing in flight is nobody's" $
+      ownerOf "system/heart_beat" (Just "") Map.empty `is` Stranger
 
     -- A SEQUENCE that isn't a number is as good as none.
     it "treats a non-numeric SEQUENCE as absent" $ do
-      (c, boxes) <- oneInFlight "player/get_volume"
-      findBox "player/get_volume" (Just "pid=1&SEQUENCE=abc") boxes `is` Just c
+      (a, _, commands) <- twoInFlight
+      ownerOf volume (Just "pid=1&SEQUENCE=abc") commands `is` Owner a
+
+    it "knows the reply to a command that was given up on" $ do
+      ownerOf volume (Just "pid=1&level=45") (Map.singleton 3 (givenUp volume)) `is` Late 3
+      ownerOf volume (Just "pid=1&level=45") (Map.fromList [(3, givenUp volume), (5, givenUp volume)]) `is` Late 3
+      ownerOf "player/set_volume" (Just "pid=1&level=9&SEQUENCE=3") (Map.singleton 3 (givenUp "player/set_volume")) `is` Late 3
+
+    -- Asked at 45, no answer in time; the user turned it down to 5; asked
+    -- again. "45" may be to either, and "5" would look just the same.
+    it "does not guess between a command given up on and the same one now" $ do
+      c <- newEmptyTMVarIO
+      ownerOf volume (Just "pid=1&level=45") (Map.fromList [(3, givenUp volume), (4, waitingFor volume c)]) `is` Unclear
+
+    it "has nothing to guess when the reply carries its SEQUENCE" $ do
+      c <- newEmptyTMVarIO
+      let set = "player/set_volume"
+      ownerOf set (Just "pid=1&level=9&SEQUENCE=4") (Map.fromList [(3, givenUp set), (4, waitingFor set c)]) `is` Owner c

@@ -41,12 +41,13 @@ data HeosSockets = HeosSockets
   , commands :: Socket
   }
 
--- | A command waiting for its reply.
+-- | A command that was sent and not answered yet.
 data Waiting = Waiting
   { path :: Text
   -- ^ The command, such as @player\/get_volume@.
-  , box :: TMVar EitherEnvelope
-  -- ^ Where the reply is put.
+  , box :: Maybe (TMVar EitherEnvelope)
+  -- ^ Where the reply is put. 'Nothing' when nobody waits any longer: the
+  --   time was up, but the reply may still come.
   }
 
 -- | What the two sockets share, created once per connection.
@@ -55,11 +56,11 @@ data HeosState = HeosState
   -- ^ Every event the device sends; read a copy of it with
   --   'Heos.Connection.Heos.subscribe'.
   , waiting :: TVar (Map Int Waiting)
-  -- ^ The commands waiting for a reply, by sequence number.
+  -- ^ The commands not answered yet, by sequence number.
   , nextSeq :: TVar Int
   -- ^ The sequence number of the next command.
   , sendLock :: MVar ()
-  -- ^ Held while a command waits for its reply: one at a time.
+  -- ^ Held until a command is answered or its time is up: one at a time.
   , player :: MVar Player
   -- ^ The player the commands go to.
   }

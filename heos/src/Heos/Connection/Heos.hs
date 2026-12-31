@@ -23,12 +23,13 @@ module Heos.Connection.Heos (
   newEnv,
   serving,
   savePlayer,
-  findBox,
+  Owner (..),
+  ownerOf,
 ) where
 
 import Control.Concurrent (newEmptyMVar, newMVar)
 import Control.Concurrent.STM (newBroadcastTChanIO, newTVarIO)
-import Control.Monad (forM_, forever, unless, when)
+import Control.Monad (forM_, forever, void, when)
 import Control.Monad.Reader (MonadIO (liftIO), MonadReader (ask), asks)
 import Data.Aeson (eitherDecodeStrict)
 import Data.ByteString qualified as BS
@@ -36,7 +37,7 @@ import Data.Foldable (asum)
 import Data.List (find)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
-import Data.Maybe (fromMaybe, isJust, isNothing)
+import Data.Maybe (fromMaybe, isJust, isNothing, mapMaybe)
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Time (NominalDiffTime)
@@ -119,23 +120,39 @@ sendEventCommand :: Command a -> HeosM a
 sendEventCommand cmd = loggedInfo (show cmd) $ asks (.sockets.events) >>= (`sendOn` cmd)
 
 -- Sends a command on the given socket and waits for its reply.
+--
+-- The exchange runs in a thread of its own. A caller that is cancelled goes
+-- away at once, but the command stays on the wire until it is answered or
+-- its time is up, and the next one waits for that. Otherwise the next one
+-- could land in the middle of a half sent line, or get this one's reply.
 sendOn :: Socket -> Command a -> HeosM a
 sendOn sock cmd = do
   HeosEnv{state} <- ask
-  U.withMVar state.sendLock $ \_ -> do
+  U.mask_ $ do
+    U.takeMVar state.sendLock
+    let release = U.putMVar state.sendLock ()
+    running <- U.asyncWithUnmask (\unmask -> unmask (exchange state) `U.finally` release) `U.onException` release
+    U.wait running
+ where
+  exchange state = do
     seqNo <- U.atomically $ U.readTVar state.nextSeq <* U.modifyTVar' state.nextSeq (+ 1)
     box <- U.newEmptyTMVarIO
-    let waiting = Waiting{box, path = fst . commandParts $ cmd}
-        register = U.atomically $ U.modifyTVar' state.waiting (Map.insert seqNo waiting)
-        forget = U.atomically $ U.modifyTVar' state.waiting (Map.delete seqNo)
-    U.bracket_ register forget $ do
-      sending (renderCommand seqNo cmd)
-      env <- inTime (U.atomically $ U.takeTMVar box) >>= maybe (U.throwIO NoReply) (either U.throwIO pure)
-      -- A reply that names an error is one, even without a result.
-      let message = fromMaybe "" env.heos.message
-          failed = env.heos.result == Just Fail || isNothing env.heos.result && isJust (lookupParam "eid" (decodeQuery message))
-      if failed then U.throwIO (findError message) else either U.throwIO pure $ decodeReply env cmd
- where
+    let remember = U.modifyTVar' state.waiting . Map.insert seqNo . Waiting (fst (commandParts cmd))
+        forget = U.modifyTVar' state.waiting (Map.delete seqNo)
+        -- The reply may still come, and must not pass for that of a later
+        -- command.
+        giveUp = U.tryTakeTMVar box >>= \late -> late <$ when (isNothing late) (remember Nothing)
+    U.atomically $ remember (Just box)
+    sending (renderCommand seqNo cmd) `U.onException` U.atomically forget
+    inTime (U.atomically $ U.takeTMVar box) >>= maybe (U.atomically giveUp) (pure . Just) >>= \case
+      Nothing -> U.throwIO NoReply
+      Just reply -> do
+        U.atomically forget
+        env <- either U.throwIO pure reply
+        -- A reply that names an error is one, even without a result.
+        let message = fromMaybe "" env.heos.message
+            failed = env.heos.result == Just Fail || isNothing env.heos.result && isJust (lookupParam "eid" (decodeQuery message))
+        if failed then U.throwIO (findError message) else either U.throwIO pure $ decodeReply env cmd
   inTime act = asks (.params.commandTimeout) >>= \limit -> U.timeout (toMicros limit) act
   -- A device that has stopped reading leaves a command half sent. Nothing
   -- can follow it on this socket, so the socket is closed: the reader sees
@@ -237,15 +254,23 @@ reader sock = do
       Right (IncomingEvent event _) -> U.atomically . U.writeTChan events $ event
       Right (IncomingPending _) -> pure ()
       Right (IncomingResponse env) -> do
-        delivered <- U.atomically $ do
-          waitMap <- U.readTVar waiting
-          let HeosHeader{command, message} = env.heos
-              mbBox = findBox command message waitMap
-          maybe (pure False) (\box -> U.tryPutTMVar box (Right env)) mbBox
-        -- The whole line only at Debug: it may hold the account's email.
-        unless delivered $ do
-          logMsg Warn ("Stray reply: " <> T.unpack env.heos.command <> maybe "" ((", " <>) . show) env.heos.result)
-          logMsg Debug ("Stray reply in full: " <> show env)
+        let HeosHeader{command, message} = env.heos
+        verdict <- U.atomically $ do
+          owner <- ownerOf command message <$> U.readTVar waiting
+          case owner of
+            Owner box -> void (U.tryPutTMVar box (Right env))
+            Late seqNo -> U.modifyTVar' waiting (Map.delete seqNo)
+            _ -> pure ()
+          pure owner
+        case verdict of
+          Owner _ -> pure ()
+          Unclear -> do
+            logMsg Warn ("Cannot tell which " <> T.unpack command <> " this reply is to, connecting anew")
+            U.throwIO ConnectionLost
+          -- The whole line only at Debug: it may hold the account's email.
+          _ -> do
+            logMsg Warn ("Stray reply: " <> T.unpack command <> maybe "" ((", " <>) . show) env.heos.result)
+            logMsg Debug ("Stray reply in full: " <> show env)
       Left err -> do
         logMsg Warn ("Unreadable line: " <> err)
         logMsg Debug ("Unreadable line in full: " <> show bs)
@@ -253,7 +278,7 @@ reader sock = do
     waiting <- asks (.state.waiting)
     U.atomically $ do
       mapping <- U.readTVar waiting
-      forM_ mapping $ \w -> U.tryPutTMVar w.box (Left ConnectionLost)
+      forM_ (mapMaybe (.box) (Map.elems mapping)) $ \box -> U.tryPutTMVar box (Left ConnectionLost)
       U.writeTVar waiting Map.empty
 
 -- Keeps one socket alive with a heartbeat every heartbeatDelay; a
@@ -263,14 +288,35 @@ heartBeat sock = do
   delay <- asks (.params.heartbeatDelay)
   forever $ threadDelay (toMicros delay) >> loggedDebug (show HeartBeat) (sendOn sock HeartBeat)
 
--- | The waiting command a reply belongs to. Takes the command of the
---   reply, its message, and the commands that wait; 'Nothing' when none
---   of them waits for this reply.
-findBox :: Text -> Maybe Text -> Map Int Waiting -> Maybe (U.TMVar EitherEnvelope)
-findBox cmdPath mbMsg boxes = (.box) <$> (candidate >>= same)
+-- | Whose reply has come.
+data Owner
+  = -- | Of the command that waits for it here.
+    Owner (U.TMVar EitherEnvelope)
+  | -- | Of the command with this number, which was given up on.
+    Late Int
+  | -- | Of nobody.
+    Stranger
+  | -- | Of one of several, and nothing tells which.
+    Unclear
+  deriving (Eq)
+
+-- | Find out whose reply it is. Takes the command of the reply, its
+--   message, and the commands that were sent and not answered yet.
+--
+--   A reply with a SEQUENCE belongs to the command with that number. The
+--   device leaves it out of the replies it words itself, such as that to
+--   @player\/get_volume@: those belong to the only command of that name.
+--   When an earlier one of the same name was given up on, the reply may be
+--   to either of them: the volume of a minute ago must not pass for that of
+--   now.
+ownerOf :: Text -> Maybe Text -> Map Int Waiting -> Owner
+ownerOf path message sent = case seqNo of
+  Just n -> maybe Stranger (owner n) (Map.lookup n sameName)
+  Nothing -> case Map.toList sameName of
+    [] -> Stranger
+    [(n, w)] -> owner n w
+    several@((oldest, _) : _) -> if any (isJust . (.box) . snd) several then Unclear else Late oldest
  where
-  candidate = case seqNo of
-    Just sn -> Map.lookup sn boxes
-    Nothing -> case Map.elems boxes of [w] -> Just w; _ -> Nothing
-  same w = if w.path == cmdPath then Just w else Nothing
-  seqNo = mbMsg >>= lookupParam "SEQUENCE" . decodeQuery >>= readMaybe . T.unpack
+  sameName = Map.filter ((== path) . (.path)) sent
+  owner n = maybe (Late n) Owner . (.box)
+  seqNo = message >>= lookupParam "SEQUENCE" . decodeQuery >>= readMaybe . T.unpack
