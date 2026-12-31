@@ -142,6 +142,8 @@ test-suite heos-test
                       Heos.TimeSpec
                       Heos.FakeDevice
                       Heos.FakeAmp
+    -- Like the program itself: what goes wrong between threads should show.
+    ghc-options:      -threaded -with-rtsopts=-N4
     build-tool-depends: hspec-discover:hspec-discover ^>=2.11
     build-depends:    heos
                     , text
