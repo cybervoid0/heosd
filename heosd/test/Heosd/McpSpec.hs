@@ -876,6 +876,20 @@ spec = describe "Heosd.Mcp" $ do
       cmds <- afterwards <$> brokenFade (\live -> live{D.playState = H.Stop}) soon
       cmds `shouldBe` [("player/set_volume", "pid=1&level=15")]
 
+    -- The link was dead before the first step: this is no broken fade, and
+    -- the music must not be cut off at full volume. The knob was turned to 3
+    -- meanwhile, which is no reason to let it play all night.
+    it "fades from the start when the link was dead before the first step" $ do
+      asked <- newIORef (0 :: Int)
+      let dead line = if "level=14&" `BS.isInfixOf` line then "" else replyTo line
+          getDevice d = do
+            n <- atomicModifyIORef' asked (\n -> (n + 1, n))
+            if n == 0 then pure d else withLiveState (\live -> live{D.volume = 3}) d
+      (_, cmds) <- withLive dead $ \d -> soon >>= \deadline -> fadeOutBy mempty (getDevice d) deadline 0.01
+      drop 2 (sent cmds)
+        `shouldBe` [("player/set_volume", "pid=1&level=" <> n) | n <- ["2", "1", "0"]]
+          <> [("player/set_play_state", "pid=1&state=stop"), ("player/set_volume", "pid=1&level=3")]
+
     -- The user is awake after all and has turned the knob.
     it "touches nothing after a broken fade when somebody has changed the volume" $ do
       cmds <- afterwards <$> brokenFade (\live -> live{D.volume = 12}) soon

@@ -298,7 +298,7 @@ handleTool logger settings getDevice timerVar _ tool = logging onDevice `catches
         -- tell them that the music will play till morning.
         sessionNote = if timerEndsWithClient then " This works only while this app stays open: tell the user not to close it." else ""
         runThread endsAt = do
-          threadDelay (minutes * 60 * 1_000_000)
+          waitUntil endsAt
           fadeOutBy logger getDevice (addUTCTime timerPatience endsAt) 30
 
         logFailure e = logger.logAt Warn $ "Sleep timer has failed with: " <> displayException e
@@ -332,6 +332,14 @@ handleTool logger settings getDevice timerVar _ tool = logging onDevice `catches
           | null queue -> pure . toolError $ "The queue is empty: there is nothing to save."
           | any (\pl -> pl.name == n) playlists -> pure . toolError $ "A playlist named \"" <> n <> "\" already exists. Choose another name, or delete it first if the user agrees."
           | otherwise -> saveQueueAsPlaylist n >> pure (done ("The queue is saved as \"" <> n <> "\"."))
+
+-- | Wait until this moment by the clock on the wall. One long 'threadDelay'
+--   would not do: on Linux it stands still while a laptop sleeps, and would
+--   end that much later.
+waitUntil :: UTCTime -> IO ()
+waitUntil moment = do
+  left <- (moment `diffUTCTime`) <$> getCurrentTime
+  when (left > 0) $ threadDelay (ceiling (1_000_000 * min 10 left)) >> waitUntil moment
 
 -- | How late a sleep timer may still stop the music. Past that the user is
 --   not falling asleep any more: a laptop that was shut at 23:00 and opened
@@ -377,16 +385,19 @@ fadeOutBy logger getDevice deadline duration = do
       fade dev = do
         (state, volume) <- runApp dev ((,) <$> getPlayState <*> getVolume)
         when (state == H.Play) $
-          runApp dev (fadeOut duration)
-            `onException` (runApp dev getVolume >>= writeIORef broken . Just . BrokenFade volume)
+          runApp dev (fadeOut duration) `onException` do
+            reached <- runApp dev getVolume
+            -- Not one step quieter: there is nothing to put back, and the
+            -- next attempt fades from the start.
+            when (reached /= volume) $ writeIORef broken (Just (BrokenFade volume reached))
 
       finish fadeLeft = do
         untouched <- leftAlone fadeLeft <$> getVolume
         state <- getPlayState
         late <- liftIO tooLate
-        when untouched $ do
-          when (state == H.Play && not late) stop
-          setVolume fadeLeft.before
+        if untouched
+          then when (state == H.Play && not late) stop >> setVolume fadeLeft.before
+          else liftIO $ logger.logAt Warn "Sleep timer: somebody has changed the volume, leaving the music alone."
 
       -- Cancelled, or refused by the device: one last try for the volume.
       putBack = readIORef broken >>= mapM_ (\fadeLeft -> getDevice >>= \dev -> runApp dev (putVolumeBack fadeLeft))

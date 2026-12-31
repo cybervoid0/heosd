@@ -11,7 +11,7 @@ import Heosd.Mcp
 import MCP.Server
 import MCP.Server.Derive
 import Settings (AppSettings (..))
-import System.Posix.Signals (Handler (CatchOnce), installHandler, sigHUP, sigINT, sigTERM)
+import System.Posix.Signals (Handler (Catch), installHandler, sigINT, sigTERM)
 
 -- | How the agent talks to the daemon: Stdio when the client starts it
 --   itself, Http when it already runs and listens on a port.
@@ -34,10 +34,13 @@ serve mode AppSettings{deviceParams, httpConfig, toolSettings} = do
         race_ (takeMVar told) run `finally` stopTimer timer
 
 -- | Filled when the program is told to end: Ctrl-C, or the SIGTERM of a
---   client or of systemd. Left to itself, SIGTERM ends it on the spot. A
---   second signal of the same kind still does.
+--   client or of systemd. Left to itself, SIGTERM ends it on the spot.
+--
+--   A repeated signal changes nothing: after npx, one Ctrl-C arrives twice,
+--   from the terminal and from the launcher. SIGHUP is left alone: under
+--   nohup it is ignored, and a handler here would undo that.
 toldToEnd :: IO (MVar ())
 toldToEnd = do
   told <- newEmptyMVar
-  forM_ [sigINT, sigTERM, sigHUP] $ \signal -> installHandler signal (CatchOnce (void (tryPutMVar told ()))) Nothing
+  forM_ [sigINT, sigTERM] $ \signal -> installHandler signal (Catch (void (tryPutMVar told ()))) Nothing
   pure told
