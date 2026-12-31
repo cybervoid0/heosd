@@ -877,28 +877,24 @@ spec = describe "Heosd.Mcp" $ do
       cmds `shouldBe` [("player/set_volume", "pid=1&level=15")]
 
     -- The link was dead before the first step: this is no broken fade, and
-    -- the music must not be cut off at full volume. The knob was turned to 3
-    -- meanwhile, which is no reason to let it play all night.
+    -- the music must not be cut off at full volume.
     it "fades from the start when the link was dead before the first step" $ do
-      asked <- newIORef (0 :: Int)
-      let dead line = if "level=14&" `BS.isInfixOf` line then "" else replyTo line
-          getDevice d = do
-            n <- atomicModifyIORef' asked (\n -> (n + 1, n))
-            if n == 0 then pure d else withLiveState (\live -> live{D.volume = 3}) d
-      (_, cmds) <- withLive dead $ \d -> soon >>= \deadline -> fadeOutBy mempty (getDevice d) deadline 0.01
+      let deadOnce line = if "level=14&SEQUENCE=0" `BS.isInfixOf` line then "" else replyTo line
+      (_, cmds) <- withLive deadOnce $ \d -> soon >>= \deadline -> fadeOutBy mempty (pure d) deadline 0.01
       drop 2 (sent cmds)
-        `shouldBe` [("player/set_volume", "pid=1&level=" <> n) | n <- ["2", "1", "0"]]
-          <> [("player/set_play_state", "pid=1&state=stop"), ("player/set_volume", "pid=1&level=3")]
+        `shouldBe` [("player/set_volume", "pid=1&level=" <> BC.pack (show n)) | n <- [14, 13 .. 0 :: Int]]
+          <> [("player/set_play_state", "pid=1&state=stop"), ("player/set_volume", "pid=1&level=15")]
 
-    -- The user is awake after all and has turned the knob.
-    it "touches nothing after a broken fade when somebody has changed the volume" $ do
-      cmds <- afterwards <$> brokenFade (\live -> live{D.volume = 12}) soon
-      cmds `shouldBe` []
-
-    -- The fade lasts 0.01 s, the command without an answer 1 s.
-    it "puts the volume back after a broken fade even when it is too late to stop the music" $ do
-      cmds <- afterwards <$> brokenFade id (addUTCTime 0.5 <$> getCurrentTime)
-      cmds `shouldBe` [("player/set_volume", "pid=1&level=15")]
+    -- The link is dead when heosd is told to end. The volume cannot be put
+    -- back, and that must not be taken for one more reason to try again.
+    it "can be cancelled in the middle of a fade on a dead link" $ do
+      let dead line = if commandPath line == "player/set_volume" then "" else replyTo line
+      (ended, _) <- withLive dead $ \d -> do
+        deadline <- addUTCTime 3600 <$> getCurrentTime
+        timer <- async (fadeOutBy mempty (pure d) deadline 10) >>= timerDue 0
+        threadDelay 200_000
+        timeout 4_000_000 (stopTimer timer)
+      ended `shouldBe` Just ()
 
     -- A laptop shut in the evening and opened the next one: somebody is
     -- listening to music, and the timer of yesterday leaves it alone.

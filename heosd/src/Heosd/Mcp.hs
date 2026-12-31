@@ -32,8 +32,8 @@ module Heosd.Mcp (
 import Control.Applicative ((<|>))
 import Control.Concurrent (readMVar, threadDelay)
 import Control.Concurrent.Async (Async)
-import Control.Exception (Handler (..), catches, onException, throwIO)
-import Control.Monad (forM_, mfilter, void, when)
+import Control.Exception (Handler (..), catches, throwIO)
+import Control.Monad (forM_, mfilter, when)
 import Control.Monad.Reader (ReaderT (runReaderT), liftIO)
 import Data.Bool (bool)
 import Data.IORef (newIORef, readIORef, writeIORef)
@@ -48,7 +48,6 @@ import Heos.Logger (Logger (logAt), Severity (Debug, Warn), loggedInfo, timed)
 import Heos.Operations
 import Heos.Types qualified as H
 import MCP.Server (ClientContext, Content (..), McpServerInfo (..), ToolResult, toolError, toolResult)
-import System.Timeout (timeout)
 import Text.Read (readMaybe)
 import UnliftIO (MVar, async, cancel, catch, displayException, handleAny, modifyMVar_, poll)
 
@@ -347,68 +346,44 @@ waitUntil moment = do
 timerPatience :: NominalDiffTime
 timerPatience = 60 * 60
 
--- | A fade that broke off: the volume before it, and the one it had reached.
-data BrokenFade = BrokenFade {before :: Int, reached :: Int}
-
 -- | Fade the music out over the given time and stop it. When there is no
 --   connection at that moment, wait for the device to come back and then do
 --   it: the user is asleep and will not ask again. Past the deadline it
---   gives up.
+--   gives up and touches nothing.
 --
---   A link that drops half way leaves the volume low: the fade started at
---   25 and broke off at 8. Whatever happens next, the 25 is put back, by the
---   next attempt or when the timer is cancelled; unless the volume is no
---   longer 8. Then somebody has changed it, and nothing is touched.
+--   A link that drops half way leaves the volume low. Say it was 25 before
+--   the fade and is 8 now: the next attempt stops the music and puts the 25
+--   back. It does not ask who made it 8: the music stops either way.
 fadeOutBy :: Logger -> IO DeviceEnv -> UTCTime -> NominalDiffTime -> IO ()
-fadeOutBy logger getDevice deadline duration = do
-  broken <- newIORef Nothing
-  let go severity =
-        step `catches` [Handler (again severity . displayException @ConnectionError), Handler (noReply severity)]
-      -- A link that is gone but not noticed yet looks like this. Any other
-      -- answer would be the same the next time.
-      noReply severity = \case
-        NoReply -> again severity (displayException NoReply)
-        other -> throwIO other
-      again severity why = do
-        logger.logAt severity $ "Sleep timer: " <> why <> ". Trying until the device is back."
-        threadDelay 1_000_000
-        go Debug
-
-      -- Too late is checked on both sides: the device may never come, or be
-      -- long in coming.
-      step = unlessTooLate $ getDevice >>= \dev -> unlessTooLate (readIORef broken >>= maybe (fade dev) (runApp dev . finish))
-      unlessTooLate act = do
-        late <- tooLate
-        started <- isJust <$> readIORef broken
-        if late && not started then logger.logAt Warn "Sleep timer: too late to stop the music, giving up." else act
-
-      fade dev = do
-        (state, volume) <- runApp dev ((,) <$> getPlayState <*> getVolume)
-        when (state == H.Play) $
-          runApp dev (fadeOut duration) `onException` do
-            reached <- runApp dev getVolume
-            -- Not one step quieter: there is nothing to put back, and the
-            -- next attempt fades from the start.
-            when (reached /= volume) $ writeIORef broken (Just (BrokenFade volume reached))
-
-      finish fadeLeft = do
-        untouched <- leftAlone fadeLeft <$> getVolume
-        state <- getPlayState
-        late <- liftIO tooLate
-        if untouched
-          then when (state == H.Play && not late) stop >> setVolume fadeLeft.before
-          else liftIO $ logger.logAt Warn "Sleep timer: somebody has changed the volume, leaving the music alone."
-
-      -- Cancelled, or refused by the device: one last try for the volume.
-      putBack = readIORef broken >>= mapM_ (\fadeLeft -> getDevice >>= \dev -> runApp dev (putVolumeBack fadeLeft))
-      putVolumeBack fadeLeft = getVolume >>= \now -> when (leftAlone fadeLeft now) (setVolume fadeLeft.before)
-
-  go Warn `onException` handleAny (const (pure ())) (void (timeout 5_000_000 putBack))
+fadeOutBy logger getDevice deadline duration = newIORef Nothing >>= go Warn
  where
-  tooLate = (> deadline) <$> getCurrentTime
-  -- The last command may have been carried out without an answer: one step
-  -- lower, or the volume already put back.
-  leftAlone BrokenFade{before, reached} now = now `elem` [reached, reached - 1, before]
+  go severity before =
+    attempt before `catches` [Handler (again . displayException @ConnectionError), Handler noReply]
+   where
+    -- A link that is gone but not noticed yet looks like this. Any other
+    -- answer would be the same the next time.
+    noReply = \case
+      NoReply -> again (displayException NoReply)
+      other -> throwIO other
+    again why = do
+      logger.logAt severity $ "Sleep timer: " <> why <> ". Trying until the device is back."
+      threadDelay 1_000_000
+      go Debug before
+
+  -- The time is checked on both sides: the device may never come, or be
+  -- long in coming.
+  attempt before =
+    inTime $
+      getDevice >>= \dev -> inTime $ do
+        (state, volume) <- runApp dev ((,) <$> getPlayState <*> getVolume)
+        let playing = state == H.Play
+        readIORef before >>= \case
+          Just old | volume < old -> runApp dev (when playing stop >> setVolume old)
+          _ -> when playing $ writeIORef before (Just volume) >> runApp dev (fadeOut duration)
+
+  inTime act = do
+    now <- getCurrentTime
+    if now <= deadline then act else logger.logAt Warn "Sleep timer: too late to stop the music, giving up."
 
 -- | Stop the sleep timer, if one is set, and wait until it is over: caught
 --   while the music fades, it first puts the volume back.

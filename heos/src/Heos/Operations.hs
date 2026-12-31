@@ -86,7 +86,7 @@ import Heos.Types
 import Heos.Url (lookupParam)
 import UnliftIO (withRunInIO)
 import UnliftIO.Concurrent (threadDelay, withMVar)
-import UnliftIO.Exception (catch, throwIO)
+import UnliftIO.Exception (catch, handleAny, throwIO)
 import UnliftIO.STM (atomically, readTChan, readTVarIO)
 import UnliftIO.Timeout (timeout)
 
@@ -191,7 +191,11 @@ fadeOut duration = do
   -- Not the finally of UnliftIO: it shuts out every exception while it
   -- cleans up, the one of a timeout included, and a device that does not
   -- answer the last command would then be waited for forever.
-  finallyInTime act cleanup = withRunInIO $ \run -> run act `Ex.finally` run cleanup
+  -- And when the fade is cancelled on a dead link, the caller must hear
+  -- "cancelled", not that the volume could not be put back.
+  finallyInTime act cleanup = withRunInIO $ \run -> Ex.mask $ \restore -> do
+    _ <- restore (run act) `Ex.onException` run (handleAny (const (pure ())) cleanup)
+    run cleanup
 
 -- | The volume, from 0 to 100.
 getVolume :: DeviceM Int
