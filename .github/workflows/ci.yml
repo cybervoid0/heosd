@@ -1,0 +1,83 @@
+# Builds heosd and runs the tests on every system we ship a binary for.
+# Each run leaves the binaries as artifacts: heosd-darwin-arm64 and so on.
+name: CI
+
+on:
+  push:
+    branches: [main]
+    paths-ignore: ["**.md", "docs/**"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A newer push makes the run of the older one pointless.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # The oldest macOS the binary runs on. Without it that would be the
+  # version of the machine it was built on.
+  MACOSX_DEPLOYMENT_TARGET: "13.0"
+
+jobs:
+  build:
+    name: ${{ matrix.target }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        # The oldest Ubuntu there is: a binary runs on the glibc it was
+        # built with and newer, never on an older one.
+        include:
+          - { target: darwin-arm64, os: macos-15 }
+          - { target: linux-x64, os: ubuntu-22.04 }
+          - { target: linux-arm64, os: ubuntu-22.04-arm }
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: haskell-actions/setup@v2
+        id: haskell
+        with:
+          ghc-version: "9.12.2" # the same as in cabal.project
+          cabal-version: "3.16.1.0"
+
+      # With only the static libgmp left, the linker puts it inside the
+      # binary, and the user does not need to have it installed.
+      - name: Link libgmp statically
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -yq libgmp-dev
+          sudo rm /usr/lib/*-linux-gnu/libgmp.so
+
+      - name: Plan the build
+        run: cabal build all --dry-run
+
+      - uses: actions/cache@v6
+        with:
+          path: ${{ steps.haskell.outputs.cabal-store }}
+          key: ${{ matrix.target }}-${{ hashFiles('dist-newstyle/cache/plan.json') }}
+          restore-keys: ${{ matrix.target }}-
+
+      - run: cabal build all
+
+      - run: cabal test all --test-show-details=failures
+
+      - name: Pack the binary
+        run: |
+          mkdir out
+          cp "$(cabal list-bin heosd:exe:heosd)" out/heosd
+          strip out/heosd
+          .github/scripts/check-binary.sh out/heosd
+          tar -czf heosd-${{ matrix.target }}.tar.gz -C out heosd
+
+      # In a tar, because an artifact forgets that a file is executable.
+      - uses: actions/upload-artifact@v7
+        with:
+          name: heosd-${{ matrix.target }}
+          path: heosd-${{ matrix.target }}.tar.gz
+          if-no-files-found: error
