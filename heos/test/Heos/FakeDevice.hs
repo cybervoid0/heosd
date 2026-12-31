@@ -173,7 +173,7 @@ connectedAs :: PlayerId -> HeosParams -> HeosSockets -> (HeosEnv -> IO a) -> IO 
 connectedAs pid params sockets act =
   connected params sockets $ \env -> putMVar env.state.player player >> act env
  where
-  player = Player{name = "Marantz MODEL 60n", pid, model = "Marantz MODEL 60n", version = "3.139.173", ip = "127.0.0.1", network = WiFi, lineout = 0, serial = "ABCD012345678"}
+  player = Player{name = "Marantz MODEL 60n", pid, model = "Marantz MODEL 60n", version = "3.139.173", ip = "127.0.0.1", network = WiFi, lineout = Just 0, serial = Just "ABCD012345678"}
 
 -- | The operations run in 'DeviceM'; the fakes hand out the device itself.
 --   This runs operations on it: @withLive replyTo (doing (setVolume 7))@.

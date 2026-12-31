@@ -6,7 +6,7 @@
 -- Maintainer  : cybervoid@shenshin.nl
 -- Stability   : experimental
 --
--- What an open control line (telnet) consists of.
+-- What a control line (telnet) consists of.
 module Heos.Connection.Avr.Types (AvrEnv (..), AvrM) where
 
 import Control.Concurrent (MVar)
@@ -17,13 +17,13 @@ import Heos.Envelope.Avr (AvrResponse)
 import Heos.Logger (HasLogger (..))
 import Network.Socket (Socket)
 
--- | An open control line.
+-- | A control line. It drops and opens again while the environment stays
+--   the same.
 data AvrEnv = AvrEnv
-  { socket :: Socket
-  , linesChannel :: TChan AvrResponse
-  -- ^ Every line the receiver sends.
-  , alive :: TVar Bool
-  -- ^ 'False' once the line has dropped.
+  { line :: TVar (Maybe Socket)
+  -- ^ The open socket; 'Nothing' while the line is down.
+  , answers :: TChan (Maybe AvrResponse)
+  -- ^ Every line the receiver sends; 'Nothing' when the line drops.
   , lock :: MVar ()
   -- ^ Held while a command waits for its answer: one at a time.
   , params :: AvrParams
@@ -32,5 +32,5 @@ data AvrEnv = AvrEnv
 instance HasLogger AvrEnv where
   loggerOf env = loggerOf env.params
 
--- | An action on an open control line.
+-- | An action on a control line.
 type AvrM = App AvrEnv

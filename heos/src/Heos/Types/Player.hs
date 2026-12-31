@@ -27,10 +27,9 @@ module Heos.Types.Player (
 
 import Data.Aeson (FromJSON (parseJSON), withObject, withText, (.:), (.:?))
 import Data.Text (Text)
-import Data.Text qualified as T
-import GHC.Generics (Generic)
 import Heos.ToParam (ToParam (..))
 import Heos.Types.Browse (MediaId, SourceId)
+import Heos.Url (decodeValue)
 
 -- | The id of a player, as the device gives it.
 newtype PlayerId = PlayerId Int
@@ -47,13 +46,18 @@ instance ToParam GroupId where
   toParam (GroupId g) = toParam g
 
 -- | How a player is connected to the network.
-data Network = WiFi | Wired deriving (Show, Eq)
+data Network
+  = WiFi
+  | Wired
+  | -- | The device says @unknown@, or something this library has not heard of.
+    UnknownNetwork
+  deriving (Show, Eq)
 
 instance FromJSON Network where
   parseJSON = withText "network" $ \case
     "wifi" -> pure WiFi
     "wired" -> pure Wired
-    other -> fail ("unknown network: " <> T.unpack other)
+    _ -> pure UnknownNetwork
 
 -- | A player: one device, or one zone of a device, that plays music.
 data Player = Player
@@ -65,13 +69,24 @@ data Player = Player
   -- ^ The firmware version.
   , ip :: Text
   , network :: Network
-  , lineout :: Int
+  , lineout :: Maybe Int
   -- ^ The line-out level type, as the device reports it.
-  , serial :: Text
+  , serial :: Maybe Text
+  -- ^ 'Nothing' when the device has no valid serial number.
   }
-  deriving (Eq, Show, Generic)
+  deriving (Eq, Show)
 
-instance FromJSON Player
+instance FromJSON Player where
+  parseJSON = withObject "Player" $ \obj -> do
+    name <- decodeValue <$> obj .: "name"
+    pid <- obj .: "pid"
+    model <- decodeValue <$> obj .: "model"
+    version <- obj .: "version"
+    ip <- obj .: "ip"
+    network <- obj .: "network"
+    lineout <- obj .:? "lineout"
+    serial <- obj .:? "serial"
+    pure Player{name, pid, model, version, ip, network, lineout, serial}
 
 -- | What a player is doing.
 data PlayState = Play | Pause | Stop deriving (Show, Eq, Enum, Bounded)
@@ -110,7 +125,8 @@ data Track = Track
   , album :: Text
   , artist :: Text
   , imageUrl :: Text
-  , albumId :: Text
+  , albumId :: Maybe Text
+  -- ^ 'Nothing' when the device names no album, as with some stations.
   , mid :: MediaId
   , qid :: QueueId
   -- ^ Where the track stands in the queue.
@@ -122,12 +138,12 @@ data Track = Track
 instance FromJSON Track where
   parseJSON = withObject "Track" $ \obj -> do
     trackType <- obj .: "type"
-    song <- obj .: "song"
-    station <- obj .:? "station"
-    album <- obj .: "album"
-    artist <- obj .: "artist"
+    song <- decodeValue <$> obj .: "song"
+    station <- fmap decodeValue <$> obj .:? "station"
+    album <- decodeValue <$> obj .: "album"
+    artist <- decodeValue <$> obj .: "artist"
     imageUrl <- obj .: "image_url"
-    albumId <- obj .: "album_id"
+    albumId <- obj .:? "album_id"
     mid <- obj .: "mid"
     qid <- obj .: "qid"
     sid <- obj .: "sid"
@@ -148,9 +164,9 @@ data QueueItem = QueueItem
 
 instance FromJSON QueueItem where
   parseJSON = withObject "QueueItem" $ \obj -> do
-    song <- obj .: "song"
-    album <- obj .: "album"
-    artist <- obj .: "artist"
+    song <- decodeValue <$> obj .: "song"
+    album <- decodeValue <$> obj .: "album"
+    artist <- decodeValue <$> obj .: "artist"
     imageUrl <- obj .: "image_url"
     qid <- obj .: "qid"
     mid <- obj .: "mid"

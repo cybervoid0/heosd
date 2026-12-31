@@ -442,6 +442,18 @@ spec = do
           length said `shouldBe` 1
           said `shouldSatisfy` any ("player/get_players" `isInfixOf`)
 
+    -- A log goes into bug reports, and a stray reply may be the one with
+    -- the account in it. The full line is there for those who ask for Debug.
+    it "keeps what a stray reply says out of the warning" $
+      withSocketPair $ \(ours, theirs) -> do
+        (spy, seen) <- capturing
+        runWith testParams{logger = spy} ours $ \conn -> do
+          sendAll theirs "{\"heos\": {\"command\": \"system/check_account\", \"result\": \"success\", \"message\": \"signed_in&un=me@example.com\"}}\r\n"
+          _ <- exchange conn theirs (GetVolume (PlayerId 1)) (const (pure ())) [volumeReply 0]
+          entries <- seen
+          complaints entries `shouldSatisfy` (not . any ("example.com" `isInfixOf`))
+          map snd entries `shouldSatisfy` any ("example.com" `isInfixOf`)
+
     it "complains about a late reply to a command it gave up on" $
       withSocketPair $ \(ours, theirs) -> do
         (spy, seen) <- capturing
@@ -452,18 +464,19 @@ spec = do
           length said `shouldBe` 1
           said `shouldSatisfy` any ("player/get_volume" `isInfixOf`)
 
-    -- A line that is not JSON at all: nothing to route. The reader quotes
-    -- it in the log and goes on reading; the next command is served.
-    it "complains about a line it cannot read, quoting it, and carries on" $
+    -- A line that is not JSON at all: nothing to route. The reader says so
+    -- and goes on reading; the next command is served. The line itself is
+    -- quoted at Debug.
+    it "complains about a line it cannot read, and carries on" $
       withSocketPair $ \(ours, theirs) -> do
         (spy, seen) <- capturing
         runWith testParams{logger = spy} ours $ \conn -> do
           sendAll theirs "this is not json\r\n"
           answer <- exchange conn theirs (GetVolume (PlayerId 1)) (const (pure ())) [volumeReply 0]
           answer `shouldBe` 10
-          said <- complaints <$> seen
-          length said `shouldBe` 1
-          said `shouldSatisfy` any ("this is not json" `isInfixOf`)
+          entries <- seen
+          length (complaints entries) `shouldBe` 1
+          map snd entries `shouldSatisfy` any ("this is not json" `isInfixOf`)
 
     it "complains about every line it drops, not only the first" $
       withSocketPair $ \(ours, theirs) -> do

@@ -31,7 +31,8 @@ data HeosParams = HeosParams
   , port :: PortNumber
   -- ^ The HEOS port of the device; 1255.
   , commandTimeout :: NominalDiffTime
-  -- ^ How long a command may wait for its reply.
+  -- ^ How long a command may wait for its reply, and the device for
+  --   answering a new connection.
   , maxLineLength :: Int
   -- ^ The longest line, in bytes, the device may send. A longer one
   --   ends the connection.
@@ -55,7 +56,11 @@ data AvrParams = AvrParams
   { port :: PortNumber
   -- ^ The control port of the device; 23.
   , requestTimeout :: NominalDiffTime
-  -- ^ How long a command may wait for its answer.
+  -- ^ How long a command may wait for its answer, and the port for
+  --   answering a new connection.
+  , reopenDelay :: NominalDiffTime
+  -- ^ The pause before a line that dropped, or did not open, is tried
+  --   again.
   , maxLineLength :: Int
   -- ^ The longest line, in bytes, the device may send.
   , logger :: Logger
@@ -100,6 +105,7 @@ defaultParams logger =
           AvrParams
             { port = 23
             , requestTimeout = 1
+            , reopenDelay = 10
             , logger
             , maxLineLength = 1024
             , chunkLength = 256

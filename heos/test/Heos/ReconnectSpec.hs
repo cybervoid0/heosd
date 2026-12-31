@@ -14,13 +14,13 @@ import Data.Maybe (isJust)
 import Data.Text (Text)
 import GHC.Clock (getMonotonicTime)
 import Heos.App (runApp)
-import Heos.Error (CommandError (..), ConnectionError (..), DiscoveryError (..))
+import Heos.Error (AvrError (..), CommandError (..), ConnectionError (..), DiscoveryError (..))
 import Heos.FakeAmp (poweredAmp, replying)
 import Heos.FakeDevice (answeringWith, bounded, complaints, failReply, fixture, freePort, holding, loopback, messageReply, playerInfoLine, playersLine)
 import Heos.FakeDevice qualified as Fake
-import Heos.Internal (AvrParams (..), Command (..), DeviceEnv (..), DeviceParams (..), DeviceState (..), HeosParams (..), LiveState (..), reconnecting, sendCommand, withSupervised)
+import Heos.Internal (AvrParams (..), Command (..), DeviceEnv (..), DeviceParams (..), Catalogue (..), DeviceState (..), HeosParams (..), LiveState (..), reconnecting, sendCommand, withSupervised)
 import Heos.Logger (Logger, Severity (..), capturing)
-import Heos.Operations (turnOff)
+import Heos.Operations (getPower, turnOff)
 import Heos.Types (OnOff (..), PlayerId (..))
 import Network.Socket (
   Family (AF_INET),
@@ -93,7 +93,7 @@ withDevice k = withAmp $ \amp -> withDeviceOn defaultPort $ \port srv -> k (para
 -- Parameters for a device on these ports. The tests check that the next
 -- attempt happens, not how long it waits, hence the 10 ms policy.
 paramsFor :: PortNumber -> PortNumber -> DeviceParams
-paramsFor port amp = DeviceParams{heos = heosParamsFor port, avr = Just AvrParams{port = amp, requestTimeout = 0.2, maxLineLength = 1024, chunkLength = 256, logger = mempty}}
+paramsFor port amp = DeviceParams{heos = heosParamsFor port, avr = Just AvrParams{port = amp, requestTimeout = 0.2, reopenDelay = 0.02, maxLineLength = 1024, chunkLength = 256, logger = mempty}}
 
 -- Change the HEOS side of the parameters. (A record update on `heos` is
 -- ambiguous: Device has a field of that name too.)
@@ -218,7 +218,7 @@ powerWith playerName players = do
       let params =
             DeviceParams
               { heos = (heosParamsFor port){playerName}
-              , avr = Just AvrParams{port = amp, requestTimeout = 0.2, maxLineLength = 1024, chunkLength = 256, logger = spy}
+              , avr = Just AvrParams{port = amp, requestTimeout = 0.2, reopenDelay = 0.02, maxLineLength = 1024, chunkLength = 256, logger = spy}
               }
       bounded $ reconnecting params (pure (tupleToHostAddress (0, 0, 0, 0))) (`runApp` turnOff)
       wait device
@@ -283,22 +283,24 @@ reconnectingSpec = describe "reconnecting" $ do
       result `shouldBe` 2
       wait device
 
-  -- The telnet session lives and dies with the link: a telnet socket the
-  -- amplifier closes is a dropped link, both connections are set up again
-  -- and the action is restarted. No command is sent: the telnet reader
-  -- notices the hang-up by itself. The amplifier closes the first session
-  -- once the action is running; every later session it holds.
-  it "reconnects when the amplifier closes the telnet socket, with no command sent" $ do
+  -- The amplifier hangs up on telnet: the music does not care. The action
+  -- goes on over the same HEOS connection, and the telnet line opens
+  -- again by itself. The first session ends once the action runs; the
+  -- sessions after it answer.
+  it "keeps the HEOS connection when the telnet line drops, and opens the line again" $ do
     running <- newEmptyMVar
-    withAmpThat (\n sock -> if n == 1 then readMVar running else holding sock) $ \amp ->
+    seen <- newTVarIO []
+    withAmpThat (\n sock -> if n == 1 then readMVar running else replying (poweredAmp On) seen sock) $ \amp ->
       withDeviceOn defaultPort $ \port srv -> do
-        (start, _) <- counting
-        device <- async (serve srv >> serve srv)
-        result <- bounded $ reconnecting (paramsFor port amp) (pure loopback) $ \_ -> do
-          n <- start
-          when (n == 1) (putMVar running () >> forever (threadDelay maxBound))
-          pure n
-        result `shouldBe` 2
+        (start, runs) <- counting
+        device <- async (serve srv)
+        power <- bounded $ reconnecting (paramsFor port amp) (pure loopback) $ \dev -> do
+          _ <- start
+          putMVar running ()
+          let untilBack = try @AvrError (runApp dev getPower) >>= either (const (threadDelay 10000 >> untilBack)) pure
+          untilBack
+        power `shouldBe` On
+        runs >>= (`shouldBe` 1)
         wait device
 
   -- Connected to the bedroom, told to use the kitchen: power is the
@@ -316,14 +318,14 @@ reconnectingSpec = describe "reconnecting" $ do
 
   -- Stage 34a: the telnet port refuses, HEOS is fine. The link comes up
   -- without the telnet line instead of failing as a whole: the action
-  -- runs once, on the first connection, with no amplifier in the device.
+  -- runs once, on the first connection, and only power is not available.
   it "comes up without the telnet line when the telnet port is closed" $
     withDeviceOn defaultPort $ \port srv -> do
       amp <- freePort
       (start, runs) <- counting
       device <- async (serve srv)
-      telnet <- bounded $ reconnecting (paramsFor port amp) (pure loopback) $ \dev -> start >> pure (isJust dev.avr)
-      telnet `shouldBe` False
+      power <- bounded $ reconnecting (paramsFor port amp) (pure loopback) $ \dev -> start >> try (runApp dev getPower)
+      power `shouldBe` Left AvrUnavailable
       runs >>= (`shouldBe` 1)
       wait device
 
@@ -350,6 +352,39 @@ reconnectingSpec = describe "reconnecting" $ do
       device <- async (serveWith mute srv >> serve srv)
       result <- bounded $ reconnecting (withHeos (\h -> h{commandTimeout = 0.2}) params) (pure loopback) (\_ -> start)
       result `shouldBe` 1
+      wait device
+
+  -- One source that does not tell how to search it: the device still
+  -- comes up, and the log says which source is left without search.
+  it "comes up when a source refuses to list its search criteria" $
+    withDevice $ \params srv -> do
+      (spy, seen) <- capturing
+      refusing <- deviceThat [("browse/get_search_criteria", failReply "browse/get_search_criteria" "eid=3&text=Command could not be executed")]
+      device <- async (serveWith refusing srv)
+      criteria <- bounded $ reconnecting (loggingTo spy params) (pure loopback) (\dev -> (.catalogue.criteria) <$> readTVarIO dev.state)
+      concat criteria `shouldBe` []
+      length criteria `shouldSatisfy` (> 0)
+      complaints <$> seen >>= (`shouldSatisfy` any ("Tidal" `isInfixOf`))
+      wait device
+
+  it "comes up when it cannot read the track that is playing" $
+    withDevice $ \params srv -> do
+      strange <- deviceThat [("player/get_now_playing_media", "{\"heos\": {\"command\": \"player/get_now_playing_media\", \"result\": \"success\", \"message\": \"pid=1\"}, \"payload\": {\"type\": \"hologram\"}}\r\n")]
+      device <- async (serveWith strange srv)
+      playing <- bounded $ reconnecting params (pure loopback) (\dev -> (.live.nowPlaying) <$> readTVarIO dev.state)
+      playing `shouldBe` Nothing
+      wait device
+
+  -- The device is switched off at the wall: its address does not refuse,
+  -- it is silent. 192.0.2.1 is set aside for examples, nobody is there.
+  -- Left to the system, one attempt would take over a minute.
+  it "gives up soon on an address that does not answer, and tries the next" $
+    withDevice $ \params srv -> do
+      (findAddr, asked) <- scripted [Right (tupleToHostAddress (192, 0, 2, 1)), Right loopback]
+      device <- async (serve srv)
+      result <- bounded $ reconnecting (withHeos (\h -> h{commandTimeout = 0.2}) params) findAddr (\_ -> pure True)
+      result `shouldBe` True
+      asked >>= (`shouldBe` 2)
       wait device
 
   -- The device is off: connect is refused at once. The daemon keeps trying

@@ -67,13 +67,14 @@ module Heos.Operations (
   getSources,
 ) where
 
+import Control.Exception qualified as Ex
 import Control.Monad (forM_, unless, void, when)
 import Control.Monad.Reader (asks)
 import Data.Maybe (isJust, mapMaybe)
 import Data.Text (Text)
 import Data.Time (NominalDiffTime)
 import Heos.Command.Avr (AvrCommand (..))
-import Heos.Command.Heos (Command (..))
+import Heos.Command.Heos (Command (..), Page (..), Range (..))
 import Heos.Connection.Avr (sendAvrCommand)
 import Heos.Connection.Heos (getPlayerId, sendCommand, subscribe)
 import Heos.Device.State (searchable)
@@ -83,8 +84,9 @@ import Heos.Error (AvrError (..), CommandError (..))
 import Heos.Time (toMicros)
 import Heos.Types
 import Heos.Url (lookupParam)
+import UnliftIO (withRunInIO)
 import UnliftIO.Concurrent (threadDelay, withMVar)
-import UnliftIO.Exception (catch, finally, throwIO)
+import UnliftIO.Exception (catch, throwIO)
 import UnliftIO.STM (atomically, readTChan, readTVarIO)
 import UnliftIO.Timeout (timeout)
 
@@ -184,7 +186,12 @@ fadeOut duration = do
   volume <- getVolume
   let quieter level = setVolume level >> threadDelay (toMicros duration `div` volume)
   when (state == Play) $
-    (mapM_ quieter [volume - 1, volume - 2 .. 0] >> stop) `finally` setVolume volume
+    (mapM_ quieter [volume - 1, volume - 2 .. 0] >> stop) `finallyInTime` setVolume volume
+ where
+  -- Not the finally of UnliftIO: it shuts out every exception while it
+  -- cleans up, the one of a timeout included, and a device that does not
+  -- answer the last command would then be waited for forever.
+  finallyInTime act cleanup = withRunInIO $ \run -> run act `Ex.finally` run cleanup
 
 -- | The volume, from 0 to 100.
 getVolume :: DeviceM Int
@@ -235,7 +242,7 @@ searchStations txt = mapMaybe toStation <$> call (Search tuneInSource txt statio
 
 -- | The whole queue, asked from the device.
 showQueue :: DeviceM [QueueItem]
-showQueue = forPlayer (`GetQueue` Nothing)
+showQueue = allPages (\range -> forPlayer (`GetQueue` range))
 
 -- | Put these items right after the track that is playing, in the order
 --   given.
@@ -277,7 +284,7 @@ saveQueueAsPlaylist name = voidForPlayer (`SaveQueue` name)
 -- > playlists <- getPlaylists
 -- > started <- playAll [p.target | p <- playlists, p.name == "Evening"]
 getPlaylists :: DeviceM [Playlist]
-getPlaylists = call GetPlaylists
+getPlaylists = allPages (call . GetPlaylists)
 
 -- | Delete a saved playlist, one of those 'getPlaylists' returns. This
 --   cannot be undone.
@@ -312,10 +319,8 @@ setPower state = onAvr (sendAvrCommand (SetPower state)) >>= maybe (throwIO AvrU
 -- Switches the receiver on if it is off. Never fails: without the control
 -- line, or when it does not answer, nothing happens.
 ensureOn :: DeviceM ()
-ensureOn = do
-  hasLine <- asks (isJust . (.avr))
-  when hasLine $
-    (getPower >>= \pow -> when (pow == Off) turnOn) `catch` \(_ :: AvrError) -> pure ()
+ensureOn =
+  (getPower >>= \pow -> when (pow == Off) turnOn) `catch` \(_ :: AvrError) -> pure ()
 
 -- Adds one item to the queue, and waits until the device has taken it.
 enqueue :: QueueMode -> Playable -> DeviceM ()
@@ -349,6 +354,19 @@ waitForEvent wanted waitingTime action = do
 -- Reads a part of the state the library keeps.
 readState :: (DeviceState -> a) -> DeviceM a
 readState pick = asks (.state) >>= fmap pick . readTVarIO
+
+-- The whole of a list the device gives in parts. Takes how to ask for one
+-- part. A queue of 250 tracks is asked for three times: with no range,
+-- then 100 to 199, then 200 to 299. Never asks past the end: the device
+-- refuses that.
+allPages :: (Maybe Range -> DeviceM (Page a)) -> DeviceM [a]
+allPages ask = go 0 Nothing
+ where
+  go have range = do
+    page <- ask range
+    let have' = have + length page.items
+        more = not (null page.items) && have' < page.total
+    (page.items <>) <$> if more then go have' (Just (Range have' (have' + 99))) else pure []
 
 -- Sends a HEOS command and waits for the reply.
 call :: Command a -> DeviceM a

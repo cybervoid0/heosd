@@ -65,8 +65,8 @@ data LiveState = LiveState
   , shuffle :: OnOff
   }
 
--- | A connected device: the HEOS connection, the control line when it
---   is open, and the state.
+-- | A connected device: the HEOS connection, the control line unless it is
+--   switched off, and the state.
 data DeviceEnv = DeviceEnv
   { heos :: HeosEnv
   , avr :: Maybe AvrEnv
@@ -86,6 +86,6 @@ onHeos :: App HeosEnv a -> App DeviceEnv a
 onHeos = within (.heos)
 
 -- | Run an action of the control line on the device; 'Nothing' when
---   the line is not open.
+--   the line is switched off in the parameters.
 onAvr :: AvrM a -> DeviceM (Maybe a)
 onAvr act = asks (.avr) >>= traverse (\env -> liftIO (runApp env act))

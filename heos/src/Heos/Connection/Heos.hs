@@ -39,6 +39,7 @@ import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe, isNothing)
 import Data.Text (Text)
 import Data.Text qualified as T
+import Data.Time (NominalDiffTime)
 import Data.Void (Void, absurd)
 import Heos.App (runApp)
 import Heos.Command.Heos (Command (..), commandParts, decodeReply, renderCommand)
@@ -81,20 +82,25 @@ lineEnd = "\r\n"
 --   cannot be reached or the connection drops while the action runs.
 withConnection :: HeosParams -> HeosM a -> HostAddress -> IO a
 withConnection params act hostAddr =
-  withSocket sockAddr $ \eSock ->
-    withSocket sockAddr $ \cSock -> do
+  withSocket limit sockAddr $ \eSock ->
+    withSocket limit sockAddr $ \cSock -> do
       let sockets = HeosSockets hostAddr eSock cSock
       env <- newEnv params sockets
       runApp env $ serving (savePlayer >> act)
  where
   sockAddr = SockAddrInet params.port hostAddr
+  limit = params.commandTimeout
 
--- A socket connected to the address, closed when the action ends.
-withSocket :: SockAddr -> (Socket -> IO a) -> IO a
-withSocket addr act = U.bracket open close $ \s -> connectOrLost s >> act s
+-- A socket connected to the address, closed when the action ends. Throws
+-- ConnectionLost when the address does not answer in this time: left to
+-- the system, a device that is switched off would take over a minute.
+withSocket :: NominalDiffTime -> SockAddr -> (Socket -> IO a) -> IO a
+withSocket limit addr act = U.bracket open close $ \s -> connectOrLost s >> act s
  where
   open = socket AF_INET Stream defaultProtocol
-  connectOrLost s = connect s addr `U.catch` \(_ :: U.IOException) -> U.throwIO ConnectionLost
+  connectOrLost s =
+    (U.timeout (toMicros limit) (connect s addr) `U.catch` \(_ :: U.IOException) -> pure Nothing)
+      >>= maybe (U.throwIO ConnectionLost) pure
 
 -- | Send a command and wait for its reply. Commands go one at a time.
 --
@@ -225,8 +231,13 @@ reader sock = do
           let HeosHeader{command, message} = env.heos
               mbBox = findBox command message waitMap
           maybe (pure False) (\box -> U.tryPutTMVar box (Right env)) mbBox
-        unless delivered $ logMsg Warn ("Stray reply: " <> show env)
-      Left err -> logMsg Warn $ "Unreadable line: " <> show bs <> ": " <> err
+        -- The whole line only at Debug: it may hold the account's email.
+        unless delivered $ do
+          logMsg Warn ("Stray reply: " <> T.unpack env.heos.command <> maybe "" ((", " <>) . show) env.heos.result)
+          logMsg Debug ("Stray reply in full: " <> show env)
+      Left err -> do
+        logMsg Warn ("Unreadable line: " <> err)
+        logMsg Debug ("Unreadable line in full: " <> show bs)
   failAll = do
     waiting <- asks (.state.waiting)
     U.atomically $ do

@@ -37,14 +37,16 @@ import Heos.Types (
   Account (..),
   MusicSource (..),
   OnOff (..),
+  PlayerId,
   SearchCriteriaId,
   SearchKind,
   SourceId,
+  Track,
   criterionFor,
  )
 import Heos.Url (lookupParam, renderUrlParams)
 import Text.Read (readMaybe)
-import UnliftIO (TChan, TVar, atomically, displayException, handle, modifyTVar', readTChan, throwIO, try)
+import UnliftIO (TChan, TVar, atomically, catch, displayException, handle, modifyTVar', readTChan, throwIO, try)
 
 -- | Read everything about the device: its players, sources and
 --   account, and what it is doing now. Signs in with the account of
@@ -64,19 +66,33 @@ getCatalogue = do
   players <- sendCommand GetPlayers
   player <- getPlayer
   sources <- sendCommand GetMusicSources
-  criteria <- fromList <$> forM sources (\ms -> (ms.sid,) <$> sendCommand (GetSearchCriteria ms.sid))
+  criteria <- fromList <$> forM sources (\ms -> (ms.sid,) <$> criteriaOf ms)
   pure Catalogue{sources, players, criteria, account, player}
+ where
+  -- One source that does not tell how to search it is left without search;
+  -- the rest of the device works.
+  criteriaOf ms =
+    sendCommand (GetSearchCriteria ms.sid) `catch` \(e :: CommandError) ->
+      [] <$ logMsg Warn ("No search in " <> unpack ms.name <> ": " <> displayException e)
 
 -- Reads what the device is doing: track, volume, mute, play state, repeat mode.
 getLiveState :: HeosM LiveState
 getLiveState = do
   pid <- getPlayerId
-  nowPlaying <- sendCommand (GetNowPlayingMedia pid)
+  nowPlaying <- askTrack pid
   volume <- sendCommand (GetVolume pid)
   muted <- sendCommand (GetMute pid)
   playState <- sendCommand (GetPlayState pid)
   (repeatMode, shuffle) <- sendCommand (GetPlayMode pid)
   pure LiveState{nowPlaying, volume, muted, playState, repeatMode, shuffle}
+
+-- The track that is playing. One the library cannot read is logged and
+-- gives Nothing: that is no reason to lose the whole device.
+askTrack :: PlayerId -> HeosM (Maybe Track)
+askTrack pid =
+  sendCommand (GetNowPlayingMedia pid) `catch` \case
+    Unreadable why -> Nothing <$ logMsg Warn ("Cannot read the track that is playing: " <> unpack why)
+    other -> throwIO other
 
 -- Signs in with the account of the parameters, if one is given. A refusal
 -- is logged and gives Nothing.
@@ -115,7 +131,7 @@ eventTracker chan state =
         "player_now_playing_changed" -> do
           noted event
           handle (skipped "Now playing") $ do
-            nowPlaying <- sendCommand (GetNowPlayingMedia pid)
+            nowPlaying <- askTrack pid
             update $ \s -> s{live = s.live{nowPlaying}}
         "player_now_playing_progress" -> pure ()
         "repeat_mode_changed" -> do

@@ -58,6 +58,7 @@ module Heos (
   Command (..),
   ServiceOption (..),
   Range (..),
+  Page (..),
   QuickSelectId (..),
   InputName (..),
 

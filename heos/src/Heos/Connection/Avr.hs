@@ -19,6 +19,7 @@ import Control.Concurrent qualified as CC
 import Control.Concurrent.Async qualified as A
 import Control.Concurrent.STM qualified as STM
 import Control.Exception qualified as Ex
+import Control.Monad (void)
 import Control.Monad.Reader (ask, asks)
 import Data.ByteString (ByteString)
 import Data.IP (IPv4, toHostAddress)
@@ -32,75 +33,99 @@ import Heos.Connection.Framing (readLines)
 import Heos.Device.Parameters (AvrParams (..))
 import Heos.Envelope.Avr (AvrResponse (..), decodeAvrLine)
 import Heos.Error (AvrError (..), ConnectionError (ConnectionLost))
-import Heos.Logger (HasLogger (..), Logger (..), Severity (..), loggedDebug)
+import Heos.Logger (Severity (..), logMsg, loggedDebug)
 import Heos.Time (toMicros)
 import Network.Socket qualified as S
 import Network.Socket.ByteString qualified as BS
+import System.Timeout qualified as TO
 import Text.Read (readMaybe)
 import UnliftIO qualified as U
+import UnliftIO.Concurrent qualified as CCU
 
 -- What ends a line on the control line.
 lineEnd :: ByteString
 lineEnd = "\r"
 
--- A socket connected to the control port, closed when the action ends;
--- Nothing when the port cannot be reached.
-withAvrSocket :: AvrParams -> S.HostAddress -> (Maybe S.Socket -> IO a) -> IO a
-withAvrSocket params hostAddr act = Ex.bracket (S.socket S.AF_INET S.Stream S.defaultProtocol) S.close $ \sock ->
-  Ex.try @Ex.IOException (S.connect sock sockAddr) >>= \case
-    Left e -> logAvrError e >> act Nothing
-    Right () -> logAvrConnected >> act (Just sock)
- where
-  sockAddr = S.SockAddrInet params.port hostAddr
-  logAt = (loggerOf params).logAt
-  logAvrConnected = logAt Info $ "AVR: connected to " <> show sockAddr
-  logAvrError e = logAt Warn $ "AVR: cannot connect to " <> show sockAddr <> ": " <> Ex.displayException e
-
--- | Open the control line to this address, run the action with it, and
---   close it afterwards. The action gets 'Nothing' when no parameters
---   are given or the port cannot be reached. Throws 'ConnectionLost'
---   when the line drops while the action runs.
+-- | Keep the control line to this address open while the action runs, and
+--   close it afterwards. The action gets 'Nothing' when no parameters are
+--   given.
+--
+--   A line that does not open or drops later is no reason to stop: the
+--   action goes on, commands throw 'AvrUnavailable', and the line is tried
+--   again every 'reopenDelay'. The action starts after the first attempt,
+--   so a line that opens at all is open from the start.
 withAvr :: Maybe AvrParams -> S.HostAddress -> (Maybe AvrEnv -> IO a) -> IO a
 withAvr Nothing _ act = act Nothing
-withAvr (Just params) hostAddr act = withAvrSocket params hostAddr $ \case
-  Nothing -> act Nothing
-  Just socket -> do
-    linesChannel <- STM.newBroadcastTChanIO
-    alive <- STM.newTVarIO True
-    lock <- CC.newMVar ()
-    let env = AvrEnv{socket, linesChannel, alive, lock, params}
-    A.race (runApp env avrReader) (act (Just env)) >>= either absurd pure
+withAvr (Just params) hostAddr act = do
+  line <- STM.newTVarIO Nothing
+  answers <- STM.newBroadcastTChanIO
+  lock <- CC.newMVar ()
+  tried <- CC.newEmptyMVar
+  let env = AvrEnv{line, answers, lock, params}
+      firstTried = void (CC.tryPutMVar tried ())
+  A.race (runApp env (keepOpen hostAddr firstTried)) (CC.takeMVar tried >> act (Just env)) >>= either absurd pure
 
--- Reads the socket and hands out every line; throws ConnectionLost when
--- the line drops.
-avrReader :: AvrM Void
-avrReader = withErrHandle `U.finally` failAll
+-- Opens the line, reads it until it drops, waits, and starts over. The
+-- callback runs after every attempt to open it.
+keepOpen :: S.HostAddress -> IO () -> AvrM Void
+keepOpen hostAddr afterAttempt = asks (.params) >>= go Warn
  where
-  withErrHandle = do
-    AvrEnv{socket, linesChannel, params = AvrParams{chunkLength, maxLineLength}} <- ask
-    U.handle @_ @U.IOException (const $ U.throwIO ConnectionLost) $ readLines lineEnd chunkLength maxLineLength socket $ \bs -> U.atomically $ U.writeTChan linesChannel (decodeAvrLine bs)
-  failAll = asks (.alive) >>= U.atomically . (`U.writeTVar` False)
+  -- An address without a control port refuses every time: that is worth a
+  -- warning once, not every ten seconds.
+  go severity params = do
+    let sockAddr = S.SockAddrInet params.port hostAddr
+        refused e = do
+          logMsg severity $ "AVR: cannot connect to " <> show sockAddr <> ": " <> Ex.displayException e
+          Debug <$ U.liftIO afterAttempt
+        opened sock = do
+          logMsg Info $ "AVR: connected to " <> show sockAddr
+          why <- readUntilDrop sock (U.liftIO afterAttempt)
+          logMsg Warn $ "AVR: the line to " <> show sockAddr <> " dropped: " <> Ex.displayException why
+          pure Warn
+    next <- withAvrSocket params sockAddr (either refused opened)
+    CCU.threadDelay (toMicros params.reopenDelay)
+    go next params
 
--- | Send a command and wait for its answer. Throws 'AvrNoReply' when
---   none comes in time, and 'ConnectionLost' when the line drops.
+-- A socket connected to the control port, closed when the action ends; or
+-- why the port cannot be reached.
+withAvrSocket :: AvrParams -> S.SockAddr -> (Either Ex.IOException S.Socket -> AvrM a) -> AvrM a
+withAvrSocket params sockAddr act =
+  U.bracket (U.liftIO $ S.socket S.AF_INET S.Stream S.defaultProtocol) (U.liftIO . S.close) $ \sock -> do
+    connected <- U.tryIO . U.liftIO $ TO.timeout (toMicros params.requestTimeout) (S.connect sock sockAddr)
+    act $ case connected of
+      Left e -> Left e
+      Right Nothing -> Left (userError "no answer in time")
+      Right (Just ()) -> Right sock
+
+-- Marks the line open, runs the callback, and hands out every line that
+-- comes until the line drops. Returns why it dropped.
+readUntilDrop :: S.Socket -> AvrM () -> AvrM ConnectionError
+readUntilDrop sock whenOpen = do
+  AvrEnv{line, answers, params = AvrParams{chunkLength, maxLineLength}} <- ask
+  let open = U.atomically $ STM.writeTVar line (Just sock)
+      -- Whoever waits for an answer learns at once that none will come.
+      dropped = U.atomically $ STM.writeTVar line Nothing >> STM.writeTChan answers Nothing
+      reading = readLines lineEnd chunkLength maxLineLength sock $ U.atomically . STM.writeTChan answers . Just . decodeAvrLine
+  U.bracket_ open dropped $
+    whenOpen >> fmap absurd reading `U.catches` [U.Handler pure, U.Handler $ \(_ :: U.IOException) -> pure ConnectionLost]
+
+-- | Send a command and wait for its answer. Throws 'AvrNoReply' when none
+--   comes in time, and 'AvrUnavailable' when the line is not open or drops
+--   before the answer.
 sendAvrCommand :: AvrCommand a -> AvrM a
 sendAvrCommand cmd = do
-  lock <- asks (.lock)
-  U.handle @_ @U.IOException (const $ U.throwIO ConnectionLost) $ U.withMVar lock $ \_ ->
+  AvrEnv{line, answers, lock, params} <- ask
+  U.withMVar lock $ \_ -> do
+    -- Both in one step: a drop after it is sure to reach the copy.
+    (mbSock, incoming) <- U.atomically $ (,) <$> STM.readTVar line <*> STM.dupTChan answers
+    sock <- maybe (U.throwIO AvrUnavailable) pure mbSock
     loggedDebug ("AVR " <> show cmd) $ do
-      AvrEnv{linesChannel, socket, params} <- ask
-      linesChan <- U.atomically $ U.dupTChan linesChannel
-      U.liftIO $ BS.sendAll socket (renderAvrCommand cmd)
-      U.timeout (toMicros params.requestTimeout) (awaitAnswer linesChan) >>= maybe (U.throwIO AvrNoReply) pure
+      U.handleIO (const $ U.throwIO AvrUnavailable) . U.liftIO $ BS.sendAll sock (renderAvrCommand cmd)
+      U.timeout (toMicros params.requestTimeout) (awaitAnswer incoming) >>= maybe (U.throwIO AvrNoReply) pure
  where
-  awaitAnswer linesChan = do
-    alive <- asks (.alive)
-    next <-
-      U.atomically $
-        (Just <$> STM.readTChan linesChan) `STM.orElse` (STM.readTVar alive >>= STM.check . not >> pure Nothing)
-    case next of
-      Nothing -> U.throwIO ConnectionLost
-      Just res -> maybe (awaitAnswer linesChan) pure (answerOf cmd res)
+  awaitAnswer incoming =
+    U.atomically (STM.readTChan incoming)
+      >>= maybe (U.throwIO AvrUnavailable) (maybe (awaitAnswer incoming) pure . answerOf cmd)
 
 -- | The answer to this command, if this line is one.
 answerOf :: AvrCommand a -> AvrResponse -> Maybe a

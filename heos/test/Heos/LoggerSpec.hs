@@ -6,7 +6,7 @@ module Heos.LoggerSpec (spec) where
 import Control.Concurrent (threadDelay)
 import Control.Concurrent.Async (forConcurrently_)
 import Control.Exception (ErrorCall (..), bracket, throwIO)
-import Control.Monad (forM_)
+import Control.Monad (forM_, void)
 import Control.Monad.IO.Class (liftIO)
 import Control.Monad.Reader (runReaderT)
 import Data.Aeson (eitherDecode)
@@ -17,7 +17,7 @@ import Data.List (isInfixOf, sort)
 import Heos.Logger (Logger (..), Severity (..), capturing, newLogger, scoped, timed)
 import Heos.Logger qualified as L
 import System.Directory (getTemporaryDirectory, removeFile)
-import System.IO (Handle, hClose, openTempFile)
+import System.IO (Handle, IOMode (ReadMode), hClose, hGetContents, hSetEncoding, latin1, openTempFile, utf8, withFile)
 import Test.Hspec
 
 -- Run the action over a handle and return the lines it wrote there. The
@@ -29,8 +29,10 @@ written act = do
   bracket (openTempFile dir "heosd-logger.log") (removeFile . fst) $ \(path, h) -> do
     act h
     hClose h
-    contents <- readFile path
-    length contents `seq` pure (lines contents)
+    withFile path ReadMode $ \back -> do
+      hSetEncoding back utf8
+      contents <- hGetContents back
+      length contents `seq` pure (lines contents)
 
 -- What a logger with this threshold writes for these messages.
 linesAt :: Severity -> [(Severity, String)] -> IO [String]
@@ -89,6 +91,21 @@ spec = do
       [line] <- linesAt Debug [(Info, "signed in as listener@example.com")]
       shape (unwords (take 2 (words line))) `shouldBe` "dddd-dd-dd dd:dd:dd"
       afterStamp line `shouldBe` "INFO signed in as listener@example.com"
+
+    -- Linux without LANG gives a handle that knows only ASCII. A player
+    -- named "Кухня" used to take the program down.
+    it "writes any letters, whatever the handle was set to" $ do
+      lines' <- written $ \h -> do
+        hSetEncoding h latin1
+        logger <- newLogger h Info
+        logger.logAt Info "Кухня"
+      map afterStamp lines' `shouldBe` ["INFO Кухня"]
+
+    it "loses a line it cannot write, and says nothing" $
+      void . written $ \h -> do
+        logger <- newLogger h Info
+        hClose h
+        logger.logAt Info "x"
 
     it "names every severity" $ do
       written' <- linesAt Debug [(sev, "x") | sev <- severities]

@@ -36,9 +36,9 @@ import Data.Text qualified as T
 import Data.Text.IO (hPutStrLn)
 import Data.Time (defaultTimeLocale, formatTime, getZonedTime)
 import GHC.Clock (getMonotonicTime)
-import System.IO (Handle)
+import System.IO (Handle, hSetEncoding, utf8)
 import UnliftIO (MonadUnliftIO)
-import UnliftIO.Exception (Exception (displayException), throwIO, tryAny)
+import UnliftIO.Exception (Exception (displayException), handleIO, throwIO, tryAny)
 
 -- | How important a line is, from the least to the most.
 data Severity = Debug | Info | Warn | Error deriving (Eq, Ord, Show)
@@ -73,9 +73,15 @@ instance HasLogger Logger where
 --   local time and the severity in front. Lines below the given
 --   severity are dropped. Safe to use from several threads.
 --
+--   Switches the handle to UTF-8, so that a player named @Кухня@ can be
+--   written on a system without a locale. A line that cannot be written,
+--   because the disk is full or the terminal is gone, is lost: a log is
+--   no reason to stop the music.
+--
 -- > 2026-12-21 18:04:11 INFO Connected to 192.168.1.20:1255
 newLogger :: Handle -> Severity -> IO Logger
 newLogger h minSev = do
+  hSetEncoding h utf8
   lock <- newMVar ()
   pure . Logger $ \sev msg -> when (sev >= minSev) $ do
     now <- getZonedTime
@@ -83,7 +89,7 @@ newLogger h minSev = do
         severity = sev & show & T.pack & T.toUpper
         message = T.pack msg
         line = T.unwords [stamp, severity, message]
-    withMVar lock $ \_ -> hPutStrLn h line
+    handleIO (const (pure ())) . withMVar lock $ \_ -> hPutStrLn h line
 
 -- | The same logger with a name in front of every line.
 --

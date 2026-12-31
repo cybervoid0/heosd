@@ -16,6 +16,7 @@ module Heos.Command.Heos (
   Command (..),
   ServiceOption (..),
   Range (..),
+  Page (..),
   QuickSelectId (..),
   InputName (..),
 
@@ -25,8 +26,7 @@ module Heos.Command.Heos (
   decodeReply,
 ) where
 
-import Data.Aeson (parseJSON)
-import Data.Aeson.Types (parseMaybe)
+import Data.Aeson (FromJSON, Value (Object))
 import Data.ByteString (ByteString)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
@@ -46,6 +46,15 @@ data Range = Range {start :: Int, end :: Int} deriving (Show, Eq)
 
 instance ToParam Range where
   toParam (Range start end) = toParam [start, end]
+
+-- | A part of a list, and how long the whole list is. The device sends
+--   at most 100 items in one reply.
+data Page a = Page
+  { items :: [a]
+  , total :: Int
+  -- ^ How many items the whole list has.
+  }
+  deriving (Show, Eq)
 
 -- | The number of a quick select, from 1 to 6.
 newtype QuickSelectId = QuickSelectId Int deriving (Show, Eq)
@@ -142,8 +151,8 @@ data Command a where
   GetPlayMode :: PlayerId -> Command (RepeatMode, OnOff)
   -- | 4.2.14. Set the repeat mode and shuffle.
   SetPlayMode :: PlayerId -> RepeatMode -> OnOff -> Command ()
-  -- | 4.2.15. The queue, or a part of it.
-  GetQueue :: PlayerId -> (Maybe Range) -> Command [QueueItem]
+  -- | 4.2.15. The queue from its start, or a part of it: up to 100 tracks.
+  GetQueue :: PlayerId -> (Maybe Range) -> Command (Page QueueItem)
   -- | 4.2.16. Play a track of the queue.
   PlayQueueItem :: PlayerId -> QueueId -> Command ()
   -- | 4.2.17. Remove tracks from the queue.
@@ -213,8 +222,9 @@ data Command a where
   AddContainerToQueue :: PlayerId -> SourceId -> ContainerId -> QueueMode -> Command ()
   -- | 4.4.12. Add a track to the queue.
   AddTrackToQueue :: PlayerId -> SourceId -> ContainerId -> MediaId -> QueueMode -> Command ()
-  -- | 4.4.13. The saved playlists.
-  GetPlaylists :: Command [Playlist]
+  -- | 4.4.13. The saved playlists from the first, or a part of them: up
+  --   to 50 or 100.
+  GetPlaylists :: (Maybe Range) -> Command (Page Playlist)
   -- | 4.4.14. Rename a playlist.
   RenamePlaylist :: SourceId -> ContainerId -> Text -> Command ()
   -- | 4.4.15. Delete a playlist.
@@ -241,7 +251,10 @@ decodeReply env = \case
   GetPlayerInfo{} -> decodePayload env
   GetPlayState{} -> fromMessage "state" fromParam env
   SetPlayState{} -> pure ()
-  GetNowPlayingMedia{} -> pure (env.payload >>= parseMaybe parseJSON)
+  GetNowPlayingMedia{} -> case env.payload of
+    Nothing -> pure Nothing
+    Just (Object fields) | null fields -> pure Nothing
+    Just _ -> Just <$> decodePayload env
   GetVolume{} -> fromMessage "level" readText env
   SetVolume{} -> pure ()
   VolumeUp{} -> pure ()
@@ -251,7 +264,7 @@ decodeReply env = \case
   ToggleMute{} -> pure ()
   GetPlayMode{} -> (,) <$> fromMessage "repeat" fromParam env <*> fromMessage "shuffle" fromParam env
   SetPlayMode{} -> pure ()
-  GetQueue{} -> decodePayload env
+  GetQueue{} -> decodePage
   PlayQueueItem{} -> pure ()
   RemoveFromQueue{} -> pure ()
   SaveQueue{} -> pure ()
@@ -287,7 +300,7 @@ decodeReply env = \case
   PlayUrl{} -> pure ()
   AddContainerToQueue{} -> pure ()
   AddTrackToQueue{} -> pure ()
-  GetPlaylists{} -> decodePayload env
+  GetPlaylists{} -> decodePage
   RenamePlaylist{} -> pure ()
   DeletePlaylist{} -> pure ()
   RetrieveMetadata{} -> pure ()
@@ -295,6 +308,11 @@ decodeReply env = \case
  where
   readText :: (Read a) => Text -> Maybe a
   readText = readMaybe . T.unpack
+  -- Without a count in the reply the list is what came.
+  decodePage :: (FromJSON b) => Either CommandError (Page b)
+  decodePage = do
+    items <- decodePayload env
+    pure Page{items, total = either (const (length items)) id (fromMessage "count" readText env)}
   inPayload key = maybe (Left . Unreadable $ "no " <> key <> " in payload") Right
 
 -- | The bytes to send for a command, with the line ending. Takes the
@@ -372,7 +390,7 @@ commandParts = \case
     ("browse/add_to_queue", [pid p, sid s, cid c, "aid" .= aid])
   AddTrackToQueue p s c m aid ->
     ("browse/add_to_queue", [pid p, sid s, cid c, mid m, "aid" .= aid])
-  GetPlaylists -> ("browse/browse", [sid playlistSource])
+  GetPlaylists range -> ("browse/browse", [sid playlistSource] <> ("range" .=? range))
   RenamePlaylist s c name -> ("browse/rename_playlist", [sid s, cid c, "name" .= name])
   DeletePlaylist s c -> ("browse/delete_playlist", [sid s, cid c])
   RetrieveMetadata s c -> ("browse/retrieve_metadata", [sid s, cid c])

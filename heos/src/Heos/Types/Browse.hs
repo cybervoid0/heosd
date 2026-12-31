@@ -145,7 +145,7 @@ data MusicSource = MusicSource
 
 instance FromJSON MusicSource where
   parseJSON = withObject "MusicSource" $ \obj -> do
-    name <- obj .: "name"
+    name <- decodeValue <$> obj .: "name"
     imageUrl <- obj .: "image_url"
     sourceType <- obj .: "type"
     sid <- obj .: "sid"
@@ -184,7 +184,9 @@ criterionFor kind = ((.scid) <$>) . find (\sc -> sc.name == wanted)
     TrackKind -> "Track"
     PlaylistKind -> "Playlist"
 
--- | One line of a search reply, as the device sends it.
+-- | One line of a search reply. The device sends @&@ in a name as @%26@;
+--   here it is @&@ again. The ids stay as they came: a TuneIn id may hold
+--   a @%26@ of its own, and has to go back unchanged.
 data SearchResult = SearchResult
   { container :: Bool
   -- ^ Whether it holds other items, like an album does.
@@ -207,11 +209,11 @@ instance FromJSON SearchResult where
     mid <- obj .:? "mid"
     cid <- obj .:? "cid"
     resultType <- obj .: "type"
-    artist <- obj .:? "artist"
-    album <- obj .:? "album"
+    artist <- fmap decodeValue <$> obj .:? "artist"
+    album <- fmap decodeValue <$> obj .:? "album"
     albumId <- obj .:? "album_id"
     playable <- obj .: "playable" >>= yesNo
-    name <- obj .: "name"
+    name <- decodeValue <$> obj .: "name"
     imageUrl <- obj .: "image_url"
     pure $ SearchResult{container, mid, cid, resultType, artist, album, albumId, playable, name, imageUrl}
 
@@ -265,7 +267,7 @@ data Playlist = Playlist
 
 instance FromJSON Playlist where
   parseJSON = withObject "Playlist" $ \obj -> do
-    name <- obj .: "name"
+    name <- decodeValue <$> obj .: "name"
     cid <- obj .: "cid"
     pure Playlist{name, cid, target = PlayContainer playlistSource cid}
 
@@ -280,9 +282,8 @@ data Station = Station
   deriving (Eq, Show)
 
 -- | Turn a line of a TuneIn search reply into a station; 'Nothing' when
---   it has no id to play it by. The device sends @&@ in a name as @%26@;
---   here it becomes @&@ again.
+--   it has no id to play it by.
 toStation :: SearchResult -> Maybe Station
 toStation (SearchResult{mid, name, imageUrl}) = do
   mediaId <- mid
-  pure $ Station{mid = mediaId, name = decodeValue name, imageUrl}
+  pure $ Station{mid = mediaId, name, imageUrl}

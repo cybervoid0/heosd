@@ -51,6 +51,10 @@ payloadOf file = do
 decodeAs :: (FromJSON a) => Value -> IO a
 decodeAs = either fail pure . parseEither parseJSON
 
+-- A value written by hand.
+decodeText :: (FromJSON a) => ByteString -> IO a
+decodeText = either fail pure . eitherDecodeStrict
+
 -- One search result written by hand, for the corner cases the fixture lacks.
 decodeResult :: ByteString -> IO SearchResult
 decodeResult = either fail pure . eitherDecodeStrict
@@ -67,6 +71,16 @@ spec = do
       map (.name) players `shouldBe` ["Marantz MODEL 60n"]
       map (.pid) players `shouldBe` [PlayerId (-1245882071)]
       map (.network) players `shouldBe` [WiFi]
+
+    -- A home may have one speaker that says less about itself than the
+    -- rest: no serial number, no line-out, a network nobody has heard of.
+    -- The list of players must still come through.
+    it "decodes a player without a serial number and a line-out" $ do
+      p <- decodeText @Player "{\"name\": \"Rock %26 Roll\", \"pid\": 1, \"model\": \"HEOS 1\", \"version\": \"1.0\", \"ip\": \"192.168.1.20\", \"network\": \"unknown\"}"
+      (p.name, p.network, p.lineout, p.serial) `shouldBe` ("Rock & Roll", UnknownNetwork, Nothing, Nothing)
+
+    it "takes a network it does not know for an unknown one" $
+      decodeText @Network "\"carrier pigeon\"" `shouldReturn` UnknownNetwork
 
   describe "MusicSource" $ do
     it "decodes every source of get_music_sources" $ do
@@ -104,8 +118,13 @@ spec = do
       np.station `shouldBe` Just "The Jazz Groove"
       np.song `shouldBe` "Alone Together"
       np.artist `shouldBe` "Bobby Timmons"
-      np.albumId `shouldBe` "s138946"
+      np.albumId `shouldBe` Just "s138946"
       np.sid `shouldBe` SourceId 3
+
+    it "decodes a track without an album id, and undoes the escaping" $ do
+      t <- decodeText @Track "{\"type\": \"station\", \"song\": \"R%26B\", \"station\": \"Soul %26 Funk\", \"album\": \"100%25\", \"artist\": \"Q %3D A\", \"image_url\": \"\", \"mid\": \"s1\", \"qid\": 1, \"sid\": 3}"
+      t.albumId `shouldBe` Nothing
+      (t.song, t.station, t.album, t.artist) `shouldBe` ("R&B", Just "Soul & Funk", "100%", "Q = A")
 
     it "decodes a stopped TuneIn station: no artist, still the station" $ do
       np <- payloadOf "now_playing_station_stopped.json" >>= decodeAs @Track
@@ -236,8 +255,14 @@ spec = do
       take 1 stations
         `shouldBe` [Station{mid = MediaId "s328971", name = "One Jazz", imageUrl = "http://cdn-profiles.tunein.com/s328971/images/logoq.png?t=1"}]
 
-    -- As the device sent it live: "&" comes escaped.
-    it "undoes the escaping of the name" $ do
+    -- As the device sent them live: a name comes escaped, and so may an
+    -- id. The name is for people and is read; the id goes back to the
+    -- device, which expects it exactly as it was.
+    it "undoes the escaping of a name, and leaves an id alone" $ do
+      r <- decodeResult "{\"container\": \"yes\", \"cid\": \"Browse.ashx%3Fc%3Dlocal%26render%3Djson\", \"type\": \"container\", \"playable\": \"yes\", \"name\": \"R%26B\", \"artist\": \"A %26 B\", \"image_url\": \"logo.png?t=1\"}"
+      (r.name, r.artist, r.cid, r.imageUrl) `shouldBe` ("R&B", Just "A & B", Just (ContainerId "Browse.ashx%3Fc%3Dlocal%26render%3Djson"), "logo.png?t=1")
+
+    it "undoes the escaping of a station's name" $ do
       r <- decodeResult "{\"container\": \"no\", \"mid\": \"s191621\", \"type\": \"station\", \"playable\": \"yes\", \"name\": \"JAZZ RADIO JAZZ %26 CLASSIQUE\", \"image_url\": \"\"}"
       (.name) <$> toStation r `shouldBe` Just "JAZZ RADIO JAZZ & CLASSIQUE"
 

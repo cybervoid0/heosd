@@ -26,6 +26,17 @@ import Test.Hspec
 isUnreadable :: CommandError -> Bool
 isUnreadable = \case Unreadable _ -> True; _ -> False
 
+-- A device with this many tracks in the queue: it gives 100 at a time.
+longQueue :: Int -> ByteString -> ByteString
+longQueue total line
+  | from >= total = failReply "player/get_queue" "eid=9&text=Out of range"
+  | otherwise = "{\"heos\": {\"command\": \"player/get_queue\", \"result\": \"success\", \"message\": \"pid=1&returned=" <> num (length part) <> "&count=" <> num total <> "\"}, \"payload\": [" <> BS.intercalate "," part <> "]}\r\n"
+ where
+  from = maybe 0 fst (BC.readInt (BS.drop 6 (snd (BS.breakSubstring "range=" line))))
+  part = [track n | n <- [from + 1 .. min total (from + 100)]]
+  track n = "{\"song\": \"s\", \"album\": \"a\", \"artist\": \"b\", \"image_url\": \"\", \"qid\": " <> num n <> ", \"mid\": \"1\", \"album_id\": \"2\"}"
+  num = BC.pack . show
+
 spec :: Spec
 spec = describe "Heos.Operations" $ do
   describe "commands going out" $ do
@@ -136,6 +147,15 @@ spec = describe "Heos.Operations" $ do
       (_, cmds) <- withLive refused $ \d ->
         doing (fadeOut 0.01) d `shouldThrow` (== Refused (Just 13) (Just "busy"))
       last (sent cmds) `shouldBe` ("player/set_volume", "pid=1&level=15")
+
+    -- The device is gone quiet at the very end. The last command must give
+    -- up in time like any other: it holds the lock all commands wait for.
+    it "gives up when the device does not answer the last command" $ do
+      let quiet line = if dropSeq (commandQuery line) == "pid=1&level=15" then "" else replyTo line
+      ended <- timeout 4000000 . withLive quiet $ \d -> do
+        doing (fadeOut 0.01) d `shouldThrow` (== NoReply)
+        doing (setVolume 7) d
+      fmap (last . sent . snd) ended `shouldBe` Just ("player/set_volume", "pid=1&level=7")
 
     it "does nothing when no music plays" $ do
       (_, cmds) <- withLive replyTo (withLiveState (\l -> l{playState = Pause}) >=> doing (fadeOut 0.01))
@@ -249,6 +269,26 @@ spec = describe "Heos.Operations" $ do
       length items `shouldBe` 75
       map (.song) (take 2 items) `shouldBe` ["Heaven's Gonna Burn Your Eyes", "Facing East"]
       map (.qid) (take 2 items) `shouldBe` [QueueId 1, QueueId 2]
+
+    -- As the device does it: at most 100 tracks at a time, "count" says
+    -- how many there are, and a range that starts at the end is refused.
+    it "showQueue asks for a long queue in parts" $ do
+      let ask total = withLive (longQueue total) (doing showQueue)
+          ranges = map snd . sent . snd
+          ids (items, _) = [n | QueueId n <- map (.qid) items]
+      long <- ask 250
+      ids long `shouldBe` [1 .. 250]
+      ranges long `shouldBe` ["pid=1", "pid=1&range=100,199", "pid=1&range=200,299"]
+      even' <- ask 200
+      ids even' `shouldBe` [1 .. 200]
+      ranges even' `shouldBe` ["pid=1", "pid=1&range=100,199"]
+
+    it "showQueue stops when the device has no more, whatever it promised" $ do
+      let emptyAfter line
+            | "range=" `BS.isInfixOf` line = "{\"heos\": {\"command\": \"player/get_queue\", \"result\": \"success\", \"message\": \"pid=1&returned=0&count=250\"}, \"payload\": []}\r\n"
+            | otherwise = longQueue 250 line
+      (items, _) <- withLive emptyAfter (doing showQueue)
+      length items `shouldBe` 100
 
     it "a queue reply without payload is Unreadable" $
       withLive replyTo (doing showQueue) `shouldThrow` isUnreadable

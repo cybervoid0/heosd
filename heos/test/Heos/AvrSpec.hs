@@ -1,20 +1,20 @@
 module Heos.AvrSpec (spec) where
 
-import Control.Concurrent (newEmptyMVar, putMVar, readMVar, threadDelay)
-import Control.Concurrent.Async (concurrently, wait, withAsync)
+import Control.Concurrent (threadDelay)
+import Control.Concurrent.Async (concurrently)
 import Control.Concurrent.STM (atomically, newTVarIO, stateTVar)
 import Control.Exception (try)
-import Control.Monad (forever, void)
+import Control.Monad (void)
 import Data.ByteString.Char8 qualified as BC
 import Data.List (isInfixOf, isPrefixOf)
 import Data.Maybe (isJust)
 import Heos.App (runApp)
-import Heos.Error (AvrError (..), ConnectionError (..))
-import Heos.FakeAmp (Script, ampParams, poweredAmp, replying, replyingWith, statefulAmp, withAmp, withAmpLoggingTo)
+import Heos.Error (AvrError (..))
+import Heos.FakeAmp (ampParams, poweredAmp, replying, replyingWith, statefulAmp, withAmp, withAmpLoggingTo)
 import Heos.FakeDevice (bounded, commandPath, complaints, doing, freePort, holding, loopback, replyTo, withFakeDevice)
 import Heos.Internal (AvrCommand (..), AvrEnv, AvrParams (..), AvrResponse (..), decodeAvrLine, parseAddress, renderAvrCommand, withAvr)
 import Heos.Internal qualified as Avr
-import Heos.Logger (Logger, Severity (..), capturing)
+import Heos.Logger (Severity (..), capturing)
 import Heos.Operations (getPower, play, playAll, turnOff)
 import Heos.Types (ContainerId (..), OnOff (..), Playable (..), SourceId (..))
 import Network.Socket (tupleToHostAddress)
@@ -31,25 +31,6 @@ import Test.Hspec
 -- tests hold the open line itself and send over it from plain IO.
 sendAvrCommand :: AvrEnv -> AvrCommand a -> IO a
 sendAvrCommand line = runApp line . Avr.sendAvrCommand
-
--- The daemon's shape: one thread holds the line open (the supervisor's),
--- commands come from another (the server's). Opens the line to the
--- amplifier and holds it until it drops; meanwhile sends the command from
--- a thread of its own. Gives back how the line ended and how the command
--- did, each on its own: inside the action the command's error and the
--- reader's would race out of 'withAvr', and only one would be seen.
-commandFromOutside :: Logger -> Script -> AvrCommand a -> IO (Either ConnectionError (), Either ConnectionError a)
-commandFromOutside spy script cmd = do
-  handed <- newEmptyMVar
-  withAsync (readMVar handed >>= \conn -> try @ConnectionError (sendAvrCommand conn cmd)) $ \command -> do
-    line <- try @ConnectionError . bounded $ withAmpLoggingTo spy script $ \conn ->
-      putMVar handed conn >> holdForever
-    answer <- wait command
-    pure (void line, answer)
-
--- Keep the line until something from outside ends it.
-holdForever :: IO ()
-holdForever = forever (threadDelay maxBound)
 
 spec :: Spec
 spec = do
@@ -146,7 +127,7 @@ spec = do
 
     it "complains about a command cut short by the device hanging up" $ do
       (spy, seen) <- capturing
-      _ <- commandFromOutside spy hangUpOnCommand GetPower
+      _ <- withAmpLoggingTo spy hangUpOnCommand askPower
       complaints <$> seen >>= (`shouldSatisfy` any ("GetPower" `isInfixOf`))
 
     it "does not note a failed command as served" $ do
@@ -157,20 +138,34 @@ spec = do
 
     -- The telnet port can be closed while HEOS works: network control
     -- switched off in the amplifier's settings. That is no reason to fail:
-    -- the action runs without a telnet line, and the complaint names the
+    -- the action runs, power is not available, and the complaint names the
     -- address that refused.
-    it "hands over no connection, and complains with the address, when the telnet port is closed" $ do
+    it "runs without power, and complains with the address, when the telnet port is closed" $ do
       (spy, seen) <- capturing
       port <- freePort
-      opened <- withAvr (Just (ampParams port){logger = spy}) loopback (pure . isJust)
-      opened `shouldBe` False
+      result <- withAvr (Just (ampParams port){logger = spy}) loopback (traverse askPower)
+      result `shouldBe` Just (Left AvrUnavailable)
       said <- complaints <$> seen
       said `shouldSatisfy` any (\msg -> "127.0.0.1" `isInfixOf` msg && show port `isInfixOf` msg)
+
+    it "complains once, not on every attempt, about a port that stays closed" $ do
+      (spy, seen) <- capturing
+      port <- freePort
+      _ <- withAvr (Just (ampParams port){logger = spy, reopenDelay = 0.01}) loopback $ \_ -> threadDelay 200000
+      entries <- seen
+      length (complaints entries) `shouldBe` 1
+      length entries `shouldSatisfy` (> 2)
+
+    -- 192.0.2.1 is set aside for examples: nobody answers there. Left to
+    -- the system, the attempt would take over a minute.
+    it "does not wait long for an address that does not answer" $ do
+      result <- bounded $ withAvr (Just (ampParams 23)) (tupleToHostAddress (192, 0, 2, 1)) (traverse askPower)
+      result `shouldBe` Just (Left AvrUnavailable)
 
     -- Switched off in the config ("avr: false"): no parameters, so no
     -- connection is tried and nothing is said about it. Not a failure,
     -- hence no complaint.
-    it "hands over no connection when the telnet line is switched off" $ do
+    it "hands over no line when it is switched off" $ do
       opened <- withAvr Nothing loopback (pure . isJust)
       opened `shouldBe` False
 
@@ -189,26 +184,16 @@ spec = do
   -- while a command waits: it cuts the stream into lines, hands them to
   -- whoever waits, and notices the amplifier hanging up at once.
   describe "the telnet reader" $ do
-    -- No command in flight, and the drop is still seen: withAvr ends with
-    -- the error the reconnect loop restarts on.
+    -- The action goes on without the line, and the next command says at
+    -- once that there is none. Not AvrNoReply, which would say that the
+    -- amplifier was asked and kept quiet.
     it "notices the amplifier hanging up without a command" $ do
-      result <- try @ConnectionError . bounded $ withAmp hangUp (const holdForever)
-      result `shouldSatisfy` either lost (const False)
+      (result, _) <- bounded $ withAmp hangUp (untilGone . askPower)
+      result `shouldBe` Left AvrUnavailable
 
-    -- The command waits in another thread. It learns of the drop at once,
-    -- as a lost connection: not AvrNoReply, which would say the amplifier
-    -- was asked and kept quiet.
     it "fails a command waiting for its answer when the line drops" $ do
-      (line, answer) <- commandFromOutside mempty hangUpOnCommand GetPower
-      answer `shouldSatisfy` either lost (const False)
-      line `shouldSatisfy` either lost (const False)
-
-    -- A command sent from the action itself: its error and the reader's
-    -- race out of withAvr. Both say the same, so whichever wins, the
-    -- reconnect loop gets the error it restarts on.
-    it "ends with a lost connection whichever notices the drop first" $ do
-      result <- try @ConnectionError . bounded $ withAmp hangUpOnCommand (\conn -> sendAvrCommand conn GetPower)
-      result `shouldSatisfy` either lost (const False)
+      (result, _) <- bounded $ withAmp hangUpOnCommand askPower
+      result `shouldBe` Left AvrUnavailable
 
     -- Events come whether anyone asked or not. With no command waiting
     -- they go nowhere, and the next answer is still the next answer.
@@ -220,8 +205,8 @@ spec = do
     -- A line with no end would grow the buffer for good.
     it "gives up on a line that never ends" $ do
       let endless _ sock = sendAll sock (BC.replicate 2000 'x') >> holding sock
-      result <- try @ConnectionError . bounded $ withAmp endless (const holdForever)
-      result `shouldSatisfy` either tooLong (const False)
+      (result, _) <- bounded $ withAmp endless (untilGone . askPower)
+      result `shouldBe` Left AvrUnavailable
 
   -- The power operations over a whole device whose telnet line goes to
   -- the fake amplifier: they must become the amplifier's own lines.
@@ -276,9 +261,10 @@ spec = do
   hangUp _ _ = pure ()
   -- Take the command, then hang up without an answer.
   hangUpOnCommand _ sock = void (recv sock 1024)
-  lost = \case
-    ConnectionLost -> True
-    _ -> False
-  tooLong = \case
-    LineTooLong -> True
-    _ -> False
+  askPower line = try @AvrError (sendAvrCommand line GetPower)
+  -- Ask again until the drop is noticed. Before that a command goes out
+  -- and gets no reply.
+  untilGone ask =
+    ask >>= \case
+      Left AvrNoReply -> untilGone ask
+      other -> pure other
