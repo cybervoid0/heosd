@@ -33,7 +33,7 @@ import Control.Applicative ((<|>))
 import Control.Concurrent (readMVar, threadDelay)
 import Control.Concurrent.Async (Async)
 import Control.Exception (Handler (..), catches, throwIO)
-import Control.Monad (forM_, mfilter, when)
+import Control.Monad (forM_, mfilter, void, when)
 import Control.Monad.Reader (ReaderT (runReaderT), liftIO)
 import Data.Bool (bool)
 import Data.IORef (newIORef, readIORef, writeIORef)
@@ -375,11 +375,20 @@ fadeOutBy logger getDevice deadline duration = newIORef Nothing >>= go Warn
   attempt before =
     inTime $
       getDevice >>= \dev -> inTime $ do
+        -- The state is only remembered, and on a link that died unnoticed
+        -- it is old. So first a question the device itself has to answer,
+        -- no matter what.
+        runApp dev $ void askNowPlaying `catch` \case NoReply -> liftIO (throwIO NoReply); _ -> pure ()
         (state, volume) <- runApp dev ((,) <$> getPlayState <*> getVolume)
         let playing = state == H.Play
         readIORef before >>= \case
-          Just old | volume < old -> runApp dev (when playing stop >> setVolume old)
+          Just old | volume < old -> runApp dev (when playing (stop `catch` refusedStop) >> setVolume old)
           _ -> when playing $ writeIORef before (Just volume) >> runApp dev (fadeOut duration)
+
+  -- No reason to leave the volume low as well.
+  refusedStop = \case
+    Refused _ why -> liftIO . logger.logAt Warn $ "Sleep timer: the device refused to stop" <> foldMap ((": " <>) . T.unpack) why
+    other -> liftIO (throwIO other)
 
   inTime act = do
     now <- getCurrentTime

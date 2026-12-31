@@ -91,6 +91,17 @@ timerDue seconds thread = do
 soon :: IO UTCTime
 soon = addUTCTime 5 <$> getCurrentTime
 
+-- What the device says when no track is loaded: an empty payload.
+nothingPlaying :: ByteString -> ByteString
+nothingPlaying = asking replyTo
+
+-- The device that also answers what plays: nothing. The rest is up to the
+-- given reply.
+asking :: (ByteString -> ByteString) -> ByteString -> ByteString
+asking reply line
+  | commandPath line == "player/get_now_playing_media" = "{\"heos\": {\"command\": \"player/get_now_playing_media\", \"result\": \"success\", \"message\": \"pid=1\"}, \"payload\": {}}\r\n"
+  | otherwise = reply line
+
 -- "heos://player/set_volume?pid=1&level=10&SEQUENCE=3" -> Just 10
 levelOf :: ByteString -> Maybe Int
 levelOf line
@@ -850,10 +861,11 @@ spec = describe "Heosd.Mcp" $ do
 
     -- The volume is 15 and the link breaks when the fade wants to go from 10
     -- to 9. What the volume is after that, the test decides.
-    let brokenFade found deadline = do
+    let brokenFade = brokenFadeWith replyTo
+        brokenFadeWith reply found deadline = do
           asked <- newIORef (0 :: Int)
           device <- newEmptyMVar
-          let cutOff line = if "level=9&" `BS.isInfixOf` line then "" else replyTo line
+          let cutOff line = if "level=9&" `BS.isInfixOf` line then "" else asking reply line
               -- As the tracker does it: the state follows the commands. The
               -- one that puts the volume back is lost with the link.
               follow _ line = forM_ (levelOf line) $ \n ->
@@ -866,7 +878,7 @@ spec = describe "Heosd.Mcp" $ do
             due <- deadline
             fadeOutBy mempty (getDevice d) due 0.01
         -- What came after the fade itself and its own try to clean up.
-        afterwards = drop 1 . dropWhile (/= ("player/set_volume", "pid=1&level=15")) . sent . snd
+        afterwards = filter ((/= "player/get_now_playing_media") . fst) . drop 1 . dropWhile (/= ("player/set_volume", "pid=1&level=15")) . sent . snd
 
     it "after a broken fade stops the music and puts back the volume from before it" $ do
       cmds <- afterwards <$> brokenFade id soon
@@ -876,14 +888,28 @@ spec = describe "Heosd.Mcp" $ do
       cmds <- afterwards <$> brokenFade (\live -> live{D.playState = H.Stop}) soon
       cmds `shouldBe` [("player/set_volume", "pid=1&level=15")]
 
-    -- The link was dead before the first step: this is no broken fade, and
-    -- the music must not be cut off at full volume.
-    it "fades from the start when the link was dead before the first step" $ do
-      let deadOnce line = if "level=14&SEQUENCE=0" `BS.isInfixOf` line then "" else replyTo line
-      (_, cmds) <- withLive deadOnce $ \d -> soon >>= \deadline -> fadeOutBy mempty (pure d) deadline 0.01
-      drop 2 (sent cmds)
-        `shouldBe` [("player/set_volume", "pid=1&level=" <> BC.pack (show n)) | n <- [14, 13 .. 0 :: Int]]
-          <> [("player/set_play_state", "pid=1&state=stop"), ("player/set_volume", "pid=1&level=15")]
+    -- The laptop slept, the link died unnoticed, and the user turned the
+    -- knob from 15 down to 12. The remembered 15 is worth nothing: the fade
+    -- starts from 12 and gives 12 back.
+    it "does not trust the remembered volume when the link was dead" $ do
+      asked <- newIORef (0 :: Int)
+      let deadOnce line = if "get_now_playing_media" `BS.isInfixOf` line && "SEQUENCE=0" `BS.isInfixOf` line then "" else nothingPlaying line
+          getDevice d = do
+            n <- atomicModifyIORef' asked (\n -> (n + 1, n))
+            if n == 0 then pure d else withLiveState (\live -> live{D.volume = 12}) d
+      (_, cmds) <- withLive deadOnce $ \d -> soon >>= \deadline -> fadeOutBy mempty (getDevice d) deadline 0.01
+      [q | ("player/set_volume", q) <- sent cmds]
+        `shouldBe` ["pid=1&level=" <> BC.pack (show n) | n <- [11, 10 .. 0 :: Int] <> [12]]
+
+    it "stops the music even when the track that plays cannot be read" $ do
+      let odd' line = if commandPath line == "player/get_now_playing_media" then failReply "player/get_now_playing_media" "eid=2&text=ID Not Valid" else replyTo line
+      (_, cmds) <- withLive odd' $ \d -> soon >>= \deadline -> fadeOutBy mempty (pure d) deadline 0.01
+      sent cmds `shouldSatisfy` elem ("player/set_play_state", "pid=1&state=stop")
+
+    it "puts the volume back after a broken fade even when the device refuses to stop" $ do
+      let refusing line = if commandPath line == "player/set_play_state" then failReply "player/set_play_state" "eid=13&text=Processing previous command" else replyTo line
+      cmds <- afterwards <$> brokenFadeWith refusing id soon
+      last cmds `shouldBe` ("player/set_volume", "pid=1&level=15")
 
     -- The link is dead when heosd is told to end. The volume cannot be put
     -- back, and that must not be taken for one more reason to try again.
