@@ -360,10 +360,12 @@ fadeOutBy logger getDevice deadline duration = newIORef Nothing >>= go Warn
   go severity before =
     attempt before `catches` [Handler (again . displayException @ConnectionError), Handler noReply]
    where
-    -- A link that is gone but not noticed yet looks like this. Any other
-    -- answer would be the same the next time.
+    -- A link that is gone but not noticed yet looks like NoReply, and 13 is
+    -- "Processing previous command". Any other answer would be the same the
+    -- next time.
     noReply = \case
       NoReply -> again (displayException NoReply)
+      busy@(Refused (Just 13) _) -> again (displayException busy)
       other -> throwIO other
     again why = do
       logger.logAt severity $ "Sleep timer: " <> why <> ". Trying until the device is back."
@@ -387,7 +389,7 @@ fadeOutBy logger getDevice deadline duration = newIORef Nothing >>= go Warn
 
   -- No reason to leave the volume low as well.
   refusedStop = \case
-    Refused _ why -> liftIO . logger.logAt Warn $ "Sleep timer: the device refused to stop" <> foldMap ((": " <>) . T.unpack) why
+    Refused eid why | eid /= Just 13 -> liftIO . logger.logAt Warn $ "Sleep timer: the device refused to stop" <> foldMap ((": " <>) . T.unpack) why
     other -> liftIO (throwIO other)
 
   inTime act = do

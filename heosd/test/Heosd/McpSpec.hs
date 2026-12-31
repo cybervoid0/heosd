@@ -906,8 +906,15 @@ spec = describe "Heosd.Mcp" $ do
       (_, cmds) <- withLive odd' $ \d -> soon >>= \deadline -> fadeOutBy mempty (pure d) deadline 0.01
       sent cmds `shouldSatisfy` elem ("player/set_play_state", "pid=1&state=stop")
 
+    -- Commands 1 to 15 bring the volume from 15 to 0, the next is the stop.
+    it "tries again when the device was busy" $ do
+      let busyOnce line = if "state=stop&SEQUENCE=16" `BS.isInfixOf` line then failReply "player/set_play_state" "eid=13&text=Processing previous command" else replyTo line
+      (_, cmds) <- withLive busyOnce $ \d -> soon >>= \deadline -> fadeOutBy mempty (pure d) deadline 0.01
+      length (filter ((== "player/set_play_state") . fst) (sent cmds)) `shouldBe` 2
+      last (sent cmds) `shouldBe` ("player/set_volume", "pid=1&level=15")
+
     it "puts the volume back after a broken fade even when the device refuses to stop" $ do
-      let refusing line = if commandPath line == "player/set_play_state" then failReply "player/set_play_state" "eid=13&text=Processing previous command" else replyTo line
+      let refusing line = if commandPath line == "player/set_play_state" then failReply "player/set_play_state" "eid=9&text=Out of range" else replyTo line
       cmds <- afterwards <$> brokenFadeWith refusing id soon
       last cmds `shouldBe` ("player/set_volume", "pid=1&level=15")
 
