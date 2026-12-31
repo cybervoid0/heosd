@@ -45,14 +45,11 @@ jobs:
           ghc-version: "9.12.2" # the same as in cabal.project
           cabal-version: "3.16.1.0"
 
-      # With only the static libgmp left, the linker puts it inside the
-      # binary, and the user does not need to have it installed.
-      - name: Link libgmp statically
+      - name: Install libgmp
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update -q
           sudo apt-get install -yq libgmp-dev
-          sudo rm /usr/lib/*-linux-gnu/libgmp.so
 
       - name: Plan the build
         run: cabal build all --dry-run
@@ -66,6 +63,18 @@ jobs:
       - run: cabal build all
 
       - run: cabal test all --test-show-details=failures
+
+      # With only the static libgmp left, the linker puts it inside the
+      # binary, and the user does not need to have it installed. Not before
+      # the build: the shared libraries of the dependencies need libgmp.so.
+      # Without its cache cabal believes the binary is still there.
+      - name: Link libgmp statically
+        if: runner.os == 'Linux'
+        run: |
+          sudo rm /usr/lib/*-linux-gnu/libgmp.so
+          bin=$(cabal list-bin heosd:exe:heosd)
+          rm -r "$bin" "$(dirname "$bin")/../../cache"
+          cabal build heosd:exe:heosd
 
       - name: Pack the binary
         run: |
