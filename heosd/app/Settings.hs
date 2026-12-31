@@ -52,6 +52,7 @@ fromConfig cfg logger =
           , heartbeatDelay = maybe devParams.heos.heartbeatDelay getSeconds (dev >>= (.heartbeatDelay))
           , retryPolicy = maybe devParams.heos.retryPolicy getRetryPolicy (dev >>= (.retry))
           , account = cfg.account <|> devParams.heos.account
+          , playerName = dev >>= (.playerName)
           , address = ((dev >>= (.address)) <&> toHostAddress . (.ipv4)) <|> devParams.heos.address
           }
     , avr = if avrEnabled then devParams.avr else Nothing

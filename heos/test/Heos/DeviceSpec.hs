@@ -47,7 +47,7 @@ import System.Timeout (timeout)
 import Test.Hspec
 
 params :: HeosParams
-params = HeosParams{commandTimeout = 1, heartbeatDelay = 3600, maxLineLength = 64 * 1024, port = 1255, retryPolicy = constantDelay 10000, account = Nothing, address = Nothing, logger = mempty}
+params = HeosParams{playerName = Nothing, commandTimeout = 1, heartbeatDelay = 3600, maxLineLength = 64 * 1024, port = 1255, retryPolicy = constantDelay 10000, account = Nothing, address = Nothing, logger = mempty}
 
 -- The library's own names run inside the connection's monad. The tests
 -- are plain IO and hold the connection itself, so here the same names
@@ -124,7 +124,7 @@ withStartUp reply = withFake reply (\conn _ -> initialize conn)
 
 -- Parameters with an account to sign in with.
 signedIn :: HeosParams
-signedIn = HeosParams{commandTimeout = 1, heartbeatDelay = 3600, maxLineLength = 64 * 1024, port = 1255, retryPolicy = constantDelay 10000, account = Just Credentials{login = "listener@example.com", password = "secret"}, address = Nothing, logger = mempty}
+signedIn = HeosParams{playerName = Nothing, commandTimeout = 1, heartbeatDelay = 3600, maxLineLength = 64 * 1024, port = 1255, retryPolicy = constantDelay 10000, account = Just Credentials{login = "listener@example.com", password = "secret"}, address = Nothing, logger = mempty}
 
 -- The tracker's state before any event: a known live state, and an empty
 -- catalogue, so a re-read one is told apart from it.

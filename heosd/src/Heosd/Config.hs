@@ -81,7 +81,10 @@ instance FromJSON McpConfig
 -- | What differs about the device from one home to the next. Protocol
 --   constants (the HEOS port, the line limit) are not here on purpose.
 data DeviceConfig = DeviceConfig
-  { address :: Maybe Address
+  { playerName :: Maybe Text
+  -- ^ The player to control, by its name in the HEOS app, such as
+  --   @Kitchen@, in any letter case. 'Nothing' takes the first one.
+  , address :: Maybe Address
   -- ^ skip discovery and connect here
   , commandTimeout :: Maybe Seconds
   , heartbeatDelay :: Maybe Seconds

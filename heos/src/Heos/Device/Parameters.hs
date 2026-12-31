@@ -16,6 +16,7 @@ module Heos.Device.Parameters (
 ) where
 
 import Control.Retry (RetryPolicyM, capDelay, exponentialBackoff)
+import Data.Text (Text)
 import Data.Time (NominalDiffTime)
 import Heos.Logger (HasLogger (..), Logger)
 import Heos.Time (toMicros)
@@ -24,7 +25,10 @@ import Network.Socket (HostAddress, PortNumber)
 
 -- | The settings of the HEOS connection.
 data HeosParams = HeosParams
-  { port :: PortNumber
+  { playerName :: Maybe Text
+  -- ^ The player to control, by its name in the HEOS app, such as
+  --   @Kitchen@, in any letter case. 'Nothing' takes the first one.
+  , port :: PortNumber
   -- ^ The HEOS port of the device; 1255.
   , commandTimeout :: NominalDiffTime
   -- ^ How long a command may wait for its reply.
@@ -81,7 +85,8 @@ defaultParams logger =
   DeviceParams
     { heos =
         HeosParams
-          { commandTimeout = 5
+          { playerName = Nothing
+          , commandTimeout = 5
           , heartbeatDelay = 30
           , maxLineLength = 1024 * 1024
           , port = 1255

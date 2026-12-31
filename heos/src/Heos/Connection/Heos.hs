@@ -27,14 +27,15 @@ module Heos.Connection.Heos (
 
 import Control.Concurrent (newEmptyMVar, newMVar)
 import Control.Concurrent.STM (newBroadcastTChanIO, newTVarIO)
-import Control.Monad (forM_, forever, unless)
+import Control.Monad (forM_, forever, unless, when)
 import Control.Monad.Reader (MonadIO (liftIO), MonadReader (ask), asks)
 import Data.Aeson (eitherDecodeStrict)
 import Data.ByteString qualified as BS
 import Data.Foldable (asum)
+import Data.List (find)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
-import Data.Maybe (fromMaybe, listToMaybe)
+import Data.Maybe (fromMaybe, isNothing)
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Void (Void, absurd)
@@ -62,7 +63,7 @@ import Heos.Envelope.Heos (
 import Heos.Error (CommandError (..), ConnectionError (..))
 import Heos.Logger (Severity (..), logMsg, loggedDebug, loggedInfo)
 import Heos.Time (toMicros)
-import Heos.Types (Player (pid), PlayerId)
+import Heos.Types (Player (..), PlayerId)
 import Heos.Url (decodeQuery, lookupParam)
 import Network.Socket (Family (..), HostAddress, SockAddr (..), Socket, SocketType (..), close, connect, defaultProtocol, socket)
 import Network.Socket.ByteString (sendAll)
@@ -168,13 +169,29 @@ serving act = do
           ]
   U.race bg act >>= either absurd pure
 
--- | Ask the device for its players and remember the first one as the
---   player the commands go to. Throws 'NoPlayers' when there are none.
+-- | The player with this name, in any letter case; without a name, the
+--   first one. "kitchen" finds "Kitchen".
+choosePlayer :: Maybe Text -> [Player] -> Either ConnectionError Player
+choosePlayer _ [] = Left NoPlayers
+choosePlayer Nothing (p : _) = Right p
+choosePlayer (Just name) players =
+  maybe (Left notFound) Right $ find (sameName . (.name)) players
+ where
+  sameName other = T.toCaseFold other == T.toCaseFold name
+  notFound = PlayerNotFound name (map (.name) players)
+
+-- | Ask the device for its players and remember the one the commands go
+--   to: see 'choosePlayer'. Throws 'NoPlayers' when there are none, and
+--   'PlayerNotFound' when none has the name asked for.
 readPid :: HeosM ()
 readPid = do
   cSock <- asks (.sockets.commands)
+  playerName <- asks (.params.playerName)
   players <- sendOn cSock GetPlayers
-  player <- maybe (U.throwIO NoPlayers) pure (listToMaybe players)
+  player <- either U.throwIO pure (choosePlayer playerName players)
+  when (isNothing playerName && length players > 1) . logMsg Warn $
+    let names = T.unpack . T.intercalate ", " . map (.name) $ players
+     in "Several players, taking " <> T.unpack player.name <> ". To choose another, set playerName. Players here: " <> names
   asks (.state.pid) >>= \cell -> U.putMVar cell player.pid
 
 -- Runs them all; the first to end or fail stops the rest.

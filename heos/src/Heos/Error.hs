@@ -47,6 +47,8 @@ data ConnectionError
     LineTooLong
   | -- | The device reports no players.
     NoPlayers
+  | -- | No player has the name asked for. Carries that name and the names of the players there are.
+    PlayerNotFound Text [Text]
   | -- | A background thread of the connection died with this exception.
     BackgroundFailure SomeException
   | -- | There is no connection right now; the library is reconnecting.
@@ -57,6 +59,7 @@ instance Exception ConnectionError where
   displayException ConnectionLost = "Heos device closed the connection"
   displayException LineTooLong = "Heos device sent a line longer than allowed"
   displayException NoPlayers = "No Heos players in the local network"
+  displayException (PlayerNotFound name rest) = "No player named " <> T.unpack name <> ". Players here: " <> (T.unpack . T.intercalate ", " $ rest)
   displayException (BackgroundFailure e) = "A background thread died: " <> displayException e
   displayException Unavailable = "HEOS device is not available, reconnecting"
 

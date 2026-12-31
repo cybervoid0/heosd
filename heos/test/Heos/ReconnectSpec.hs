@@ -98,7 +98,8 @@ withHeos f DeviceParams{heos, avr} = DeviceParams{heos = f heos, avr}
 heosParamsFor :: PortNumber -> HeosParams
 heosParamsFor port =
   HeosParams
-    { commandTimeout = 1
+    { playerName = Nothing
+    , commandTimeout = 1
     , heartbeatDelay = 3600
     , maxLineLength = 64 * 1024
     , port

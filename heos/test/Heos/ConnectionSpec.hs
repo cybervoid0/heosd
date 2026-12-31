@@ -72,6 +72,16 @@ noPlayersLine :: ByteString
 noPlayersLine =
   "{\"heos\": {\"command\": \"player/get_players\", \"result\": \"success\", \"message\": \"\"}, \"payload\": []}\r\n"
 
+-- A home with three players, the kitchen in the middle and a study with a
+-- Russian name last.
+threePlayersLine :: ByteString
+threePlayersLine =
+  "{\"heos\": {\"command\": \"player/get_players\", \"result\": \"success\", \"message\": \"\"}, \"payload\": ["
+    <> BS.intercalate ", " [player "Bedroom" "1", player "Kitchen" "2", player (T.encodeUtf8 "Кабинет") "3"]
+    <> "]}\r\n"
+ where
+  player name pid = "{\"name\": \"" <> name <> "\", \"pid\": " <> pid <> ", \"model\": \"HEOS 1\", \"version\": \"3.139.173\", \"ip\": \"192.168.1.24" <> pid <> "\", \"network\": \"wifi\", \"lineout\": 0, \"serial\": \"ABCD\"}"
+
 heartBeatLine :: ByteString
 heartBeatLine =
   "{\"heos\": {\"command\": \"system/heart_beat\", \"result\": \"success\", \"message\": \"\"}}\r\n"
@@ -120,7 +130,7 @@ exchange conn theirs cmd inspect replies = do
 -- at once, short enough to fail a test rather than hang it. Heartbeats are
 -- an hour apart so they never interfere with the command under test.
 testParams :: HeosParams
-testParams = HeosParams{commandTimeout = 1, heartbeatDelay = 3600, maxLineLength = 64 * 1024, port = 1255, retryPolicy = constantDelay 10000, account = Nothing, address = Nothing, logger = mempty}
+testParams = HeosParams{playerName = Nothing, commandTimeout = 1, heartbeatDelay = 3600, maxLineLength = 64 * 1024, port = 1255, retryPolicy = constantDelay 10000, account = Nothing, address = Nothing, logger = mempty}
 
 -- The device's ends of both lanes: the test reads here what the daemon
 -- sent and writes what the device would answer.
@@ -684,14 +694,51 @@ spec = do
             outcome `shouldSatisfy` \o -> case o of Just (Left _) -> True; _ -> False
 
   describe "readPid" $ do
-    -- The player is not a parameter: it is whatever the device lists
-    -- first in get_players.
+    let choosing players playerName logger = withLanes $ \sockets dev ->
+          withAsync (answeringWith (scripted [("player/get_players", players)]) (const (pure ())) dev.devCommands) $ \_ ->
+            runConnection testParams{playerName, logger} sockets $ \conn -> runApp conn (readPid >> getPlayerId)
+
+    -- With no name in the parameters it is whatever the device lists first
+    -- in get_players.
     it "takes the pid of the first player the device lists" $
       withLanes $ \sockets dev -> do
         players <- fixture "get_players.json"
         withAsync (answeringWith (scripted [("player/get_players", players)]) (const (pure ())) dev.devCommands) $ \_ -> do
           pid <- runConnection testParams sockets $ \conn -> runApp conn (readPid >> getPlayerId)
           pid `shouldBe` PlayerId (-1245882071)
+
+    it "takes the player with the name given, wherever it is in the list" $
+      choosing threePlayersLine (Just "Kitchen") mempty `shouldReturn` PlayerId 2
+
+    it "does not mind the letter case of the name, in any alphabet" $ do
+      choosing threePlayersLine (Just "kitchen") mempty `shouldReturn` PlayerId 2
+      choosing threePlayersLine (Just "кабинет") mempty `shouldReturn` PlayerId 3
+
+    -- Playing in the wrong room is worse than not playing: a name nobody
+    -- has never falls back to the first player. The error names the
+    -- players there are, so a typo is easy to put right.
+    it "ends with PlayerNotFound, naming the players there are, when none has the name" $
+      choosing threePlayersLine (Just "Kichen") mempty
+        `shouldThrow` (\case PlayerNotFound "Kichen" ["Bedroom", "Kitchen", "Кабинет"] -> True; _ -> False)
+
+    it "does not take a part of the name for the name" $
+      choosing threePlayersLine (Just "Kit") mempty
+        `shouldThrow` (\case PlayerNotFound{} -> True; _ -> False)
+
+    it "warns that there is a choice when there are several players and no name" $ do
+      (spy, seen) <- capturing
+      choosing threePlayersLine Nothing spy `shouldReturn` PlayerId 1
+      warnings <- complaints <$> seen
+      warnings `shouldSatisfy` \case [msg] -> all (`isInfixOf` msg) ["Bedroom", "Kitchen", "playerName"]; _ -> False
+
+    it "does not warn when a name is given, or when there is only one player" $ do
+      (spy, seen) <- capturing
+      _ <- choosing threePlayersLine (Just "Kitchen") spy
+      _ <- choosing getPlayersLine Nothing spy
+      complaints <$> seen `shouldReturn` []
+
+    it "ends with NoPlayers when the list is empty, even with a name" $
+      choosing noPlayersLine (Just "Kitchen") mempty `shouldThrow` isNoPlayers
 
     -- No players yet (the device is still coming up): a ConnectionError,
     -- so the reconnect loop tries again.

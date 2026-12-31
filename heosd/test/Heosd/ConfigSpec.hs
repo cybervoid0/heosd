@@ -46,7 +46,11 @@ spec = do
     it "says what it expected" $
       readSeconds "-5" `shouldSatisfy` either ("positive number of seconds" `isInfixOf`) (const False)
 
-  describe "the device section" $
+  describe "the device section" $ do
+    it "reads the name of the player, spaces and all" $
+      fmap (fmap (.playerName) . (.device)) (readConfig "device:\n  playerName: Living Room\n")
+        `shouldBe` Right (Just (Just "Living Room"))
+
     it "reads its times" $ do
       let yaml = "device:\n  commandTimeout: 7\n  heartbeatDelay: 0.5\n  retry:\n    base: 1\n    cap: 60\n"
           times :: DeviceConfig -> (Maybe Seconds, Maybe Seconds, Maybe RetryConfig)

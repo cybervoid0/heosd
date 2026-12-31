@@ -225,7 +225,7 @@ withFakeDeviceAfter after avr reply act =
           pure (result, commands)
  where
   withPair = bracket (socketPair AF_UNIX Stream 0) (\(a, b) -> close a >> close b)
-  params = HeosParams{commandTimeout = 1, heartbeatDelay = 3600, maxLineLength = 64 * 1024, port = 1255, retryPolicy = constantDelay 10000, account = Nothing, address = Nothing, logger = mempty}
+  params = HeosParams{playerName = Nothing, commandTimeout = 1, heartbeatDelay = 3600, maxLineLength = 64 * 1024, port = 1255, retryPolicy = constantDelay 10000, account = Nothing, address = Nothing, logger = mempty}
 
 -- | The live state as the tracker left it in 'withFakeDevice'.
 cachedState :: LiveState
