@@ -1,0 +1,66 @@
+# heos-mcp
+
+An MCP server that lets an AI agent play music at home on Denon and Marantz
+devices with HEOS. "Play Kind of Blue", "a bit quieter", "turn it off in half
+an hour" work in any MCP client.
+
+Beta: developed and tested on a Marantz MODEL 60n. Other HEOS devices speak
+the same protocol and should work. If yours does not, please
+[open an issue](https://github.com/cybervoid0/heosd/issues).
+
+## Install
+
+Claude Code:
+
+```sh
+claude mcp add heos -- npx -y heos-mcp
+```
+
+A client with a JSON config:
+
+```json
+{ "mcpServers": { "heos": { "command": "npx", "args": ["-y", "heos-mcp"] } } }
+```
+
+There is nothing to set up: the device is found on the local network. The
+computer and the device must be on the same network. A music service such as
+Tidal is used through the account you are signed in to in the HEOS app.
+
+Works on macOS 13 or newer with Apple silicon, and on Linux, x64 and arm64,
+with glibc 2.35 or newer: Ubuntu 22.04, Debian 12, Raspberry Pi OS Bookworm
+64-bit.
+
+## What the agent can do
+
+- find and play artists, albums, tracks and playlists of your music service
+- find and play radio stations
+- tell what is playing, show and edit the queue
+- pause, skip, repeat, shuffle
+- change the volume, up to a ceiling you choose
+- fade the music out after some minutes, as a sleep timer
+- save the queue as a playlist
+- switch the device on and to standby
+
+## Settings
+
+All of them are optional. Create `~/.config/heosd/config.yaml`:
+
+```yaml
+device:
+  playerName: Kitchen     # the player to control, as named in the HEOS app
+  address: 192.168.1.20   # skip the search and connect here
+mcp:
+  maxVolume: 30           # the agent cannot set it louder than this
+```
+
+If the agent says that the player is not reachable, look in the MCP log of
+your client: it says why, and lists the names of the players it found.
+
+`npx heos-mcp http` runs one server for several clients, on
+`http://localhost:3000/mcp`.
+
+## About
+
+Written in Haskell; the source is at
+[github.com/cybervoid0/heosd](https://github.com/cybervoid0/heosd). Unofficial:
+HEOS, Denon and Marantz are trademarks of their owners.
