@@ -14,13 +14,14 @@ import Data.Aeson.Key qualified as Key
 import Data.Aeson.KeyMap qualified as KM
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
+import Data.IORef (atomicModifyIORef', newIORef, readIORef)
 import Data.List (isPrefixOf)
 import Data.Map qualified as Map
 import Data.Maybe (isJust, isNothing)
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Time (addUTCTime, getCurrentTime)
-import Heos.Error (ConnectionError (..))
+import Heos.Error (CommandError (..), ConnectionError (..))
 import Heos.FakeAmp (replyingWith, statefulAmp, withAmp)
 import Heos.FakeDevice (commandPath, doing, emptySearch, eventLine, failReply, fixture, replyTo, scripted, sent, withCatalogue, withFakeDevice, withFakeDeviceAfter, withLive, withLiveState)
 import Heos.Internal (Catalogue (..), DeviceEnv)
@@ -131,7 +132,7 @@ queued = (\q -> scripted [("player/get_queue", q)]) <$> fixture "get_queue.json"
 playingTrack :: Int -> DeviceEnv -> IO DeviceEnv
 playingTrack n = withLiveState (\l -> l{D.nowPlaying = Just track})
  where
-  track = H.Track{trackType = "song", song = "", station = Nothing, album = "", artist = "", imageUrl = "", albumId = "", mid = MediaId "", qid = QueueId n, sid = SourceId 10}
+  track = H.Track{trackType = "song", song = "", station = Nothing, album = "", artist = "", imageUrl = "", albumId = Nothing, mid = MediaId "", qid = QueueId n, sid = SourceId 10}
 
 -- What was put into the queue, without the questions asked around it.
 added :: [ByteString] -> [(ByteString, ByteString)]
@@ -573,6 +574,12 @@ spec = describe "Heosd.Mcp" $ do
       (result, _) <- withLive replyTo (call (HeosPlayFound [kidA, okComputer] Nothing))
       said result `shouldBe` "Playing 2 item(s). Sound after 0 s."
 
+    -- The music plays, only its name cannot be read: that is no failure.
+    it "replace: a track that cannot be read gets the count too" $ do
+      let strange = "{\"heos\": {\"command\": \"player/get_now_playing_media\", \"result\": \"success\", \"message\": \"pid=1\"}, \"payload\": {\"type\": \"hologram\"}}\r\n"
+      (result, _) <- withLive (scripted [("player/get_now_playing_media", strange)]) (call (HeosPlayFound [kidA] Nothing))
+      said result `shouldBe` "Playing 1 item(s). Sound after 0 s."
+
     -- Queued music does not start now: what plays is the old track, and
     -- naming it would be a lie. Nothing is asked.
     it "append and play_next do not ask what plays" $ do
@@ -810,6 +817,35 @@ spec = describe "Heosd.Mcp" $ do
       poll thread >>= (`shouldSatisfy` isNothing)
       cancel thread
 
+    -- The link is down at the very minute the timer fires. The user is
+    -- asleep: the music has to stop once the device is back.
+    it "waits for a device that is away, then fades the music out" $ do
+      (spy, seen) <- capturing
+      asked <- newIORef (0 :: Int)
+      (_, cmds) <- withLive replyTo $ \d -> do
+        let getDevice = do
+              n <- atomicModifyIORef' asked (\n -> (n + 1, n))
+              if n == 0 then throwIO Unavailable else pure d
+        fadeOutWhenBack spy getDevice 0.01
+      sent cmds `shouldSatisfy` elem ("player/set_play_state", "pid=1&state=stop")
+      last (sent cmds) `shouldBe` ("player/set_volume", "pid=1&level=15")
+      map fst <$> seen >>= (`shouldBe` [Warn]) . filter (== Warn)
+
+    it "does not repeat a command the device refuses" $ do
+      let refusing = scripted [("player/set_volume", failReply "player/set_volume" "eid=9&text=Out of range")]
+      withLive refusing (\d -> fadeOutWhenBack mempty (pure d) 0.01) `shouldThrow` (== Refused (Just 9) (Just "Out of range"))
+
+    -- The client that started heosd is gone; heosd stays until the music
+    -- has been stopped.
+    it "is waited for before the program ends" $ do
+      finished <- newIORef False
+      thread <- async (threadDelay 100_000 >> atomicModifyIORef' finished (const (True, ())))
+      timerDue 0 thread >>= waitForTimer
+      readIORef finished `shouldReturn` True
+
+    it "keeps nobody waiting when there is none" $
+      noTimer >>= waitForTimer
+
   -- The device takes repeat and shuffle only in one command, so what the
   -- agent leaves out is filled in from the cache.
   describe "heos_play_mode" $ do
@@ -833,9 +869,10 @@ spec = describe "Heosd.Mcp" $ do
       fmap said result `shouldBe` Right "Repeat off. Shuffle off."
       sent cmds `shouldBe` [("player/set_play_mode", "pid=1&repeat=off&shuffle=off")]
 
-    it "with no arguments tells the current mode" $ do
-      (result, _) <- withLive replyTo (inMode H.RepeatOne On >=> \d -> callJson d "heos_play_mode" [])
+    it "with no arguments tells the current mode and changes nothing" $ do
+      (result, cmds) <- withLive replyTo (inMode H.RepeatOne On >=> \d -> callJson d "heos_play_mode" [])
       fmap said result `shouldBe` Right "Repeating this track. Shuffle on."
+      cmds `shouldBe` []
 
     it "a refusal by the device is a tool error" $ do
       let refusing = scripted [("player/set_play_mode", failReply "player/set_play_mode" "eid=9&text=Parameter out of range")]
@@ -942,6 +979,17 @@ spec = describe "Heosd.Mcp" $ do
       (result, cmds) <- withLive replyTo (call (HeosVolume Nothing (Just 30) Nothing))
       said result `shouldBe` "Volume 40, the ceiling."
       sent cmds `shouldBe` [("player/set_volume", "pid=1&level=40")]
+
+    -- The user turned the knob to 45, past the ceiling of 40. "A bit
+    -- louder" must not make it quieter, and "a bit quieter" is a bit.
+    it "a delta counts from a volume above the ceiling, and does not jump down" $ do
+      let at45 = withLiveState (\l -> l{D.volume = 45})
+      (louder, up) <- withLive replyTo (at45 >=> call (HeosVolume Nothing (Just 5) Nothing))
+      said louder `shouldBe` "Volume 45, the ceiling."
+      sent up `shouldBe` [("player/set_volume", "pid=1&level=45")]
+      (quieter, down) <- withLive replyTo (at45 >=> call (HeosVolume Nothing (Just (-2)) Nothing))
+      said quieter `shouldBe` "Volume 43."
+      sent down `shouldBe` [("player/set_volume", "pid=1&level=43")]
 
     it "the ceiling is the one from the settings" $ do
       (result, cmds) <- withLive replyTo (callWith limits{maxVolume = 25} (HeosVolume (Just 80) Nothing Nothing))

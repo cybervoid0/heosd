@@ -22,6 +22,8 @@ module Heosd.Mcp (
   serverInfo,
   descriptions,
   handleTool,
+  fadeOutWhenBack,
+  waitForTimer,
   defaultMcpSettings,
   renderPlayable,
   decodePlayable,
@@ -29,15 +31,15 @@ module Heosd.Mcp (
 
 import Control.Applicative ((<|>))
 import Control.Concurrent (readMVar, threadDelay)
-import Control.Concurrent.Async (Async)
-import Control.Exception (Handler (..), catches)
-import Control.Monad (forM_, mfilter)
+import Control.Concurrent.Async (Async, waitCatch)
+import Control.Exception (Handler (..), catches, throwIO)
+import Control.Monad (forM_, mfilter, when)
 import Control.Monad.Reader (ReaderT (runReaderT), liftIO)
 import Data.Bool (bool)
 import Data.Maybe (catMaybes, fromMaybe, isJust)
 import Data.Text (Text)
 import Data.Text qualified as T
-import Data.Time (UTCTime, addUTCTime, diffUTCTime, getCurrentTime)
+import Data.Time (NominalDiffTime, UTCTime, addUTCTime, diffUTCTime, getCurrentTime)
 import Heos.App (runApp)
 import Heos.Device (DeviceEnv, DeviceM)
 import Heos.Error (AvrError (..), CommandError (..), ConnectionError (..))
@@ -46,7 +48,7 @@ import Heos.Operations
 import Heos.Types qualified as H
 import MCP.Server (ClientContext, Content (..), McpServerInfo (..), ToolResult, toolError, toolResult)
 import Text.Read (readMaybe)
-import UnliftIO (MVar, async, cancel, displayException, handleAny, modifyMVar_, poll)
+import UnliftIO (MVar, async, cancel, catch, displayException, handleAny, modifyMVar_, poll)
 
 -- | One constructor per tool. The name becomes the tool's name in
 --   snake_case (HeosPlayMusic is heos_play_music), the fields its
@@ -226,7 +228,9 @@ handleTool logger settings getDevice timerVar _ tool = logging onDevice `catches
               -- The ids name albums and tracks, not their titles. When the
               -- music starts now, the track that began says what plays.
               let count = T.show (length ps) <> " item(s)"
-                  nowOr fallback = maybe fallback (\t -> trackLine t.song t.artist t.album) <$> askNowPlaying
+                  -- The music plays already: not learning its name is no failure.
+                  playing = askNowPlaying `catch` \(_ :: CommandError) -> pure Nothing
+                  nowOr fallback = maybe fallback (\t -> trackLine t.song t.artist t.album) <$> playing
               done <$> start placing ps (if placing == Replace then nowOr count else pure count)
     HeosSearch{query, kind} ->
       search (searchKind kind) query >>= \case
@@ -247,8 +251,12 @@ handleTool logger settings getDevice timerVar _ tool = logging onDevice `catches
       muteState <- getMute
       -- Computed here rather than sent as volume_up/volume_down: the device
       -- takes steps of 1 to 10 only, and an agent may well ask for 20.
+      -- The ceiling is for the agent. The user may have turned the knob past
+      -- it: "a bit louder" then changes nothing, and "a bit quieter" counts
+      -- from where the volume is.
       let requested = level <|> (volume +) <$> delta
-          target = clampVolume maxVolume <$> requested
+          ceiling' = if isJust level then maxVolume else max maxVolume volume
+          target = clampVolume ceiling' <$> requested
       forM_ target setVolume
       -- After the level: "silence it at 20" should end up silent.
       forM_ muted (setMute . bool H.Off H.On)
@@ -285,15 +293,14 @@ handleTool logger settings getDevice timerVar _ tool = logging onDevice `catches
        where
         runThread = do
           threadDelay (minutes * 60 * 1_000_000)
-          dev <- getDevice
-          runApp dev $ fadeOut 30
+          fadeOutWhenBack logger getDevice 30
 
         logFailure e = logger.logAt Warn $ "Sleep timer has failed with: " <> displayException e
     HeosPlayMode{repeat = newRepeat, shuffle = newShuffle} -> do
       (repeatMode, shuffle) <- getPlayMode
       let mode = maybe repeatMode toRepeatMode newRepeat
           order = fromMaybe shuffle newShuffle
-      setPlayMode mode order
+      when (isJust newRepeat || isJust newShuffle) $ setPlayMode mode order
       pure . done $ playModeNote mode order
      where
       toRepeatMode = \case
@@ -319,6 +326,27 @@ handleTool logger settings getDevice timerVar _ tool = logging onDevice `catches
           | null queue -> pure . toolError $ "The queue is empty: there is nothing to save."
           | any (\pl -> pl.name == n) playlists -> pure . toolError $ "A playlist named \"" <> n <> "\" already exists. Choose another name, or delete it first if the user agrees."
           | otherwise -> saveQueueAsPlaylist n >> pure (done ("The queue is saved as \"" <> n <> "\"."))
+
+-- | Fade the music out over this time. When there is no connection at that
+--   moment, wait for the device to come back and then do it: the user is
+--   asleep and will not ask again.
+fadeOutWhenBack :: Logger -> IO DeviceEnv -> NominalDiffTime -> IO ()
+fadeOutWhenBack logger getDevice duration = attempt >>= either (\why -> complain why >> again) pure
+ where
+  attempt = (Right <$> (getDevice >>= \dev -> runApp dev (fadeOut duration))) `catches` [Handler lostLink, Handler noReply]
+  lostLink = pure . Left . displayException @ConnectionError
+  -- A link that is gone but not noticed yet looks like this. Any other
+  -- answer would be the same the next time.
+  noReply = \case
+    NoReply -> pure . Left $ displayException NoReply
+    other -> throwIO other
+  again = threadDelay 1_000_000 >> attempt >>= either (const again) pure
+  complain why = logger.logAt Warn $ "Sleep timer: " <> why <> ". Trying until the device is back."
+
+-- | Return when no sleep timer is running: at once, or when the one that
+--   runs has stopped the music.
+waitForTimer :: MVar (Maybe HeosdTimer) -> IO ()
+waitForTimer timerVar = readMVar timerVar >>= mapM_ (waitCatch . (.thread))
 
 -- | A line of the radio search, with the id heos_play_radio takes:
 --   "The Jazz Groove [s138946]"

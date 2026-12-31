@@ -8,7 +8,7 @@ import Data.ByteString (ByteString)
 import Data.Either (isLeft)
 import Data.List (isInfixOf)
 import Data.Yaml (decodeEither', prettyPrintParseException)
-import Heosd.Config (Config (..), DeviceConfig (..), RetryConfig (..), Seconds (..))
+import Heosd.Config (Config (..), DeviceConfig (..), RetryConfig (..), Seconds (..), emptyConfig)
 import Test.Hspec
 
 -- What the config's number becomes: Right the time, or Left the complaint.
@@ -45,6 +45,12 @@ spec = do
     -- start: it has to say what was wrong with the number.
     it "says what it expected" $
       readSeconds "-5" `shouldSatisfy` either ("positive number of seconds" `isInfixOf`) (const False)
+
+  -- What the user gets by commenting out the whole example.
+  describe "a config that sets nothing" $
+    it "means the defaults" $
+      map readConfig ["", "\n", "# device:\n#   playerName: Kitchen\n", "{}", "device:\nmcp:\n"]
+        `shouldBe` replicate 5 (Right emptyConfig)
 
   describe "the device section" $ do
     it "reads the name of the player, spaces and all" $

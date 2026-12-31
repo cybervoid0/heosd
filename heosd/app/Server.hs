@@ -20,7 +20,9 @@ serve mode AppSettings{deviceParams, httpConfig, toolSettings} = do
     let handle = handleTool deviceParams.heos.logger toolSettings getDevice timer
         handlers = noHandlers{tools = Just $(deriveToolHandlerWithDescription ''HeosTool 'handle descriptions)}
      in case mode of
-          Stdio -> runMcpServerStdio serverInfo handlers
+          -- The client may close at night with a sleep timer still running:
+          -- the music would then play till morning.
+          Stdio -> runMcpServerStdio serverInfo handlers >> waitForTimer timer
           Http ->
             runMcpServerHttpWithConfig
               httpConfig

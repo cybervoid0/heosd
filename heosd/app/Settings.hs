@@ -17,7 +17,7 @@ import Heos (
   toMicros,
  )
 
-import Heosd.Config (Address (..), Config (..), DeviceConfig (..), McpConfig (..), RetryConfig (..), Seconds (..), ServerConfig (..), Volume (..))
+import Heosd.Config (Address (..), Config (..), DeviceConfig (..), McpConfig (..), RetryConfig (..), Seconds (..), ServerConfig (..), Volume (..), emptyConfig)
 import Heosd.Mcp (HeosToolSettings (..), defaultMcpSettings)
 import MCP.Server (HttpConfig (..), defaultHttpConfig)
 import System.Directory (XdgDirectory (XdgConfig), doesFileExist, getXdgDirectory)
@@ -40,7 +40,7 @@ loadConfig :: FilePath -> IO (Config, ConfigLocation)
 loadConfig fp = do
   exists <- doesFileExist fp
   if not exists
-    then pure (Config Nothing Nothing Nothing Nothing, DefaultParams)
+    then pure (emptyConfig, DefaultParams)
     else decodeFileEither fp >>= \eitherConfig -> either (die . prettyPrintParseException) (\config -> pure (config, UserDefined fp)) eitherConfig
 
 fromConfig :: Config -> Logger -> DeviceParams

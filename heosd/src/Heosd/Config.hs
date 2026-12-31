@@ -1,5 +1,6 @@
 module Heosd.Config (
   Config (..),
+  emptyConfig,
   ServerConfig (..),
   DeviceConfig (..),
   RetryConfig (..),
@@ -9,7 +10,7 @@ module Heosd.Config (
   McpConfig (..),
 ) where
 
-import Data.Aeson (withText)
+import Data.Aeson (Value (Null), defaultOptions, genericParseJSON, withText)
 import Data.IP (IPv4)
 import Data.Text (Text)
 import Data.Text qualified as T
@@ -38,7 +39,15 @@ data Config = Config
   }
   deriving (Show, Eq, Generic)
 
-instance FromJSON Config
+-- | Nothing set: the defaults.
+emptyConfig :: Config
+emptyConfig = Config{mcp = Nothing, device = Nothing, account = Nothing, logLevel = Nothing}
+
+-- | YAML reads an empty file, and one where every line is commented out, as
+--   @null@.
+instance FromJSON Config where
+  parseJSON Null = pure emptyConfig
+  parseJSON v = genericParseJSON defaultOptions v
 
 -- | Where the MCP server listens.
 data ServerConfig = ServerConfig
