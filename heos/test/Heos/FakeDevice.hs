@@ -160,7 +160,7 @@ splitUrl line = (path, BS.drop 1 rest)
 -- | A HEOS connection over sockets the test already holds, the way
 --   'withConnection' runs it once its own are open: the shared cells, a
 --   reader and a heartbeat per socket, and the action beside them. Nobody
---   has asked the device who its player is yet: that is 'readPid''s job.
+--   has asked the device who its player is yet: that is 'savePlayer''s job.
 connected :: HeosParams -> HeosSockets -> (HeosEnv -> IO a) -> IO a
 connected params sockets act = do
   env <- newEnv params sockets

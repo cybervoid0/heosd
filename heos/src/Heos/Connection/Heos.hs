@@ -21,7 +21,7 @@ module Heos.Connection.Heos (
   -- * A connection over sockets that are already open
   newEnv,
   serving,
-  readPid,
+  savePlayer,
   findBox,
 ) where
 
@@ -84,7 +84,7 @@ withConnection params act hostAddr =
     withSocket sockAddr $ \cSock -> do
       let sockets = HeosSockets hostAddr eSock cSock
       env <- newEnv params sockets
-      runApp env $ serving (readPid >> act)
+      runApp env $ serving (savePlayer >> act)
  where
   sockAddr = SockAddrInet params.port hostAddr
 
@@ -139,7 +139,7 @@ getPlayerId :: HeosM PlayerId
 getPlayerId = asks (.state.pid) >>= U.readMVar
 
 -- | An environment over two sockets that are already connected. The
---   player is not known until 'readPid' has run.
+--   player is not known until 'savePlayer' has run.
 newEnv :: HeosParams -> HeosSockets -> IO HeosEnv
 newEnv params sockets = do
   events <- newBroadcastTChanIO
@@ -183,8 +183,8 @@ choosePlayer (Just name) players =
 -- | Ask the device for its players and remember the one the commands go
 --   to: see 'choosePlayer'. Throws 'NoPlayers' when there are none, and
 --   'PlayerNotFound' when none has the name asked for.
-readPid :: HeosM ()
-readPid = do
+savePlayer :: HeosM ()
+savePlayer = do
   cSock <- asks (.sockets.commands)
   playerName <- asks (.params.playerName)
   players <- sendOn cSock GetPlayers

@@ -16,7 +16,7 @@ import Data.Text.Encoding qualified as T
 import Heos.App (runApp)
 import Heos.Error (CommandError (..), ConnectionError (..))
 import Heos.FakeDevice (answering, answeringWith, commandPath, complaints, connected, connectedAs, eventLine, failReply, fixture, loopback, messageReply, scripted)
-import Heos.Internal (Command (..), HeosEnv (..), HeosEvent (..), HeosParams (..), HeosSockets (..), HeosState (..), Waiting (..), decodeQuery, findBox, getPlayerId, readLines, readPid)
+import Heos.Internal (Command (..), HeosEnv (..), HeosEvent (..), HeosParams (..), HeosSockets (..), HeosState (..), Waiting (..), decodeQuery, findBox, getPlayerId, readLines, savePlayer)
 import Heos.Internal qualified as Heos
 import Heos.Logger (Severity (..), capturing)
 import Heos.Types (Player (..), PlayerId (..))
@@ -693,10 +693,10 @@ spec = do
               forever (threadDelay 100000) :: IO ()
             outcome `shouldSatisfy` \o -> case o of Just (Left _) -> True; _ -> False
 
-  describe "readPid" $ do
+  describe "savePlayer" $ do
     let choosing players playerName logger = withLanes $ \sockets dev ->
           withAsync (answeringWith (scripted [("player/get_players", players)]) (const (pure ())) dev.devCommands) $ \_ ->
-            runConnection testParams{playerName, logger} sockets $ \conn -> runApp conn (readPid >> getPlayerId)
+            runConnection testParams{playerName, logger} sockets $ \conn -> runApp conn (savePlayer >> getPlayerId)
 
     -- With no name in the parameters it is whatever the device lists first
     -- in get_players.
@@ -704,7 +704,7 @@ spec = do
       withLanes $ \sockets dev -> do
         players <- fixture "get_players.json"
         withAsync (answeringWith (scripted [("player/get_players", players)]) (const (pure ())) dev.devCommands) $ \_ -> do
-          pid <- runConnection testParams sockets $ \conn -> runApp conn (readPid >> getPlayerId)
+          pid <- runConnection testParams sockets $ \conn -> runApp conn (savePlayer >> getPlayerId)
           pid `shouldBe` PlayerId (-1245882071)
 
     it "takes the player with the name given, wherever it is in the list" $
@@ -745,7 +745,7 @@ spec = do
     it "ends with NoPlayers when the list is empty" $
       withLanes $ \sockets dev ->
         withAsync (answeringWith (scripted [("player/get_players", noPlayersLine)]) (const (pure ())) dev.devCommands) $ \_ ->
-          runConnection testParams sockets (\conn -> runApp conn readPid)
+          runConnection testParams sockets (\conn -> runApp conn savePlayer)
             `shouldThrow` isNoPlayers
 
     -- A start-up command that gets no reply means the connection is no good:
@@ -753,7 +753,7 @@ spec = do
     -- loop takes it from there.
     it "ends with NoReply when the device doesn't answer" $
       withLanes $ \sockets _ ->
-        runConnection testParams{commandTimeout = 0.1} sockets (\conn -> runApp conn readPid)
+        runConnection testParams{commandTimeout = 0.1} sockets (\conn -> runApp conn savePlayer)
           `shouldThrow` (== NoReply)
 
   describe "two sockets" $ do
