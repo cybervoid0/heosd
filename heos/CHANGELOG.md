@@ -30,12 +30,13 @@ Fixed:
   stays, and the line opens again by itself. Until then the power actions
   throw `AvrUnavailable`; when the line drops after a command went out, they
   throw the new `AvrLineDropped`, since the receiver may have carried it out.
+  Without a control line in the parameters they throw the new `AvrDisabled`.
 * Connecting to an address that does not answer gives up after
   `commandTimeout` instead of the system's minute or more.
 * `fadeOut` could wait forever, and block every later command, when the
   device did not answer the last one.
-* A source that refuses to list its search criteria no longer keeps the
-  library from connecting.
+* A source that refuses to list its search criteria, or never answers, no
+  longer keeps the library from connecting.
 * Names come unescaped: `R&B`, not `R%26B`.
 * `GetNowPlayingMedia` gives `Nothing` only when nothing plays; a reply that
   cannot be read is `Unreadable`.

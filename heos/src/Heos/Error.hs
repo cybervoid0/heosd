@@ -89,6 +89,8 @@ data AvrError
     AvrNoReply
   | -- | The control line is not open. Nothing was sent.
     AvrUnavailable
+  | -- | There is no control line: 'Heos.Device.DeviceParams' leaves it out.
+    AvrDisabled
   | -- | The control line dropped after the command went out and before the
     --   answer came. The receiver may have carried it out.
     AvrLineDropped
@@ -97,4 +99,5 @@ data AvrError
 instance Exception AvrError where
   displayException AvrNoReply = "Heos device did not answer via AVR in time"
   displayException AvrUnavailable = "Heos device is not reachable over AVR"
+  displayException AvrDisabled = "The AVR line is switched off in the parameters"
   displayException AvrLineDropped = "The AVR line dropped before the Heos device answered"

@@ -69,13 +69,14 @@ getCatalogue = do
   criteria <- fromList <$> forM sources (\ms -> (ms.sid,) <$> criteriaOf ms)
   pure Catalogue{sources, players, criteria, account, player}
  where
-  -- One source that refuses to tell how to search it is left without
-  -- search; the rest of the device works. Silence is another matter: the
-  -- device is not up yet, and the whole start has to be tried again.
+  -- One source that does not tell how to search it is left without search;
+  -- the rest of the device works. Silence may only mean that the device is
+  -- waking up, so a silent source is asked once more.
   criteriaOf ms =
-    sendCommand (GetSearchCriteria ms.sid) `catch` \case
-      NoReply -> throwIO NoReply
-      e -> [] <$ logMsg Warn ("No search in " <> unpack ms.name <> ": " <> displayException e)
+    ask `catch` (\case NoReply -> ask; e -> throwIO e) `catch` \(e :: CommandError) ->
+      [] <$ logMsg Warn ("No search in " <> unpack ms.name <> ": " <> displayException e)
+   where
+    ask = sendCommand (GetSearchCriteria ms.sid)
 
 -- Reads what the device is doing: track, volume, mute, play state, repeat mode.
 getLiveState :: HeosM LiveState

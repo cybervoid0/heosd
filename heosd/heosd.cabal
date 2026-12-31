@@ -86,6 +86,7 @@ executable heosd
                     , directory
                     , iproute
                     , mcp-server ^>=0.2.0.2
+                    , unix ^>=2.8
     ghc-options:      -threaded -rtsopts
 
 test-suite heosd-test

@@ -270,12 +270,22 @@ spec = do
         `shouldBe` ["sid=" <> BC.pack (show s) | SourceId s <- sids]
       map length (Map.elems catalogue.criteria) `shouldSatisfy` all (== 4)
 
-    -- Silence is not a refusal: the device is still waking up. Stored as
+    -- The first silence may be a device that is waking up. Stored as
     -- "cannot be searched", Tidal would be lost until the next reconnect.
-    it "fails when a source does not answer in time, instead of leaving it without search" $ do
+    it "asks a source that did not answer in time once more" $ do
       reply <- startUpReplies
-      let silent line = if commandPath line == "browse/get_search_criteria" then "" else reply line
-      withFakeWith params{commandTimeout = 0.1} silent (\conn _ -> initialize conn) `shouldThrow` (== NoReply)
+      let silentOnce line = if "get_search_criteria" `BS.isInfixOf` line && "SEQUENCE=4" `BS.isInfixOf` line then "" else reply line
+      (DeviceState{catalogue}, commands) <- withFakeWith params{commandTimeout = 0.1} silentOnce (\conn _ -> initialize conn)
+      length [() | (_, c) <- commands, commandPath c == "browse/get_search_criteria"] `shouldBe` 12
+      map length (Map.elems catalogue.criteria) `shouldSatisfy` all (== 4)
+
+    -- One service whose servers are down must not cost the whole device.
+    it "leaves a source that never answers without search, and starts all the same" $ do
+      reply <- startUpReplies
+      let silent line = if "get_search_criteria?sid=10&" `BS.isInfixOf` line then "" else reply line
+      (DeviceState{catalogue}, _) <- withFakeWith params{commandTimeout = 0.1} silent (\conn _ -> initialize conn)
+      Map.lookup (SourceId 10) (length <$> catalogue.criteria) `shouldBe` Just 0
+      length (filter (== 4) (map length (Map.elems catalogue.criteria))) `shouldBe` 10
 
     it "keeps the players the device lists" $ do
       reply <- startUpReplies

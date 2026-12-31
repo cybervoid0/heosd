@@ -5,15 +5,16 @@
 --   the server uses), and what each call does on the wire and says back.
 module Heosd.McpSpec (spec) where
 
-import Control.Concurrent (MVar, newMVar, readMVar, threadDelay)
+import Control.Concurrent (MVar, newEmptyMVar, newMVar, putMVar, readMVar, threadDelay)
 import Control.Concurrent.Async (Async, async, cancel, poll, wait)
 import Control.Exception (throwIO)
-import Control.Monad (forM_, when, (>=>))
+import Control.Monad (forM_, void, when, (>=>))
 import Data.Aeson (Value (..), toJSON)
 import Data.Aeson.Key qualified as Key
 import Data.Aeson.KeyMap qualified as KM
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
+import Data.ByteString.Char8 qualified as BC
 import Data.IORef (atomicModifyIORef', newIORef)
 import Data.List (isInfixOf, isPrefixOf)
 import Data.Map qualified as Map
@@ -89,6 +90,12 @@ timerDue seconds thread = do
 -- succeeds fails its test instead of hanging it.
 soon :: IO UTCTime
 soon = addUTCTime 5 <$> getCurrentTime
+
+-- "heos://player/set_volume?pid=1&level=10&SEQUENCE=3" -> Just 10
+levelOf :: ByteString -> Maybe Int
+levelOf line
+  | commandPath line == "player/set_volume" = fst <$> BC.readInt (BS.drop 6 (snd (BS.breakSubstring "level=" line)))
+  | otherwise = Nothing
 
 -- A timer thread that is still waiting: far longer than a test runs.
 waiting :: IO (Async ())
@@ -841,36 +848,43 @@ spec = describe "Heosd.Mcp" $ do
       let refusing = scripted [("player/set_volume", failReply "player/set_volume" "eid=9&text=Out of range")]
       withLive refusing (\d -> soon >>= \deadline -> fadeOutBy mempty (pure d) deadline 0.01) `shouldThrow` (== Refused (Just 9) (Just "Out of range"))
 
-    -- The link drops when the volume is already down to 10. Starting the
-    -- fade over would take 10 for the user's own volume; it was 15.
-    it "puts back the volume from before the fade when the link dropped half way" $ do
-      asked <- newIORef (0 :: Int)
-      let cutOff line
-            | "level=9" `BS.isInfixOf` line = ""
-            | otherwise = replyTo line
-          getDevice d = do
-            n <- atomicModifyIORef' asked (\n -> (n + 1, n))
-            if n == 0 then pure d else withLiveState (\live -> live{D.volume = 10}) d
-      (_, cmds) <- withLive cutOff $ \d -> soon >>= \deadline -> fadeOutBy mempty (getDevice d) deadline 0.01
-      drop (length cmds - 2) (sent cmds) `shouldBe` [("player/set_play_state", "pid=1&state=stop"), ("player/set_volume", "pid=1&level=15")]
+    -- The volume is 15 and the link breaks when the fade wants to go from 10
+    -- to 9. What the volume is after that, the test decides.
+    let brokenFade found deadline = do
+          asked <- newIORef (0 :: Int)
+          device <- newEmptyMVar
+          let cutOff line = if "level=9&" `BS.isInfixOf` line then "" else replyTo line
+              -- As the tracker does it: the state follows the commands. The
+              -- one that puts the volume back is lost with the link.
+              follow _ line = forM_ (levelOf line) $ \n ->
+                when (n >= 10 && n < 15) $ readMVar device >>= void . withLiveState (\live -> live{D.volume = n})
+              getDevice d = do
+                n <- atomicModifyIORef' asked (\n -> (n + 1, n))
+                if n == 0 then pure d else withLiveState found d
+          withFakeDeviceAfter follow Nothing cutOff $ \d -> do
+            putMVar device d
+            due <- deadline
+            fadeOutBy mempty (getDevice d) due 0.01
+        -- What came after the fade itself and its own try to clean up.
+        afterwards = drop 1 . dropWhile (/= ("player/set_volume", "pid=1&level=15")) . sent . snd
 
-    -- The music has stopped, but the command that puts the volume back got
-    -- no answer. "Nothing plays" is then no reason to leave it at 0.
+    it "after a broken fade stops the music and puts back the volume from before it" $ do
+      cmds <- afterwards <$> brokenFade id soon
+      cmds `shouldBe` [("player/set_play_state", "pid=1&state=stop"), ("player/set_volume", "pid=1&level=15")]
+
     it "puts the volume back even when the music has stopped already" $ do
-      asked <- newIORef (0 :: Int)
-      let getDevice d = do
-            n <- atomicModifyIORef' asked (\n -> (n + 1, n))
-            withLiveState (\live -> if n == 0 then live{D.volume = 1} else live{D.volume = 0, D.playState = H.Stop}) d
-          -- The third command, the first "level=1", gets no answer.
-          silentOnce line = if "level=1&SEQUENCE=2" `BS.isInfixOf` line then "" else replyTo line
-      (_, cmds) <- withLive silentOnce $ \d -> soon >>= \deadline -> fadeOutBy mempty (getDevice d) deadline 0.01
-      sent cmds
-        `shouldBe` [ ("player/set_volume", "pid=1&level=0")
-                   , ("player/set_play_state", "pid=1&state=stop")
-                   , ("player/set_volume", "pid=1&level=1")
-                   , ("player/set_play_state", "pid=1&state=stop")
-                   , ("player/set_volume", "pid=1&level=1")
-                   ]
+      cmds <- afterwards <$> brokenFade (\live -> live{D.playState = H.Stop}) soon
+      cmds `shouldBe` [("player/set_volume", "pid=1&level=15")]
+
+    -- The user is awake after all and has turned the knob.
+    it "touches nothing after a broken fade when somebody has changed the volume" $ do
+      cmds <- afterwards <$> brokenFade (\live -> live{D.volume = 12}) soon
+      cmds `shouldBe` []
+
+    -- The fade lasts 0.01 s, the command without an answer 1 s.
+    it "puts the volume back after a broken fade even when it is too late to stop the music" $ do
+      cmds <- afterwards <$> brokenFade id (addUTCTime 0.5 <$> getCurrentTime)
+      cmds `shouldBe` [("player/set_volume", "pid=1&level=15")]
 
     -- A laptop shut in the evening and opened the next one: somebody is
     -- listening to music, and the timer of yesterday leaves it alone.

@@ -292,14 +292,13 @@ deletePlaylist :: Playlist -> DeviceM ()
 deletePlaylist = call . DeletePlaylist playlistSource . (.cid)
 
 -- | Whether the receiver is on. Throws 'AvrUnavailable' when the
---   control line is not open, and 'AvrLineDropped' when it drops before
---   the answer.
+--   control line is not open, 'AvrDisabled' when the parameters leave it
+--   out, and 'AvrLineDropped' when it drops before the answer.
 getPower :: DeviceM OnOff
-getPower = onAvr (sendAvrCommand GetPower) >>= maybe (throwIO AvrUnavailable) pure
+getPower = onAvr (sendAvrCommand GetPower) >>= maybe (throwIO AvrDisabled) pure
 
--- | Switch the receiver on. Throws 'AvrUnavailable' when the control line
---   is not open, and 'AvrLineDropped' when it drops before the receiver
---   confirms: it may have switched all the same.
+-- | Switch the receiver on. Throws the same as 'getPower'. After
+--   'AvrLineDropped' the receiver may have switched all the same.
 turnOn :: DeviceM ()
 turnOn = setPower On
 
@@ -315,7 +314,7 @@ setPlayState ps = voidForPlayer (`SetPlayState` ps)
 
 -- Switches the receiver on or to standby.
 setPower :: OnOff -> DeviceM ()
-setPower state = onAvr (sendAvrCommand (SetPower state)) >>= maybe (throwIO AvrUnavailable) pure
+setPower state = onAvr (sendAvrCommand (SetPower state)) >>= maybe (throwIO AvrDisabled) pure
 
 -- Switches the receiver on if it is off. Never fails: without the control
 -- line, or when it does not answer, nothing happens.
@@ -375,7 +374,7 @@ allPages ask = do
           Just page' | page'.items /= page.items -> (page'.items <>) <$> after (have + length page'.items) page'
           _ -> pure []
   refused = \case
-    Refused _ _ -> pure Nothing
+    Refused (Just 9) _ -> pure Nothing -- "Out of range"
     other -> throwIO other
 
 -- Sends a HEOS command and waits for the reply.

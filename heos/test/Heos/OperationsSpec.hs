@@ -303,6 +303,14 @@ spec = describe "Heos.Operations" $ do
       let refusing = scripted [("player/get_queue", failReply "player/get_queue" "eid=9&text=Out of range")]
       withLive refusing (doing showQueue) `shouldThrow` (== Refused (Just 9) (Just "Out of range"))
 
+    -- Any other refusal says nothing about the length: 100 tracks passed
+    -- off as the whole queue would be a lie.
+    it "showQueue fails when a later part is refused for another reason" $ do
+      let busy line
+            | "range=" `BS.isInfixOf` line = failReply "player/get_queue" "eid=13&text=Processing previous command"
+            | otherwise = longQueue 250 line
+      withLive busy (doing showQueue) `shouldThrow` (== Refused (Just 13) (Just "Processing previous command"))
+
     -- The specification promises ranges in browse for favourites only: a
     -- device that ignores them gives the first part again and again.
     it "showQueue does not repeat a part when the device ignores the range" $ do
@@ -458,11 +466,11 @@ spec = describe "Heos.Operations" $ do
   -- The HEOS side works on regardless.
   describe "power without a telnet line" $ do
     it "refuses to read the power" $
-      withLive replyTo (doing getPower) `shouldThrow` (== AvrUnavailable)
+      withLive replyTo (doing getPower) `shouldThrow` (== AvrDisabled)
 
     it "refuses to switch the power" $ do
-      withLive replyTo (doing turnOn) `shouldThrow` (== AvrUnavailable)
-      withLive replyTo (doing turnOff) `shouldThrow` (== AvrUnavailable)
+      withLive replyTo (doing turnOn) `shouldThrow` (== AvrDisabled)
+      withLive replyTo (doing turnOff) `shouldThrow` (== AvrDisabled)
 
     it "still plays" $ do
       (_, cmds) <- withLive replyTo (doing play)
