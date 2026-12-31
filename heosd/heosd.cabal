@@ -60,7 +60,7 @@ library
     build-depends:    heos
                     , text
                     , mtl
-                    , mcp-server
+                    , mcp-server ^>=0.2.0.2
                     , time
                     , async
                     , unliftio
@@ -85,7 +85,7 @@ executable heosd
                     , retry
                     , directory
                     , iproute
-                    , mcp-server
+                    , mcp-server ^>=0.2.0.2
     ghc-options:      -threaded -rtsopts
 
 test-suite heosd-test
@@ -117,5 +117,5 @@ test-suite heosd-test
                     , yaml
                     , aeson
                     , containers
-                    , mcp-server
+                    , mcp-server ^>=0.2.0.2
                     , mtl
