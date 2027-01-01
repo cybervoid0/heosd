@@ -1203,6 +1203,16 @@ spec = describe "Heosd.Mcp" $ do
       lines' `shouldBe` []
 
   describe "failures" $ do
+    -- The device has removed the track, but its answer got lost. Told to "try
+    -- again", the agent would remove the next one too.
+    it "a change without an answer is not to be repeated blindly" $ do
+      let silent line = if commandPath line == "player/remove_from_queue" then "" else replyTo line
+      (result, _) <- withLive silent (\d -> callJson d "heos_queue" [("change", "remove"), ("numbers", toJSON [5 :: Int])])
+      let told = either (const "") said result
+      fmap (.toolResultIsError) result `shouldBe` Right True
+      told `shouldSatisfy` ("before you repeat it" `T.isInfixOf`)
+      told `shouldSatisfy` (not . ("try again" `T.isInfixOf`) . T.toLower)
+
     it "no device yet is a tool error that says to try again" $ do
       timer <- noTimer
       result <- handleTool mempty limits (throwIO Unavailable) timer anonymousContext HeosStatus

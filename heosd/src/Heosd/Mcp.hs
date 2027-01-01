@@ -440,10 +440,10 @@ failures :: [Handler ToolResult]
 failures =
   [ Handler $ \case
       Unavailable -> failed "The player is not reachable right now; heosd is reconnecting. Try again in a few seconds."
-      ConnectionLost -> failed "The connection to the player dropped. Try again in a few seconds."
+      ConnectionLost -> failed $ "The connection to the player dropped. " <> lookFirst
       other -> failed . T.pack $ "Lost the player: " <> displayException other
   , Handler $ \case
-      NoReply -> failed "The player did not answer in time. It may be busy or still waking up; try again."
+      NoReply -> failed $ "The player did not answer in time. " <> lookFirst
       Refused _ text -> failed $ "The player refused: " <> fromMaybe "no reason given" text <> "."
       Unreadable what -> failed $ "The player answered with something heosd could not read: " <> what
       NowhereToSearch -> failed "No signed-in music service on the player can search for that."
@@ -455,6 +455,9 @@ failures =
   ]
  where
   failed = pure . toolError
+  -- "Remove track 5": it is gone, but the answer got lost. Repeated, the same
+  -- call would remove the track that is number 5 now.
+  lookFirst = "If this call was to change something, it may have been done all the same: look at heos_status, heos_queue or heos_playlists before you repeat it."
 
 -- Replies
 

@@ -64,7 +64,7 @@ heosd works without any. To change something, create
 
 ```yaml
 device:
-  playerName: Kitchen     # the player to control; without it, the first one found
+  playerName: Kitchen     # the player to control; set it if you have several
   address: 192.168.1.20   # skip the search and connect here
 mcp:
   maxVolume: 30           # the agent cannot set it louder than this

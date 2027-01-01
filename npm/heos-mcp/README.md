@@ -56,6 +56,9 @@ mcp:
   maxVolume: 30           # the agent cannot set it louder than this
 ```
 
+With more than one HEOS device at home, set `playerName`. Without it the server
+takes one of them, and after a reconnect that may be another one.
+
 If the agent says that the player is not reachable, look in the MCP log of
 your client: it says why, and lists the names of the players it found.
 
