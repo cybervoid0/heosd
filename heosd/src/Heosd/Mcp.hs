@@ -335,9 +335,10 @@ handleTool logger settings getDevice timerVar _ tool = logging onDevice `catches
           pure $ Just HeosdTimer{thread, endsAt}
         pure . done $ "Music will stop in " <> T.show minutes <> " min. Call again with 0 to cancel." <> sessionNote
        where
-        -- The user has to hear it now: once the app is closed, nobody can
-        -- tell them that the music will play till morning.
-        sessionNote = if timerEndsWithClient then " This works only while this app stays open: tell the user not to close it." else ""
+        -- The user has to hear it now: once the app is closed, or the laptop
+        -- is asleep, nobody can tell them that the music will play till
+        -- morning.
+        sessionNote = if timerEndsWithClient then " This works only while this app stays open and the computer does not go to sleep: tell the user." else ""
 
 -- | What the thread of a sleep timer does: wait until this moment, then stop
 --   this player, in the middle of a song if it so happens. A player that is

@@ -955,16 +955,17 @@ spec = describe "Heosd.Mcp" $ do
       poll thread >>= (`shouldSatisfy` isNothing)
       cancel thread
 
-    -- Started by the client, heosd ends with it. In the daemon the timer
-    -- does not care who asked.
-    it "says that the app has to stay open only when the timer ends with it" $ do
+    -- Started by the client, heosd ends with it, and a laptop falls asleep
+    -- by itself: the music would play till morning. The daemon runs where
+    -- neither happens.
+    it "says what the timer needs when it was started by the client" $ do
       let answer held = do
             timer <- noTimer
             (result, _) <- withLive replyTo $ \d -> handleTool mempty held (pure d) timer anonymousContext (HeosSleep 30)
             readMVar timer >>= mapM_ (cancel . (.thread))
             pure (said result)
-      answer limits{timerEndsWithClient = True} >>= (`shouldSatisfy` ("stays open" `T.isInfixOf`))
-      answer limits >>= (`shouldNotSatisfy` ("stays open" `T.isInfixOf`))
+      answer limits{timerEndsWithClient = True} `shouldReturn` "Music will stop in 30 min. Call again with 0 to cancel. This works only while this app stays open and the computer does not go to sleep: tell the user."
+      answer limits `shouldReturn` "Music will stop in 30 min. Call again with 0 to cancel."
 
   -- The device takes repeat and shuffle only in one command, so what the
   -- agent leaves out is filled in from the cache.

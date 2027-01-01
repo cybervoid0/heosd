@@ -40,7 +40,7 @@ with glibc 2.35 or newer: Ubuntu 22.04, Debian 12, Raspberry Pi OS Bookworm
 - pause, skip, repeat, shuffle
 - change the volume, up to a ceiling you choose
 - stop the music after some minutes, as a sleep timer (it runs only while
-  your MCP client stays open)
+  your MCP client stays open and the computer does not go to sleep)
 - save the queue as a playlist
 - switch the device on and to standby
 
