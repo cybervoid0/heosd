@@ -42,6 +42,7 @@ import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Time (NominalDiffTime)
 import Data.Void (Void, absurd)
+import Heos.Address (parseAddress, showAddress)
 import Heos.App (runApp)
 import Heos.Command.Heos (Command (..), commandParts, decodeReply, renderCommand)
 import Heos.Connection.Framing (readLines)
@@ -62,13 +63,15 @@ import Heos.Envelope.Heos (
   IncomingEnvelope (..),
   classifyEnvelope,
   findError,
+  playerIn,
  )
 import Heos.Error (CommandError (..), ConnectionError (..))
+import Heos.Lock (oneAtATime)
 import Heos.Logger (Severity (..), logMsg, loggedDebug, loggedInfo)
 import Heos.Time (toMicros)
 import Heos.Types (Player (..), PlayerId)
-import Heos.Url (decodeQuery, lookupParam)
-import Network.Socket (Family (..), HostAddress, SockAddr (..), Socket, ShutdownCmd (..), SocketType (..), close, connect, defaultProtocol, shutdown, socket)
+import Heos.Url (UrlParam (UrlKeyValue), decodeQuery, lookupParam)
+import Network.Socket (Family (..), HostAddress, ShutdownCmd (..), SockAddr (..), Socket, SocketType (..), close, connect, defaultProtocol, shutdown, socket)
 import Network.Socket.ByteString (sendAll)
 import Text.Read (readMaybe)
 import UnliftIO qualified as U
@@ -121,27 +124,25 @@ sendEventCommand cmd = loggedInfo (show cmd) $ asks (.sockets.events) >>= (`send
 
 -- Sends a command on the given socket and waits for its reply.
 --
--- The exchange runs in a thread of its own. A caller that is cancelled goes
--- away at once, but the command stays on the wire until it is answered or
--- its time is up, and the next one waits for that. Otherwise the next one
--- could land in the middle of a half sent line, or get this one's reply.
+-- Also when the caller is cancelled: the command stays on the wire until it
+-- is answered or its time is up. Otherwise the next one could land in the
+-- middle of a half sent line, or get this one's reply.
 sendOn :: Socket -> Command a -> HeosM a
 sendOn sock cmd = do
   HeosEnv{state} <- ask
-  U.mask_ $ do
-    U.takeMVar state.sendLock
-    let release = U.putMVar state.sendLock ()
-    running <- U.asyncWithUnmask (\unmask -> unmask (exchange state) `U.finally` release) `U.onException` release
-    U.wait running
+  oneAtATime state.sendLock (exchange state)
  where
+  (path, pairs) = commandParts cmd
   exchange state = do
     seqNo <- U.atomically $ U.readTVar state.nextSeq <* U.modifyTVar' state.nextSeq (+ 1)
     box <- U.newEmptyTMVarIO
-    let remember = U.modifyTVar' state.waiting . Map.insert seqNo . Waiting (fst (commandParts cmd))
+    let remember = U.modifyTVar' state.waiting . Map.insert seqNo . Waiting path (playerIn (UrlKeyValue <$> pairs))
         forget = U.modifyTVar' state.waiting (Map.delete seqNo)
         -- The reply may still come, and must not pass for that of a later
-        -- command.
-        giveUp = U.tryTakeTMVar box >>= \late -> late <$ when (isNothing late) (remember Nothing)
+        -- command. A device that never answers this one and lives on for
+        -- weeks would fill the memory: the last hundred will do.
+        giveUp = U.tryTakeTMVar box >>= \late -> late <$ when (isNothing late) (remember Nothing >> U.modifyTVar' state.waiting lastHundred)
+        lastHundred sent = Map.drop (Map.size sent - 100) sent
     U.atomically $ remember (Just box)
     sending (renderCommand seqNo cmd) `U.onException` U.atomically forget
     inTime (U.atomically $ U.takeTMVar box) >>= maybe (U.atomically giveUp) (pure . Just) >>= \case
@@ -223,16 +224,20 @@ choosePlayer (Just name) players =
 -- | Ask the device for its players and remember the one the commands go
 --   to: see 'choosePlayer'. Throws 'NoPlayers' when there are none, and
 --   'PlayerNotFound' when none has the name asked for.
+--
+--   The only player there is, is the device we are connected to. When it does
+--   not say its address, that is the address of the connection.
 savePlayer :: HeosM ()
 savePlayer = do
-  cSock <- asks (.sockets.commands)
-  playerName <- asks (.params.playerName)
-  players <- sendOn cSock GetPlayers
-  player <- either U.throwIO pure (choosePlayer playerName players)
-  when (isNothing playerName && length players > 1) . logMsg Warn $
+  HeosEnv{sockets, params, state} <- ask
+  players <- sendOn sockets.commands GetPlayers
+  player <- either U.throwIO pure (choosePlayer params.playerName players)
+  when (isNothing params.playerName && length players > 1) . logMsg Warn $
     let names = T.unpack . T.intercalate ", " . map (.name) $ players
      in "Several players, taking " <> T.unpack player.name <> ". To choose another, set playerName. Players here: " <> names
-  asks (.state.player) >>= \cell -> U.putMVar cell player
+  let unknown = isNothing (player.ip >>= parseAddress)
+  U.putMVar state.player $
+    if unknown && length players == 1 then player{ip = Just (showAddress sockets.address)} else player
 
 -- Runs them all; the first to end or fail stops the rest.
 together :: [HeosM Void] -> HeosM Void
@@ -303,6 +308,8 @@ data Owner
 -- | Find out whose reply it is. Takes the command of the reply, its
 --   message, and the commands that were sent and not answered yet.
 --
+--   A reply about the kitchen is not to a question about the bedroom.
+--
 --   A reply with a SEQUENCE belongs to the command with that number. The
 --   device leaves it out of the replies it words itself, such as that to
 --   @player\/get_volume@: those belong to the only command of that name.
@@ -311,12 +318,14 @@ data Owner
 --   now.
 ownerOf :: Text -> Maybe Text -> Map Int Waiting -> Owner
 ownerOf path message sent = case seqNo of
-  Just n -> maybe Stranger (owner n) (Map.lookup n sameName)
-  Nothing -> case Map.toList sameName of
+  Just n -> maybe Stranger (owner n) (Map.lookup n same)
+  Nothing -> case Map.toList same of
     [] -> Stranger
     [(n, w)] -> owner n w
     several@((oldest, _) : _) -> if any (isJust . (.box) . snd) several then Unclear else Late oldest
  where
-  sameName = Map.filter ((== path) . (.path)) sent
+  -- The same command, and the same player where both name one.
+  same = Map.filter (\w -> w.path == path && and ((==) <$> w.pid <*> playerIn params)) sent
   owner n = maybe (Late n) Owner . (.box)
-  seqNo = message >>= lookupParam "SEQUENCE" . decodeQuery >>= readMaybe . T.unpack
+  seqNo = lookupParam "SEQUENCE" params >>= readMaybe . T.unpack
+  params = foldMap decodeQuery message

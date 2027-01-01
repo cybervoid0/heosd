@@ -282,6 +282,15 @@ spec = do
       length [() | (_, c) <- commands, commandPath c == "browse/get_search_criteria"] `shouldBe` 12
       map length (Map.elems catalogue.criteria) `shouldSatisfy` all (== 4)
 
+    -- "Processing previous command" passes by itself as well: a second later
+    -- the device tells.
+    it "asks a source once more when the device is busy" $ do
+      reply <- startUpReplies
+      let busyOnce line = if "get_search_criteria" `BS.isInfixOf` line && "SEQUENCE=4" `BS.isSuffixOf` line then failReply "browse/get_search_criteria" "eid=13&text=Processing previous command" else reply line
+      (DeviceState{catalogue}, commands) <- withStartUp busyOnce
+      length [() | (_, c) <- commands, commandPath c == "browse/get_search_criteria"] `shouldBe` 12
+      map length (Map.elems catalogue.criteria) `shouldSatisfy` all (== 4)
+
     -- One service whose servers are down must not cost the whole device.
     it "leaves a source that never answers without search, and starts all the same" $ do
       reply <- startUpReplies
@@ -808,16 +817,16 @@ spec = do
         st <- readTVarIO state
         st.catalogue.sources `shouldBe` []
 
-    -- Read for the second time, and the device is busy at just the moment
-    -- it is asked how to search. The first reading takes commands 0 to 13.
+    -- Read for the second time, and the device refuses at just the moment it
+    -- is asked how to search. The first reading takes commands 0 to 13.
     it "still knows how to search when that cannot be read again" $ do
       reply <- startUpReplies
       let number = maybe 0 fst . BC.readInt . BS.drop 9 . snd . BS.breakSubstring "SEQUENCE="
-          busyLater line
-            | commandPath line == "browse/get_search_criteria" && number line > 13 = failReply "browse/get_search_criteria" "eid=13&text=Processing previous command"
+          refusingLater line
+            | commandPath line == "browse/get_search_criteria" && number line > 13 = failReply "browse/get_search_criteria" "eid=12&text=System error"
             | otherwise = reply line
           events = [bareEvent "sources_changed", bareEvent "sources_changed", eventLine "player_volume_changed" "pid=-1245882071&level=3&mute=off"]
-      (st, commands) <- withTrackerSeen params busyLater events $ \state ->
+      (st, commands) <- withTrackerSeen params refusingLater events $ \state ->
         awaitState state ((== 3) . (.volume)) >> readTVarIO state
       length (filter ((== "browse/get_search_criteria") . commandPath . snd) commands) `shouldBe` 22
       searchable TrackKind st.catalogue `shouldBe` [(SourceId 10, SearchCriteriaId 3)]

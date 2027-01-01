@@ -16,11 +16,11 @@ import GHC.Clock (getMonotonicTime)
 import Heos.App (runApp)
 import Heos.Error (AvrError (..), CommandError (..), ConnectionError (..), DiscoveryError (..))
 import Heos.FakeAmp (ampParams, poweredAmp, replying)
-import Heos.FakeDevice (answeringWith, bounded, complaints, failReply, fixture, freePort, holding, loopback, messageReply, playerInfoLine, playersLine)
+import Heos.FakeDevice (about, answeringWith, bounded, commandPath, commandQuery, complaints, failReply, fixture, freePort, holding, loopback, messageReply, playerInfoLine, playersLine)
 import Heos.FakeDevice qualified as Fake
-import Heos.Internal (AvrCommand (GetPower), AvrParams (..), Command (..), DeviceEnv (..), DeviceParams (..), Catalogue (..), DeviceState (..), HeosParams (..), LiveState (..), reconnecting, sendAvrCommand, sendCommand, withAvr, withSupervised)
+import Heos.Internal (AvrCommand (GetPower), AvrParams (..), Catalogue (..), Command (..), DeviceEnv (..), DeviceParams (..), DeviceState (..), HeosParams (..), LiveState (..), reconnecting, sendAvrCommand, sendCommand, withAvr, withSupervised)
 import Heos.Logger (Logger, Severity (..), capturing)
-import Heos.Operations (getPower, turnOff)
+import Heos.Operations (askVolume, getPower, turnOff)
 import Heos.Types (OnOff (..), PlayerId (..))
 import Network.Socket (
   Family (AF_INET),
@@ -140,28 +140,31 @@ answerLanes replyEvents replyCommands a b = answer replyEvents a `concurrently_`
 -- The recorded replies to the start-up queries. initialize runs on every
 -- connection before the action does, so every device here must answer
 -- them: one player (pid 1), the recorded sources and criteria, a track.
-startUp :: IO [(ByteString, ByteString)]
+-- Takes the player that is asked about, "pid=1".
+startUp :: IO (ByteString -> [(ByteString, ByteString)])
 startUp = do
   sources <- fixture "get_music_sources.json"
   criteria <- fixture "search_criteria.json"
   nowPlaying <- fixture "now_playing.json"
-  pure
+  pure $ \player ->
     [ ("player/get_players", playersLine)
     , ("player/get_player_info", playerInfoLine)
     , ("browse/get_music_sources", sources)
     , ("browse/get_search_criteria", criteria)
-    , ("player/get_now_playing_media", nowPlaying)
-    , ("player/get_volume", messageReply "player/get_volume" "pid=1&level=15")
-    , ("player/get_mute", messageReply "player/get_mute" "pid=1&state=off")
-    , ("player/get_play_state", messageReply "player/get_play_state" "pid=1&state=play")
-    , ("player/get_play_mode", messageReply "player/get_play_mode" "pid=1&repeat=off&shuffle=off")
+    , ("player/get_now_playing_media", about player nowPlaying)
+    , ("player/get_volume", messageReply "player/get_volume" (player <> "&level=15"))
+    , ("player/get_mute", messageReply "player/get_mute" (player <> "&state=off"))
+    , ("player/get_play_state", messageReply "player/get_play_state" (player <> "&state=play"))
+    , ("player/get_play_mode", messageReply "player/get_play_mode" (player <> "&repeat=off&shuffle=off"))
     ]
 
 -- The device as the tests here want it: the start-up replies, the given
 -- way with the rest, anything else echoed. An empty reply is silence:
 -- nothing is sent. The table comes first, so it can override start-up.
 deviceThat :: [(ByteString, ByteString)] -> IO (ByteString -> ByteString)
-deviceThat table = Fake.scripted . (table <>) <$> startUp
+deviceThat table = (\known line -> Fake.scripted (table <> known (askedAbout line)) line) <$> startUp
+ where
+  askedAbout = BC.takeWhile (/= '&') . commandQuery
 
 -- The well-behaved device.
 echoing :: IO (ByteString -> ByteString)
@@ -207,26 +210,31 @@ reports :: [(Severity, String)] -> [String]
 reports entries = [msg | (sev, msg) <- entries, sev >= Info]
 
 -- Connects to 0.0.0.0, a device that lists these players (name, address),
--- and switches the power off. Returns what the telnet side logged and the
+-- and switches the power off. Returns how that went, what was logged and the
 -- lines the amplifier received.
-powerWith :: Maybe Text -> [(ByteString, ByteString)] -> IO (String, [ByteString])
-powerWith playerName players = do
+powerWith :: Maybe Text -> [(ByteString, ByteString)] -> IO (Either AvrError (), String, [ByteString])
+powerWith playerName players = powerWithLater playerName players players
+
+-- The same device, when from the second time on it lists other players.
+powerWithLater :: Maybe Text -> [(ByteString, ByteString)] -> [(ByteString, ByteString)] -> IO (Either AvrError (), String, [ByteString])
+powerWithLater playerName players later = do
   (spy, entries) <- capturing
   seen <- newTVarIO []
-  withAmpThat (const (replying (poweredAmp On) seen)) $ \amp ->
+  done <- withAmpThat (const (replying (poweredAmp On) seen)) $ \amp ->
     withDeviceOn defaultPort $ \port srv -> do
-      reply <- deviceThat [("player/get_players", listed)]
+      others <- deviceThat [("player/get_players", listing later)]
+      let reply line = if "get_players?SEQUENCE=0" `BS.isInfixOf` line then listing players else others line
       device <- async (serveWith reply srv)
       let params =
             DeviceParams
-              { heos = (heosParamsFor port){playerName}
+              { heos = (heosParamsFor port){playerName, logger = spy}
               , avr = Just AvrParams{port = amp, requestTimeout = 0.2, reopenDelay = 0.02, maxLineLength = 1024, chunkLength = 256, logger = spy}
               }
-      bounded $ reconnecting params (pure (tupleToHostAddress (0, 0, 0, 0))) (`runApp` turnOff)
-      wait device
-  (,) . unlines . map snd <$> entries <*> (reverse <$> readTVarIO seen)
+      done <- try . bounded $ reconnecting params (pure (tupleToHostAddress (0, 0, 0, 0))) (`runApp` turnOff)
+      done <$ wait device
+  (done,,) . unlines . map snd <$> entries <*> (reverse <$> readTVarIO seen)
  where
-  listed = "{\"heos\": {\"command\": \"player/get_players\", \"result\": \"success\", \"message\": \"\"}, \"payload\": [" <> BS.intercalate ", " (zipWith player [1 :: Int ..] players) <> "]}\r\n"
+  listing ps = "{\"heos\": {\"command\": \"player/get_players\", \"result\": \"success\", \"message\": \"\"}, \"payload\": [" <> BS.intercalate ", " (zipWith player [1 :: Int ..] ps) <> "]}\r\n"
   player n (name, ip) = "{\"name\": \"" <> name <> "\", \"pid\": " <> BC.pack (show n) <> ", \"model\": \"HEOS 1\", \"version\": \"3.139.173\", \"ip\": \"" <> ip <> "\", \"network\": \"wifi\", \"lineout\": 0, \"serial\": \"ABCD012345678\"}"
 
 spec :: Spec
@@ -347,19 +355,31 @@ reconnectingSpec = describe "reconnecting" $ do
   -- kitchen's. Both are this computer: the bedroom is reached as 0.0.0.0,
   -- the kitchen is 127.0.0.1, and the log tells which one was called.
   it "sends power to the chosen player, not to the device it is connected to" $ do
-    (called, seen) <- powerWith (Just "Kitchen") [("Bedroom", "0.0.0.0"), ("Kitchen", "127.0.0.1")]
+    (done, called, seen) <- powerWith (Just "Kitchen") [("Bedroom", "0.0.0.0"), ("Kitchen", "127.0.0.1")]
+    done `shouldBe` Right ()
     called `shouldSatisfy` isInfixOf "connected to 127.0.0.1:"
     seen `shouldBe` ["PWSTANDBY"]
 
   it "sends power to the device it is connected to when the player's address is unreadable" $ do
-    (called, seen) <- powerWith Nothing [("Bedroom", "")]
+    (done, called, seen) <- powerWith Nothing [("Bedroom", "")]
+    done `shouldBe` Right ()
     called `shouldSatisfy` isInfixOf "connected to 0.0.0.0:"
     seen `shouldBe` ["PWSTANDBY"]
 
   -- Connected to the bedroom, told to use the kitchen, and nobody says where
   -- the kitchen is. The only address left is the bedroom's: no power then.
-  it "sends power nowhere when the chosen player is one of several and has no address" $
-    powerWith (Just "Kitchen") [("Bedroom", "0.0.0.0"), ("Kitchen", "")] `shouldThrow` (== AvrDisabled)
+  it "sends power nowhere when the chosen player is one of several and has no address, and says why" $ do
+    (done, said, seen) <- powerWith (Just "Kitchen") [("Bedroom", "0.0.0.0"), ("Kitchen", "")]
+    done `shouldBe` Left AvrDisabled
+    said `shouldSatisfy` isInfixOf "No power control: the device does not say the address of Kitchen"
+    seen `shouldBe` []
+
+  -- The kitchen has been unplugged meanwhile, and the bedroom is alone on
+  -- the list. That does not make it the kitchen.
+  it "sends power nowhere when the chosen player has no address and is gone a moment later" $ do
+    (done, _, seen) <- powerWithLater (Just "Kitchen") [("Bedroom", ""), ("Kitchen", "")] [("Bedroom", "")]
+    done `shouldBe` Left AvrDisabled
+    seen `shouldBe` []
 
   -- Stage 34a: the telnet port refuses, HEOS is fine. The link comes up
   -- without the telnet line instead of failing as a whole: the action
@@ -680,6 +700,27 @@ reconnectingSpec = describe "reconnecting" $ do
         bounded (reconnecting params' (pure loopback) (\dev -> start >> runApp dev.heos (sendCommand (SetVolume (PlayerId 1) 5))))
           `shouldThrow` (== NoReply)
         runs >>= (`shouldBe` 1)
+
+  -- Asked how loud it is, the device takes too long. Asked again, it says
+  -- 45 and then 5: one of them is the late one, and nothing tells which. The
+  -- start-up is commands 0 to 21, so the two questions are 22 and 23.
+  it "reconnects when it cannot tell whose reply has come" $
+    withDevice $ \params srv -> do
+      (start, _) <- counting
+      let told level = messageReply "player/get_volume" ("pid=1&level=" <> level)
+          asked n line = commandPath line == "player/get_volume" && ("SEQUENCE=" <> n) `BS.isSuffixOf` line
+      well <- echoing
+      let late line
+            | asked "22" line = ""
+            | asked "23" line = told "45" <> told "5"
+            | otherwise = well line
+      device <- async (serveWith late srv >> serve srv)
+      result <- bounded $ reconnecting (withHeos (\h -> h{commandTimeout = 0.2}) params) (pure loopback) $ \dev -> do
+        n <- start
+        _ <- try @CommandError (runApp dev askVolume)
+        (n,) <$> runApp dev askVolume
+      result `shouldBe` (2, 15)
+      wait device
 
   -- The device refuses a heartbeat (result=fail). Nobody asked for that
   -- beat but the connection itself, so the failure is the connection's: a

@@ -18,7 +18,7 @@ import Control.Concurrent qualified as CC
 import Control.Concurrent.Async qualified as A
 import Control.Concurrent.STM qualified as STM
 import Control.Exception qualified as Ex
-import Control.Monad (forever)
+import Control.Monad (forever, when)
 import Control.Monad.Catch (Handler (..))
 import Control.Monad.Reader (MonadReader (ask), asks)
 import Control.Retry (recovering)
@@ -26,13 +26,13 @@ import Data.Bool (bool)
 import Data.Functor ((<&>))
 import Data.IORef (IORef, newIORef, readIORef)
 import Data.List.NonEmpty qualified as NE
-import Data.Maybe (isNothing)
+import Data.Maybe (isJust, isNothing)
 import Data.Text qualified as T
 import Data.Void (absurd)
+import Heos.Address (parseAddress)
 import Heos.App (runApp)
-import Heos.Command.Heos (Command (GetPlayers))
-import Heos.Connection.Avr (parseAddress, withAvr)
-import Heos.Connection.Heos (getPlayer, sendCommand, subscribe, withConnection)
+import Heos.Connection.Avr (withAvr)
+import Heos.Connection.Heos (getPlayer, subscribe, withConnection)
 import Heos.Connection.Heos.Types (HeosEnv (..), HeosM, HeosSockets (..))
 import Heos.Device.Parameters (DeviceParams (..), HeosParams (..))
 import Heos.Device.State (eventTracker, initialize)
@@ -134,8 +134,10 @@ deviceInit :: DeviceParams -> IORef Bool -> (DeviceEnv -> IO a) -> HeosM a
 deviceInit params established act = do
   heos <- ask
   player <- getPlayer
-  avrAddress <- maybe (addressOfOnly heos player) (pure . Just) (player.ip >>= parseAddress)
-  let controlLine = maybe (withAvr Nothing heos.sockets.address) (withAvr params.avr) avrAddress
+  let address = player.ip >>= parseAddress
+      controlLine = maybe ($ Nothing) (withAvr params.avr) address
+  when (isNothing address && isJust params.avr) $
+    logMsg Warn ("No power control: the device does not say the address of " <> T.unpack player.name)
   liftIO . controlLine $ \avrEnv -> runApp heos $ do
     chan <- subscribe
     state <- initialize >>= newTVarIO
@@ -145,14 +147,6 @@ deviceInit params established act = do
     inDevice initLog
     writeIORef established True
     (race (eventTracker chan state) (liftIO (act devEnv)) >>= either absurd pure) `finally` inDevice exitLog
- where
-  -- A player without an address that is the only one is the device we are
-  -- connected to.
-  addressOfOnly heos player =
-    sendCommand GetPlayers >>= \case
-      [_] -> pure (Just heos.sockets.address)
-      _ | isNothing params.avr -> pure Nothing
-      _ -> Nothing <$ logMsg Warn ("No power control: the device does not say the address of " <> T.unpack player.name)
 
 initLog :: DeviceM ()
 initLog = do

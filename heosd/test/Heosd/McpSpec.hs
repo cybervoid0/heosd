@@ -5,7 +5,7 @@
 --   the server uses), and what each call does on the wire and says back.
 module Heosd.McpSpec (spec) where
 
-import Control.Concurrent (MVar, newMVar, readMVar, threadDelay)
+import Control.Concurrent (MVar, newMVar, putMVar, readMVar, takeMVar, threadDelay)
 import Control.Concurrent.Async (Async, async, cancel, poll, wait)
 import Control.Concurrent.STM (readTVarIO)
 import Control.Exception (throwIO)
@@ -24,16 +24,17 @@ import Data.Text qualified as T
 import Data.Time (UTCTime, addUTCTime, getCurrentTime)
 import Heos.Error (ConnectionError (..))
 import Heos.FakeAmp (replyingWith, statefulAmp, withAmp)
-import Heos.FakeDevice (commandPath, doing, emptySearch, eventLine, failReply, fixture, messageReply, replyTo, scripted, sent, withCatalogue, withFakeDevice, withFakeDeviceAfter, withLive, withLiveState)
+import Heos.FakeDevice (catalogueReplies, commandPath, emptySearch, eventLine, failReply, fixture, messageReply, ourFixture, playersLine, replyTo, scripted, sent, withCatalogue, withFakeDevice, withFakeDeviceAfter, withLive, withLiveState)
 import Heos.Internal (Catalogue (..), DeviceEnv (..), DeviceState (..))
 import Heos.Internal qualified as D (LiveState (..))
 import Heos.Logger (Severity (..), capturing)
-import Heos.Operations (fadeOutBy, getSources)
-import Heos.Types (ContainerId (..), MediaId (..), MusicSource (..), OnOff (..), Playable (..), PlayerId (..), QueueId (..), SourceId (..))
+import Heos.Operations (fadeOutBy)
+import Heos.Types (ContainerId (..), MediaId (..), OnOff (..), Playable (..), PlayerId (..), QueueId (..), SourceId (..))
 import Heos.Types qualified as H (PlayState (..), RepeatMode (..), Track (..))
 import Heosd.Mcp
 import MCP.Server (Content (..), ToolCallHandler, ToolDefinition (..), ToolListHandler, ToolResult (..), anonymousContext)
 import MCP.Server.Derive (deriveToolHandlerWithDescription)
+import System.Posix.Signals (raiseSignal, sigTERM)
 import System.Timeout (timeout)
 import Test.Hspec
 import Test.QuickCheck (Gen, choose, elements, forAll, listOf1, oneof, (===))
@@ -141,7 +142,7 @@ searchReplying results = scripted [("browse/search", results)]
 -- The recorded queue of 75 tracks: three Thievery Corporation albums
 -- first, Nightmares on Wax last.
 queued :: IO (ByteString -> ByteString)
-queued = (\q -> scripted [("player/get_queue", q)]) <$> fixture "get_queue.json"
+queued = (\q -> scripted [("player/get_queue", q)]) <$> ourFixture "get_queue.json"
 
 -- The device as the tracker leaves it while the queue's track n plays.
 playingTrack :: Int -> DeviceEnv -> IO DeviceEnv
@@ -165,8 +166,32 @@ saved playlists = scripted [("browse/browse", "{\"heos\": {\"command\": \"browse
 -- The same device with music in its queue.
 savedAndQueued :: [(ByteString, ByteString)] -> IO (ByteString -> ByteString)
 savedAndQueued playlists = do
-  queue <- fixture "get_queue.json"
+  queue <- ourFixture "get_queue.json"
   pure $ \line -> if commandPath line == "player/get_queue" then queue else saved playlists line
+
+-- A device with many playlists, as (id, name). It gives a hundred at a time,
+-- from the place the range names, and says how many there are.
+shelf :: [(Int, ByteString)] -> ByteString -> ByteString
+shelf playlists line
+  | commandPath line /= "browse/browse" = replyTo line
+  | null part = failReply "browse/browse" "eid=9&text=Out of range"
+  | otherwise = "{\"heos\": {\"command\": \"browse/browse\", \"result\": \"success\", \"message\": \"sid=1025&returned=" <> num (length part) <> "&count=" <> num (length playlists) <> "\"}, \"payload\": [" <> BS.intercalate ", " (map entry part) <> "]}\r\n"
+ where
+  part = take 100 (drop (numberAfter "range=" line) playlists)
+  entry (n, name) = "{\"container\": \"yes\", \"type\": \"playlist\", \"cid\": \"" <> num n <> "\", \"playable\": \"yes\", \"name\": \"" <> name <> "\", \"image_url\": \"\"}"
+  num = BC.pack . show
+
+-- 101 playlists: these have the name given, the others "List".
+someNamed :: ByteString -> [Int] -> [(Int, ByteString)]
+someNamed name places = [(n, if n `elem` places then name else "List") | n <- [1 .. 101]]
+
+-- numberAfter "range=" "heos://browse/browse?sid=1025&range=99,198" -> 99
+numberAfter :: ByteString -> ByteString -> Int
+numberAfter key = maybe 0 fst . BC.readInt . BS.drop (BS.length key) . snd . BS.breakSubstring key
+
+-- The device that did not tell at the start how to search it.
+unsearchable :: DeviceEnv -> IO DeviceEnv
+unsearchable = withCatalogue (\c -> c{criteria = Map.empty})
 
 -- The input schema of one tool, as JSON.
 schemaOf :: Text -> [ToolDefinition] -> Value
@@ -349,7 +374,7 @@ spec = describe "Heosd.Mcp" $ do
     -- station): the queue is listed from its start.
     it "with nothing from the queue playing, lists it from the start" $ do
       reply <- queued
-      (result, _) <- withLive reply (call (HeosQueue Nothing Nothing))
+      (result, _) <- withLive reply (idle >=> call (HeosQueue Nothing Nothing))
       let lines' = T.lines (said result)
       take 2 lines'
         `shouldBe` [ "75 tracks in the queue, none of them playing."
@@ -364,6 +389,15 @@ spec = describe "Heosd.Mcp" $ do
       let onAir t = t{H.trackType = "station", H.station = Just "The Jazz Groove"}
       (result, _) <- withLive reply (playingTrack 1 >=> withLiveState (\l -> l{D.nowPlaying = onAir <$> l.nowPlaying}) >=> call (HeosQueue Nothing Nothing))
       take 1 (T.lines (said result)) `shouldBe` ["75 tracks in the queue, none of them playing."]
+
+    -- The music plays, and the device refuses to name the track. It may well
+    -- be one of these.
+    it "does not say that none of them plays when the track is not known" $ do
+      reply <- queued
+      (result, _) <- withLive reply (call (HeosQueue Nothing Nothing))
+      let lines' = T.lines (said result)
+      take 1 lines' `shouldBe` ["75 tracks in the queue. Music plays, but the device does not tell which track it is."]
+      length lines' `shouldBe` 12
 
     it "says when the queue is empty" $ do
       let empty = scripted [("player/get_queue", "{\"heos\": {\"command\": \"player/get_queue\", \"result\": \"success\", \"message\": \"pid=1\"}, \"payload\": []}\r\n")]
@@ -423,7 +457,7 @@ spec = describe "Heosd.Mcp" $ do
     it "searches, replaces the queue with the best match and says what plays" $ do
       reply <- searching
       (result, cmds) <- withLive reply (call (HeosPlayMusic "Ok Computer" Nothing Nothing))
-      said result `shouldBe` "Playing ok computer by Sef, from lieve monsters. Sound after 0 s."
+      said result `shouldBe` "Playing ok computer by Sef, from lieve monsters. It took 0 s."
       result.toolResultIsError `shouldBe` False
       map fst (sent cmds) `shouldBe` ["browse/search", "browse/add_to_queue"]
       snd (sent cmds !! 0) `shouldBe` "sid=10&search=Ok Computer&scid=3"
@@ -444,7 +478,7 @@ spec = describe "Heosd.Mcp" $ do
     it "plays an artist as their tracks" $ do
       artists <- fixture "search_artist.json"
       (result, cmds) <- withLive (scripted [("browse/search", artists)]) (call (HeosPlayMusic "Radiohead" (Just Artist) Nothing))
-      said result `shouldBe` "Playing Radiohead. Sound after 0 s."
+      said result `shouldBe` "Playing Radiohead. It took 0 s."
       sent cmds
         `shouldBe` [ ("browse/search", "sid=10&search=Radiohead&scid=1")
                    , ("browse/add_to_queue", "pid=1&sid=10&cid=LIBARTIST-Tracks-64518&aid=4")
@@ -457,26 +491,37 @@ spec = describe "Heosd.Mcp" $ do
       said result `shouldSatisfy` ("Nothing found for \"zzz\"" `T.isPrefixOf`)
       map fst (sent cmds) `shouldBe` ["browse/search"]
 
-    it "no source that can search is a tool error, and nothing is sent" $ do
-      let noCriteria = withCatalogue (\c -> c{criteria = Map.empty})
-      (result, cmds) <- withLive replyTo (noCriteria >=> call (HeosPlayMusic "x" Nothing Nothing))
+    -- Nobody is signed in anywhere. The device is asked once more before
+    -- that is said: it may have been too busy to tell at the start.
+    it "no source that can search is a tool error, and nothing is searched or queued" $ do
+      replies <- catalogueReplies "{\"heos\": {\"command\": \"browse/get_search_criteria\", \"result\": \"success\", \"message\": \"\"}, \"payload\": []}\r\n"
+      (result, cmds) <- withLive (scripted replies) (unsearchable >=> call (HeosPlayMusic "x" Nothing Nothing))
       result.toolResultIsError `shouldBe` True
       said result `shouldBe` "No signed-in music service on the player can search for that."
-      cmds `shouldBe` []
+      let asked = map fst (sent cmds)
+      filter (== "browse/get_music_sources") asked `shouldBe` ["browse/get_music_sources"]
+      asked `shouldNotContain` ["browse/search"]
+      asked `shouldNotContain` ["browse/add_to_queue"]
 
-    -- The live failure, end to end: after a reconnect the catalogue had
-    -- no Tidal and every search was refused at once. Once the catalogue is
-    -- re-read the same device searches again, without a new connection.
-    it "searches again once the catalogue gets its source back" $ do
-      reply <- searching
-      (results, cmds) <- withLive reply $ \d -> do
-        full <- doing getSources d
-        offline <- withCatalogue (\c -> c{sources = [s | s <- c.sources, s.sid /= SourceId 10]}) d >>= call (HeosSearch "Ok Computer" Nothing)
-        online <- withCatalogue (\c -> c{sources = full}) d >>= call (HeosSearch "Ok Computer" Nothing)
-        pure (offline, online)
-      (fst results).toolResultIsError `shouldBe` True
-      (snd results).toolResultIsError `shouldBe` False
-      map fst (sent cmds) `shouldBe` ["browse/search"]
+    -- The device was busy when heosd started, and did not tell how to search
+    -- Tidal. Now it is not busy any more.
+    it "finds the music when the device could not tell at the start how to search" $ do
+      replies <- fixture "search_criteria.json" >>= catalogueReplies
+      results <- fixture "search_ok_computer.json"
+      (result, cmds) <- withLive (scripted (("browse/search", results) : replies)) $ \d -> do
+        _ <- unsearchable d
+        _ <- call (HeosSearch "Ok Computer" Nothing) d
+        call (HeosPlayMusic "Ok Computer" Nothing Nothing) d
+      said result `shouldSatisfy` ("Playing ok computer by Sef" `T.isPrefixOf`)
+      -- Asked once: after that it is known.
+      length (filter ((== "browse/get_music_sources") . fst) (sent cmds)) `shouldBe` 1
+
+    it "says that the device does not answer, and not that there is no service" $ do
+      let silent line = if commandPath line == "browse/get_music_sources" then "" else replyTo line
+          playing line = if commandPath line == "player/get_players" then playersLine else silent line
+      (result, _) <- withLive playing (unsearchable >=> call (HeosPlayMusic "x" Nothing Nothing))
+      result.toolResultIsError `shouldBe` True
+      said result `shouldSatisfy` ("did not answer in time" `T.isInfixOf`)
 
     it "a refusal comes back as a tool error in the device's words" $ do
       reply <- searching
@@ -581,28 +626,28 @@ spec = describe "Heosd.Mcp" $ do
     -- user what plays. So once the music has started the device is asked
     -- what began, after everything is queued, and the answer names it.
     it "replace: says which track began to play" $ do
-      playing <- fixture "now_playing.json"
+      playing <- ourFixture "now_playing.json"
       let reply = scripted [("player/get_now_playing_media", playing)]
       (result, cmds) <- withLive reply (call (HeosPlayFound [kidA, okComputer] Nothing))
       said result
-        `shouldBe` "Playing Lebanese Blonde by Thievery Corporation, from Comfort Zone 01 - Luxury Downtempo Grooves (Digitally Remastered Version). Sound after 0 s."
+        `shouldBe` "Playing Lebanese Blonde by Thievery Corporation, from Comfort Zone 01 - Luxury Downtempo Grooves (Digitally Remastered Version). It took 0 s."
       map fst (sent cmds) `shouldBe` ["browse/add_to_queue", "browse/add_to_queue", "player/get_now_playing_media"]
 
     -- The device may not know the track yet. The count is still true.
     it "replace: a device that names no track gets the count instead" $ do
       (result, _) <- withLive replyTo (call (HeosPlayFound [kidA, okComputer] Nothing))
-      said result `shouldBe` "Playing 2 item(s). Sound after 0 s."
+      said result `shouldBe` "Playing 2 item(s). It took 0 s."
 
     -- The music plays, only its name cannot be read: that is no failure.
     it "replace: a track that cannot be read gets the count too" $ do
       let strange = "{\"heos\": {\"command\": \"player/get_now_playing_media\", \"result\": \"success\", \"message\": \"pid=1\"}, \"payload\": {\"type\": \"hologram\"}}\r\n"
       (result, _) <- withLive (scripted [("player/get_now_playing_media", strange)]) (call (HeosPlayFound [kidA] Nothing))
-      said result `shouldBe` "Playing 1 item(s). Sound after 0 s."
+      said result `shouldBe` "Playing 1 item(s). It took 0 s."
 
     -- Queued music does not start now: what plays is the old track, and
     -- naming it would be a lie. Nothing is asked.
     it "append and play_next do not ask what plays" $ do
-      playing <- fixture "now_playing.json"
+      playing <- ourFixture "now_playing.json"
       let reply = scripted [("player/get_now_playing_media", playing)]
       (result, cmds) <- withLive reply (call (HeosPlayFound [kidA] (Just Append)))
       said result `shouldBe` "Added to the end of the queue: 1 item(s)."
@@ -875,7 +920,8 @@ spec = describe "Heosd.Mcp" $ do
     -- The link is dead when heosd is told to end. The volume cannot be put
     -- back, and that must not be taken for one more reason to try again.
     it "can be cancelled in the middle of a fade on a dead link" $ do
-      let dead line = if commandPath line == "player/set_volume" then "" else replyTo line
+      -- It tells what plays and how loud, commands 0 and 1, and is gone.
+      let dead line = if numberAfter "SEQUENCE=" line > 1 then "" else replyTo line
       (ended, _) <- withLive dead $ \d -> do
         deadline <- addUTCTime 3600 <$> getCurrentTime
         timer <- async (void $ fadeOutBy mempty (pure d) (PlayerId 1) deadline 10) >>= timerDue 0
@@ -884,15 +930,28 @@ spec = describe "Heosd.Mcp" $ do
       ended `shouldBe` Just ()
 
     -- heosd is told to end while the music fades: the volume must not stay
-    -- where the fade happened to be.
-    it "puts the volume back when the program ends in the middle of the fade" $ do
-      (_, cmds) <- withLive replyTo $ \d -> do
+    -- where the fade happened to be. The server runs in withSleepTimer, and
+    -- has no other place for the timer.
+    it "puts the volume back when the program is told to end in the middle of the fade" $ do
+      (_, cmds) <- withLive replyTo $ \d ->
+        withSleepTimer $ \timer -> do
+          deadline <- soon
+          thread <- async (void $ fadeOutBy mempty (pure d) (PlayerId 1) deadline 10)
+          takeMVar timer >> putMVar timer (Just HeosdTimer{thread, endsAt = deadline})
+          threadDelay 200_000
+          raiseSignal sigTERM
+          threadDelay 60_000_000
+      map fst (sent cmds) `shouldNotContain` ["player/set_play_state"]
+      last (sent cmds) `shouldBe` ("player/set_volume", "pid=1&level=15")
+
+    it "0 in the middle of the fade puts the volume back before it answers" $ do
+      (volume, cmds) <- withLive replyTo $ \d -> do
         deadline <- soon
         timer <- async (void $ fadeOutBy mempty (pure d) (PlayerId 1) deadline 10) >>= timerDue 0
         threadDelay 200_000
-        stopTimer timer
-        isNothing <$> readMVar timer `shouldReturn` True
-      map fst (sent cmds) `shouldNotContain` ["player/set_play_state"]
+        _ <- callSharing timer (HeosSleep 0) d
+        (.live.volume) <$> readTVarIO d.state
+      volume `shouldBe` 15
       last (sent cmds) `shouldBe` ("player/set_volume", "pid=1&level=15")
 
     it "stopping it is fine when there is none" $
@@ -994,20 +1053,37 @@ spec = describe "Heosd.Mcp" $ do
     -- are read, somebody deletes the first one: the second Evening moves up
     -- to where nobody looks any more, and the other seems to be the only one.
     it "delete deletes nothing when the list has moved while it was read" $ do
-      let entry (n, name) = "{\"container\": \"yes\", \"type\": \"playlist\", \"cid\": \"" <> num n <> "\", \"playable\": \"yes\", \"name\": \"" <> name <> "\", \"image_url\": \"\"}"
-          everything = [(n, if n `elem` [90, 101] then "Evening" else "List " <> num n) | n <- [1 .. 101 :: Int]]
-          num = BC.pack . show
-          valueOf key line = maybe 0 fst (BC.readInt (BS.drop (BS.length key) (snd (BS.breakSubstring key line))))
-          moving line
-            | commandPath line /= "browse/browse" = replyTo line
-            | null part = failReply "browse/browse" "eid=9&text=Out of range"
-            | otherwise = "{\"heos\": {\"command\": \"browse/browse\", \"result\": \"success\", \"message\": \"sid=1025&returned=" <> num (length part) <> "&count=" <> num (length now) <> "\"}, \"payload\": [" <> BS.intercalate ", " (map entry part) <> "]}\r\n"
-           where
-            now = if valueOf "SEQUENCE=" line == 0 then everything else drop 1 everything
-            part = take 100 (drop (valueOf "range=" line) now)
+      let evenings = someNamed "Evening" [90, 101]
+          moving line = shelf (if numberAfter "SEQUENCE=" line == 0 then evenings else drop 1 evenings) line
       (result, cmds) <- withLive moving (\d -> callJson d "heos_playlists" [("edit", "delete"), ("name", "Evening")])
       fmap said result `shouldBe` Right "Several playlists are named \"Evening\". Nothing was deleted."
       map fst (sent cmds) `shouldNotContain` ["browse/delete_playlist"]
+
+    -- The first and the last of 101 are named Jazz, and only the second part
+    -- of the list says how long it is.
+    it "delete deletes nothing when its namesake is in the second part of the list" $ do
+      let (from, to) `instead` reply = let (a, b) = BS.breakSubstring from reply in if BS.null b then a else a <> to <> BS.drop (BS.length from) b
+          untold line = if "range=" `BS.isInfixOf` line then shelf jazz line else ("&count=101", "") `instead` shelf jazz line
+          jazz = someNamed "Jazz" [1, 101]
+      (result, cmds) <- withLive untold (\d -> callJson d "heos_playlists" [("edit", "delete"), ("name", "Jazz")])
+      fmap said result `shouldBe` Right "Several playlists are named \"Jazz\". Nothing was deleted."
+      map fst (sent cmds) `shouldNotContain` ["browse/delete_playlist"]
+
+    -- The same two, on a device that gives the first hundred whatever it is
+    -- asked: the second one is never seen.
+    forM_ ["delete", "save"] $ \edit ->
+      it (T.unpack edit <> " changes nothing when the device gives only a part of the list") $ do
+        queue <- ourFixture "get_queue.json"
+        let jazz = someNamed "Jazz" [1, 101]
+            deaf line
+              | commandPath line == "player/get_queue" = queue
+              | commandPath line == "browse/browse" = shelf jazz "heos://browse/browse?sid=1025"
+              | otherwise = replyTo line
+            name = if edit == "save" then "Blues" else "Jazz"
+        (result, cmds) <- withLive deaf (\d -> callJson d "heos_playlists" [("edit", String edit), ("name", name)])
+        fmap (.toolResultIsError) result `shouldBe` Right True
+        map fst (sent cmds) `shouldNotContain` ["browse/delete_playlist"]
+        map fst (sent cmds) `shouldNotContain` ["player/save_queue"]
 
     -- What is deleted cannot be brought back: in doubt, nothing is.
     forM_

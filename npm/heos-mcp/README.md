@@ -23,8 +23,10 @@ A client with a JSON config:
 ```
 
 There is nothing to set up: the device is found on the local network. The
-computer and the device must be on the same network. A music service such as
-Tidal is used through the account you are signed in to in the HEOS app.
+computer and the device must be on the same network. A music service is used
+through the account you are signed in to in the HEOS app. Tested with Tidal,
+and with TuneIn for radio. In another service the agent may find music that it
+then cannot play: if so, please tell.
 
 Works on macOS 13 or newer with Apple silicon, and on Linux, x64 and arm64,
 with glibc 2.35 or newer: Ubuntu 22.04, Debian 12, Raspberry Pi OS Bookworm

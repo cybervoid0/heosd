@@ -13,6 +13,9 @@ module Heos.FakeDevice (
   playersLine,
   playerInfoLine,
   fixture,
+  ourFixture,
+  about,
+  catalogueReplies,
   commandPath,
   commandQuery,
   levelOf,
@@ -157,6 +160,25 @@ playerInfoLine =
 --   "\r\n" ends a line on the wire, so stray "\r" must go.
 fixture :: FilePath -> IO ByteString
 fixture file = (<> "\r\n") . BC.filter (/= '\r') <$> BS.readFile ("test/fixtures/responses" </> file)
+
+-- | A recorded reply, as if it were about this player. The recordings are
+--   about the real one: in @about "pid=2"@, "pid=-1245882071" becomes "pid=2".
+about :: ByteString -> ByteString -> ByteString
+about player reply = if BS.null rest then reply else start <> player <> BS.drop (BS.length recordedOne) rest
+ where
+  (start, rest) = BS.breakSubstring recordedOne reply
+  recordedOne = "pid=-1245882071"
+
+-- | A recorded reply about the player of the fake device, pid 1.
+ourFixture :: FilePath -> IO ByteString
+ourFixture = fmap (about "pid=1") . fixture
+
+-- | What a device answers when it is asked anew what it is: its player, its
+--   sources, and how each of them can be searched, as given here.
+catalogueReplies :: ByteString -> IO [(ByteString, ByteString)]
+catalogueReplies criteria = do
+  sources <- fixture "get_music_sources.json"
+  pure [("player/get_players", playersLine), ("browse/get_music_sources", sources), ("browse/get_search_criteria", criteria)]
 
 -- | "heos://player/get_volume?pid=1&SEQUENCE=3" -> "player/get_volume"
 commandPath :: ByteString -> ByteString

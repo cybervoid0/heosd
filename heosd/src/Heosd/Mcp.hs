@@ -22,6 +22,7 @@ module Heosd.Mcp (
   serverInfo,
   descriptions,
   handleTool,
+  withSleepTimer,
   stopMusicAt,
   stopTimer,
   defaultMcpSettings,
@@ -36,20 +37,21 @@ import Control.Exception (Handler (..), catches)
 import Control.Monad (forM_, mfilter, unless, when)
 import Control.Monad.Reader (ReaderT (runReaderT), liftIO)
 import Data.Bool (bool)
-import Data.Maybe (catMaybes, fromMaybe, isJust)
+import Data.Maybe (catMaybes, fromMaybe, isJust, isNothing)
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Time (NominalDiffTime, UTCTime, addUTCTime, diffUTCTime, getCurrentTime)
-import Heos.App (runApp)
 import Heos (getPlayerId)
+import Heos.App (runApp)
 import Heos.Device (DeviceEnv, DeviceM, onHeos)
 import Heos.Error (AvrError (..), CommandError (..), ConnectionError (..))
 import Heos.Logger (Logger (logAt), Severity (Warn), loggedInfo, timed)
 import Heos.Operations
 import Heos.Types qualified as H
+import Heosd.Signals (untilToldToEnd)
 import MCP.Server (ClientContext, Content (..), McpServerInfo (..), ToolResult, toolError, toolResult)
 import Text.Read (readMaybe)
-import UnliftIO (MVar, async, cancel, catch, displayException, handleAny, modifyMVar_, poll)
+import UnliftIO (MVar, async, cancel, catch, displayException, handleAny, modifyMVar_, newMVar, poll)
 
 -- | One constructor per tool. The name becomes the tool's name in
 --   snake_case (HeosPlayMusic is heos_play_music), the fields its
@@ -138,7 +140,7 @@ serverInfo =
         \with what the user asked for. When the user wants to choose, or the best match was the wrong one, \
         \call heos_search, then heos_play_found with the ids of the lines chosen. For radio, call \
         \heos_search_radio, then heos_play_radio with the id of the station. The play tools wait until \
-        \the music has really started, so their answer needs no checking. heos_status \
+        \the device says that the music plays, so their answer needs no checking. heos_status \
         \tells what is playing and how loud, heos_queue what comes next. Volume is 0 to 100: change it in small steps unless the \
         \user names a number."
     }
@@ -151,12 +153,12 @@ descriptions :: [(String, String)]
 descriptions =
   [ ("HeosStatus", "What is playing, whether it is paused or muted, and the volume. Also tells whether the queue or the track repeats, whether shuffle is on, and, if a sleep timer is set, how long is left. Answers at once.")
   , ("HeosQueue", "What comes next: the current track, whether it plays, is paused or stopped, its place in the queue, and up to 10 tracks after it. For when the user asks what is next or whether something was added. With change, edits the queue instead: jump to a track, remove some, or clear it all.")
-  , ("HeosPlayMusic", "Find music and play it in one call; the best match is used. Prefer this to heos_search when the user just wants to hear something. With replace it answers only when the music has started, which takes up to 15 seconds if the device was off: \"Playing\" means it plays, no need to check heos_status. The answer says how long the sound took. \"Queued, but playback has not started\" means it did not start in 25 seconds: tell the user, do not repeat the call.")
-  , ("HeosPlayFound", "Play exactly what heos_search listed, by the ids at the ends of its lines. Searches nothing. Several ids, such as two albums, play one after another in the order given. With replace it answers only when the music has started, the same as heos_play_music, and names the track that began.")
+  , ("HeosPlayMusic", "Find music and play it in one call; the best match is used. Prefer this to heos_search when the user just wants to hear something. With replace it answers only when the device says that the music plays, which takes up to 15 seconds if it was off: after \"Playing\" there is no need to check heos_status. The answer says how long it took. \"Queued, but playback has not started\" means it did not start in 25 seconds: tell the user, do not repeat the call.")
+  , ("HeosPlayFound", "Play exactly what heos_search listed, by the ids at the ends of its lines. Searches nothing. Several ids, such as two albums, play one after another in the order given. With replace it answers only when the device says that the music plays, the same as heos_play_music, and names the track that began.")
   , ("HeosSearch", "Only find music, without playing it: up to 30 matches, one per line. Each line ends with its id in brackets; give that id to heos_play_found to play that very match. For when the user wants to choose.")
   , ("HeosSearchRadio", "Find live radio stations by name or genre, without playing them: up to 30, one per line. Each line ends with the station's id in brackets; give that id to heos_play_radio. The best match usually comes first. For a name nobody has, the list may still hold stations that do not fit: check the name before playing.")
-  , ("HeosPlayRadio", "Play one radio station, by its id from heos_search_radio. It plays right away in place of the current music; a station cannot be put in the queue. Answers only when the station sounds, about 7 seconds: \"Playing.\" means it plays, no need to check heos_status. After that heos_status tells the station and the song on air.")
-  , ("HeosTransport", "Resume, pause, skip to the next track or go back to the previous one. play answers only when the music has started, which takes several seconds if the device was asleep: \"Playing.\" means it plays, no need to check heos_status.")
+  , ("HeosPlayRadio", "Play one radio station, by its id from heos_search_radio. It plays right away in place of the current music; a station cannot be put in the queue. Answers only when the device says that the station plays, about 7 seconds: after \"Playing.\" there is no need to check heos_status. After that heos_status tells the station and the song on air.")
+  , ("HeosTransport", "Resume, pause, skip to the next track or go back to the previous one. play answers only when the device says that the music plays, which takes several seconds if it was asleep: after \"Playing.\" there is no need to check heos_status.")
   , ("HeosVolume", "Set, change or mute the volume. With no arguments, tells the current level and whether it is muted.")
   , ("HeosPower", "Switch the device on or to standby, or tell which of the two it is. Not needed before playing: heos_play_music, heos_play_found and heos_transport play switch it on themselves. For when the user asks to turn it off or on, or whether it is on. Answers when the device has confirmed the change. After a switch the device is busy for about 15 seconds and takes no other power command: do not switch it again right away.")
   , ("HeosSleep", "Stop the music after some minutes: a sleep timer. When the time is up, the volume fades out over 30 seconds, the music stops, and the volume goes back to what it was. For when the user wants to fall asleep to music or asks to turn it off later. Answers at once, there is no need to wait. A new call replaces the timer set before; 0 cancels it. heos_status tells how long is left.")
@@ -217,7 +219,7 @@ handleTool logger settings getDevice timerVar _ tool = logging onDevice `catches
         playing <- getNowPlaying
         playState <- getPlayState
         queue <- showQueue
-        pure . done $ queueText playState ((.qid) <$> mfilter ((/= "station") . (.trackType)) playing) queue
+        pure . done $ queueText playState playing queue
       Right (Just (JumpTo n)) -> jumpToItem n >> pure (done ("Jumped to track " <> T.show n <> "."))
       Right (Just (RemoveAt ns)) -> queueRemoveAt ns >> pure (done ("Removed " <> T.show (length ns) <> " track(s) from queue."))
       Right (Just ClearAll) -> clearQueue >> pure (done "Queue is now empty.")
@@ -256,7 +258,7 @@ handleTool logger settings getDevice timerVar _ tool = logging onDevice `catches
     HeosVolume{level, delta, muted} -> do
       -- "Quieter" right after "set it to 5": the remembered volume may still
       -- be the 45 from before, so a step is counted from what the device says.
-      volume <- if isJust delta && not (isJust level) then askVolume else getVolume
+      volume <- if isJust delta && isNothing level then askVolume else getVolume
       muteState <- getMute
       -- Computed here rather than sent as volume_up/volume_down: the device
       -- takes steps of 1 to 10 only, and an agent may well ask for 20.
@@ -363,6 +365,15 @@ waitUntil moment = do
 timerPatience :: NominalDiffTime
 timerPatience = 60 * 60
 
+-- | Run the server with a place for its sleep timer. When the server ends, or
+--   the program is told to end, the timer is stopped first: ending in the
+--   middle of a fade must not leave the volume low. So the connection to the
+--   device has to be open for as long as this runs.
+withSleepTimer :: (MVar (Maybe HeosdTimer) -> IO ()) -> IO ()
+withSleepTimer server = do
+  timerVar <- newMVar Nothing
+  untilToldToEnd (server timerVar) (stopTimer timerVar)
+
 -- | Stop the sleep timer, if one is set, and wait until it is over: caught
 --   while the music fades, it first puts the volume back.
 stopTimer :: MVar (Maybe HeosdTimer) -> IO ()
@@ -405,8 +416,8 @@ timerNote timer = do
 -- | Put the found music where the mode says, in the order given, and say
 --   what was done. `naming` names the music: "Mir by OTT", "2 item(s)".
 --   It runs after the music is in place, so it may ask what began to play.
---   Replace also says how long the sound took to start, so the agent need
---   not time it: "Playing Mir by OTT. Sound after 14 s."
+--   Replace also says how long it all took, so the agent need not time it:
+--   "Playing Mir by OTT. It took 14 s."
 start :: Mode -> [H.Playable] -> DeviceM Text -> DeviceM Text
 start mode ps naming = case mode of
   Replace -> do
@@ -415,7 +426,7 @@ start mode ps naming = case mode of
     let seconds = T.show (round (fromIntegral ms / 1000 :: Double) :: Int)
     pure $
       if playing
-        then "Playing " <> what <> ". Sound after " <> seconds <> " s."
+        then "Playing " <> what <> ". It took " <> seconds <> " s."
         else "Queued, but playback has not started after " <> seconds <> " s: " <> what <> "."
   PlayNext -> queueNext ps >> said "Will play next: "
   Append -> queueLast ps >> said "Added to the end of the queue: "
@@ -483,14 +494,19 @@ trackLine song artist album = song <> part " by " artist <> part ", from " album
 --   next, numbered as the device numbers it. What was played is left out,
 --   and so is everything past 'queueShown': a queue of whole albums runs
 --   to hundreds of tracks, and the agent pays for every line.
-queueText :: H.PlayState -> Maybe H.QueueId -> [H.QueueItem] -> Text
+queueText :: H.PlayState -> Maybe H.Track -> [H.QueueItem] -> Text
 queueText _ _ [] = "The queue is empty."
-queueText playState current items = T.intercalate "\n" (header : map numbered shown <> more)
+queueText playState playing items = T.intercalate "\n" (header : map numbered shown <> more)
  where
   total = length items
+  -- A radio station comes with the number of a track it is not.
+  current = (.qid) <$> mfilter ((/= "station") . (.trackType)) playing
   (header, upcoming) = case break (\i -> Just i.qid == current) items of
     (_, now : rest) -> ("Track " <> number now <> " of " <> T.show total <> doing <> itemLine now <> ".", rest)
-    _ -> (T.show total <> " tracks in the queue, none of them playing.", items)
+    _ -> (T.show total <> " tracks in the queue" <> noneOfThem, items)
+  noneOfThem
+    | playState == H.Play && isNothing playing = ". Music plays, but the device does not tell which track it is."
+    | otherwise = ", none of them playing."
   doing = case playState of
     H.Play -> " is playing: "
     H.Pause -> " is paused: "

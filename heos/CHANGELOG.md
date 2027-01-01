@@ -9,12 +9,18 @@ New:
   When nobody has that name, connecting fails with the new
   `PlayerNotFound`, which lists the names there are.
 * Power goes to the chosen player, which may be another device than the one
-  the library is connected to. When the device does not say its address,
-  there is no power control.
+  the library is connected to. When the device does not say the address of
+  that player, there is no power control, unless it is the only player: then
+  it is the device the library is connected to.
 * `showQueue` and `getPlaylists` return the whole list. The device gives at
   most 100 items at a time; the rest used to be missing. A list that changes
-  while it is read is read again. A device that ignores the range asked for
-  still gives only its first part.
+  while it is read is read again. When the device gives only a part of a long
+  list whatever it is asked, `showQueue` returns that part, and
+  `getPlaylists` throws `Unreadable`: a playlist that is not seen may have the
+  name of the one about to be deleted.
+* `search` asks the device anew when it knows of no service to search. One
+  that was busy when the library connected could not be searched until the
+  next reconnect.
 * `askVolume` and `askPlayState`: like `getVolume` and `getPlayState`, but
   asked from the device itself.
 * `fadeOutBy`: a `fadeOut` for a sleep timer. It goes on after a dropped
@@ -48,13 +54,17 @@ Fixed:
 * `fadeOut` puts the volume back when the music has stopped or the fade is
   cancelled, even at the very end. When the device will not stop the music,
   the volume stays low: it used to come back loud. It goes on from a volume
-  someone has turned down meanwhile, and leaves the music alone when the
-  computer slept half way.
+  someone has turned down meanwhile, keeps one that someone has turned up at
+  the very end, and leaves the music alone when the computer slept half way.
 * A reply that comes too late no longer passes for that of the next command
-  of the same name: after a `getVolume` without an answer, the next one could
-  give the volume from before. The connection is made anew then.
+  of the same name: after a `GetVolume` without an answer, the next one could
+  give the volume from before. The connection is made anew then. Nor does a
+  reply about another player.
 * A cancelled command no longer leaves half a line behind, nor its reply for
   the next one.
+* A cancelled `queueNext`, `queueLast` or `playAll` no longer lets the next one
+  in before the device has taken the item. Two at a time restart the network
+  module of a MODEL 60n.
 * A device that stops reading no longer blocks every command: the connection
   is made anew.
 * A reply with an error code but without a `result` is `Refused`.

@@ -4,7 +4,7 @@ import Control.Concurrent (forkIO, newEmptyMVar, putMVar, takeMVar, threadDelay)
 import Control.Concurrent.Async (async, cancel, concurrently, race, wait, withAsync)
 import Control.Concurrent.STM (TChan, TVar, atomically, check, modifyTVar', newEmptyTMVarIO, newTVarIO, readTChan, readTVar, readTVarIO)
 import Control.Exception (SomeException, bracket, try)
-import Control.Monad (forever)
+import Control.Monad (forM_, forever)
 import Control.Retry (constantDelay)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
@@ -477,15 +477,19 @@ spec = do
           complaints entries `shouldSatisfy` (not . any ("example.com" `isInfixOf`))
           map snd entries `shouldSatisfy` any ("example.com" `isInfixOf`)
 
+    -- The first command is number 0. It is given up on, and that is one
+    -- complaint; its reply comes with the next one, and that is another.
     it "complains about a late reply to a command it gave up on" $
       withSocketPair $ \(ours, theirs) -> do
         (spy, seen) <- capturing
-        runWith testParams{logger = spy} ours $ \conn -> do
-          let late = "{\"heos\": {\"command\": \"player/get_volume\", \"result\": \"success\", \"message\": \"pid=1&level=99&SEQUENCE=99\"}}\r\n"
-          _ <- exchange conn theirs (GetVolume (PlayerId 1)) (const (pure ())) [late, volumeReply 0]
-          said <- complaints <$> seen
+        runWith testParams{commandTimeout = 0.1, logger = spy} ours $ \conn -> do
+          _ <- try @CommandError (sendCommand conn (SetVolume (PlayerId 1) 20)) -- times out
+          _ <- recv theirs 4096
+          already <- length . complaints <$> seen
+          _ <- exchange conn theirs askLevel (const (pure ())) [messageReply "player/set_volume" "pid=1&level=20&SEQUENCE=0", volumeReply 1]
+          said <- drop already . complaints <$> seen
           length said `shouldBe` 1
-          said `shouldSatisfy` any ("player/get_volume" `isInfixOf`)
+          said `shouldSatisfy` any ("player/set_volume" `isInfixOf`)
 
     -- A line that is not JSON at all: nothing to route. The reader says so
     -- and goes on reading; the next command is served. The line itself is
@@ -673,7 +677,7 @@ spec = do
     -- Then somebody turned it down to 5, and it is asked for once more. The
     -- amplifier puts no SEQUENCE in this reply: 45 must not pass for the
     -- volume of now, a sleep timer would put it "back".
-    it "does not take a late volume for that of now, and connects anew" $
+    it "does not take a late volume for that of now, and gives the connection up" $
       withSocketPair $ \(ours, theirs) ->
         runWith
           testParams{commandTimeout = 0.1}
@@ -693,6 +697,21 @@ spec = do
           sendAll theirs (levelReply "45")
           threadDelay 50000
           exchange conn theirs askLevel (const (pure ())) [levelReply "5"] `shouldReturn` 5
+
+    -- The bedroom asks how loud it is and hears "45" about the kitchen.
+    it "does not take the volume of another player for that of its own" $
+      withSocketPair $ \(ours, theirs) ->
+        run ours $ \conn ->
+          exchange conn theirs askLevel (const (pure ())) [messageReply "player/get_volume" "pid=2&level=45", levelReply "15"] `shouldReturn` 15
+
+    -- A device that answers its heartbeats and nothing else, for weeks. What
+    -- is remembered about the commands it never answered must not grow.
+    it "does not remember for ever the commands that were never answered" $
+      withSocketPair $ \(ours, _) ->
+        runWith testParams{commandTimeout = 0.001} ours $ \conn -> do
+          forM_ [1 .. 120 :: Int] $ \_ -> try @CommandError (sendCommand conn askLevel)
+          numbers <- Map.keys <$> readTVarIO conn.state.waiting
+          numbers `shouldBe` [20 .. 119]
 
   describe "a cancelled command" $ do
     it "keeps the next one waiting until it is answered, and takes its own answer" $
@@ -872,8 +891,8 @@ spec = do
     -- `is` instead of shouldBe.
     let is got want = (got == want) `shouldBe` True
         volume = "player/get_volume"
-        waitingFor path box = Waiting{path, box = Just box}
-        givenUp path = Waiting{path, box = Nothing}
+        waitingFor path box = Waiting{path, pid = Just (PlayerId 1), box = Just box}
+        givenUp path = Waiting{path, pid = Just (PlayerId 1), box = Nothing}
         twoInFlight = do
           a <- newEmptyTMVarIO
           b <- newEmptyTMVarIO
@@ -924,6 +943,14 @@ spec = do
     it "does not guess between a command given up on and the same one now" $ do
       c <- newEmptyTMVarIO
       ownerOf volume (Just "pid=1&level=45") (Map.fromList [(3, givenUp volume), (4, waitingFor volume c)]) `is` Unclear
+
+    -- The kitchen is at 45. That is no answer to "how loud is the bedroom".
+    it "does not take the reply about another player" $ do
+      c <- newEmptyTMVarIO
+      let asked = Map.singleton 3 (waitingFor volume c)
+      ownerOf volume (Just "pid=2&level=45") asked `is` Stranger
+      ownerOf volume (Just "pid=1&level=15") asked `is` Owner c
+      ownerOf volume (Just "pid=2&level=45&SEQUENCE=3") asked `is` Stranger
 
     it "has nothing to guess when the reply carries its SEQUENCE" $ do
       c <- newEmptyTMVarIO

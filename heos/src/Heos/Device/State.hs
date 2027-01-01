@@ -11,6 +11,7 @@
 module Heos.Device.State (
   initialize,
   eventTracker,
+  refreshCatalogue,
   searchable,
   DeviceState (..),
   Catalogue (..),
@@ -80,7 +81,24 @@ getCatalogue known = do
     ask `catch` (\case NoReply -> ask; e -> throwIO e) `catch` \(e :: CommandError) ->
       Map.findWithDefault [] ms.sid known <$ logMsg Warn ("Cannot read how to search in " <> unpack ms.name <> ": " <> displayException e)
    where
-    ask = sendCommand (GetSearchCriteria ms.sid)
+    ask = patiently $ sendCommand (GetSearchCriteria ms.sid)
+
+-- | Read again what the device is: its account, its players, its sources and
+--   how to search them. Throws 'CommandError' when that fails, and then the
+--   state is as before.
+refreshCatalogue :: TVar DeviceState -> HeosM ()
+refreshCatalogue state = do
+  known <- (.catalogue.criteria) <$> readTVarIO state
+  catalogue <- getCatalogue known
+  atomically . modifyTVar' state $ \s -> s{catalogue}
+
+-- Asks a busy device once more, a second later: "Processing previous
+-- command" passes by itself.
+patiently :: HeosM a -> HeosM a
+patiently ask =
+  ask `catch` \case
+    Refused (Just 13) _ -> threadDelay 1_000_000 >> ask
+    e -> throwIO e
 
 -- Reads what the device is doing: track, volume, mute, play state, repeat mode.
 getLiveState :: HeosM LiveState
@@ -95,15 +113,12 @@ getLiveState = do
 
 -- The track that is playing. When the device refuses to name it, or the
 -- library cannot read it, that is logged and gives Nothing: no reason to
--- lose the whole device. Silence is one: the connection may be dead. A busy
--- device ("Processing previous command") is asked once more.
+-- lose the whole device. Silence is one: the connection may be dead.
 askTrack :: PlayerId -> HeosM (Maybe Track)
 askTrack pid =
-  (ask `catch` \case Refused (Just 13) _ -> threadDelay 1_000_000 >> ask; e -> throwIO e) `catch` \case
+  patiently (sendCommand (GetNowPlayingMedia pid)) `catch` \case
     NoReply -> throwIO NoReply
     why -> Nothing <$ logMsg Warn ("Cannot read the track that is playing: " <> displayException why)
- where
-  ask = sendCommand (GetNowPlayingMedia pid)
 
 -- Signs in with the account of the parameters, if one is given. A refusal
 -- is logged and gives Nothing.
@@ -127,8 +142,8 @@ eventTracker chan state =
       let isOurEvent = maybe True (== pid) (eventPid event)
       case name of
         -- always check (doesn't have PID in events)
-        "user_changed" -> noted event >> refreshCatalogue
-        "sources_changed" -> noted event >> refreshCatalogue
+        "user_changed" -> noted event >> handle (skipped "Catalogue") (refreshCatalogue state)
+        "sources_changed" -> noted event >> handle (skipped "Catalogue") (refreshCatalogue state)
         -- skip events from other players
         _ | not isOurEvent -> pure ()
         -- guaranteed to be our events
@@ -159,11 +174,6 @@ eventTracker chan state =
   readable what value act = maybe (logMsg Warn ("Event without a readable " <> what <> ", the state is kept")) act value
   skipped :: String -> CommandError -> HeosM ()
   skipped what e = logMsg Warn (what <> ": " <> displayException e)
-  refreshCatalogue =
-    handle (skipped "Catalogue") $ do
-      known <- (.catalogue.criteria) <$> readTVarIO state
-      catalogue <- getCatalogue known
-      update $ \s -> s{catalogue}
 
 -- | Every source where this kind of item can be searched now, with the
 --   criterion to use on each. A source counts when it is available and

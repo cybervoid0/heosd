@@ -19,6 +19,7 @@ module Heos.Envelope.Heos (
   IncomingEnvelope (..),
   HeosEvent (..),
   eventPid,
+  playerIn,
   classifyEnvelope,
 
   -- * Reading a reply
@@ -89,7 +90,11 @@ data HeosEvent = HeosEvent
 
 -- | The player an event is about; Nothing for an event that names none.
 eventPid :: HeosEvent -> Maybe PlayerId
-eventPid event = lookupParam "pid" event.params >>= fmap PlayerId . readMaybe . T.unpack
+eventPid event = playerIn event.params
+
+-- | The player that parameters name: @pid=1&level=15@ is about player 1.
+playerIn :: [UrlParam] -> Maybe PlayerId
+playerIn params = lookupParam "pid" params >>= fmap PlayerId . readMaybe . T.unpack
 
 -- | What a line from the device is.
 data IncomingEnvelope

@@ -13,6 +13,7 @@
 -- It is here for tests and for experiments. Anything in this module may
 -- change or disappear in any version, a minor one included.
 module Heos.Internal (
+  module Heos.Address,
   module Heos.Command.Avr,
   module Heos.Command.Heos,
   module Heos.Connection.Avr,
@@ -28,10 +29,12 @@ module Heos.Internal (
   module Heos.Envelope.Avr,
   module Heos.Envelope.Heos,
   module Heos.Json,
+  module Heos.Lock,
   module Heos.ToParam,
   module Heos.Url,
 ) where
 
+import Heos.Address
 import Heos.Command.Avr
 import Heos.Command.Heos
 import Heos.Connection.Avr
@@ -47,5 +50,6 @@ import Heos.Discovery
 import Heos.Envelope.Avr
 import Heos.Envelope.Heos
 import Heos.Json
+import Heos.Lock
 import Heos.ToParam
 import Heos.Url

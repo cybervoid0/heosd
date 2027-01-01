@@ -25,7 +25,7 @@ import Heos.Device.Parameters (HeosParams (..))
 import Heos.Envelope.Heos (Envelope, HeosEvent)
 import Heos.Error (ConnectionError)
 import Heos.Logger (HasLogger (..))
-import Heos.Types.Player (Player)
+import Heos.Types.Player (Player, PlayerId)
 import Network.Socket (HostAddress, Socket)
 
 -- | What a waiting command receives: its reply, or the news that the
@@ -45,6 +45,8 @@ data HeosSockets = HeosSockets
 data Waiting = Waiting
   { path :: Text
   -- ^ The command, such as @player\/get_volume@.
+  , pid :: Maybe PlayerId
+  -- ^ The player it is about, if it is about one.
   , box :: Maybe (TMVar EitherEnvelope)
   -- ^ Where the reply is put. 'Nothing' when nobody waits any longer: the
   --   time was up, but the reply may still come.
@@ -56,7 +58,8 @@ data HeosState = HeosState
   -- ^ Every event the device sends; read a copy of it with
   --   'Heos.Connection.Heos.subscribe'.
   , waiting :: TVar (Map Int Waiting)
-  -- ^ The commands not answered yet, by sequence number.
+  -- ^ The commands not answered yet, by sequence number. Those that nobody
+  --   waits for any longer are forgotten after the hundredth.
   , nextSeq :: TVar Int
   -- ^ The sequence number of the next command.
   , sendLock :: MVar ()

@@ -73,7 +73,7 @@ data CommandError
   | -- | No reply came within 'Heos.Device.commandTimeout'.
     NoReply
   | -- | No music service that is signed in can search for this kind of
-    --   item. Nothing was sent.
+    --   item. Nothing was searched.
     NowhereToSearch
   deriving (Show, Eq)
 
