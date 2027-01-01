@@ -1,7 +1,7 @@
 # heosd
 
 A daemon for controlling Denon and Marantz receivers over the
-[HEOS CLI protocol](https://rn.dmglobal.com/usmodel/HEOS_CLI_ProtocolSpecification-Version-1.17.pdf),
+[HEOS CLI protocol](https://web.archive.org/web/20240715054710/https://rn.dmglobal.com/usmodel/HEOS_CLI_ProtocolSpecification-Version-1.17.pdf),
 written in Haskell. It exposes the receiver as an MCP server, so an AI agent
 can turn it on, pick a source, set the volume and play music.
 

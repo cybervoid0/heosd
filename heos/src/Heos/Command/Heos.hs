@@ -106,7 +106,7 @@ data ServiceOption
 
 -- | A HEOS command; the type parameter is what its reply gives. The
 --   numbers are the sections of the
---   <https://rn.dmglobal.com/usmodel/HEOS_CLI_ProtocolSpecification-Version-1.17.pdf HEOS CLI protocol specification>,
+--   <https://web.archive.org/web/20240715054710/https://rn.dmglobal.com/usmodel/HEOS_CLI_ProtocolSpecification-Version-1.17.pdf HEOS CLI protocol specification>,
 --   version 1.17.
 --
 --   History (4.4.16) is read with 'BrowseSource' and 'BrowseContainer'.
