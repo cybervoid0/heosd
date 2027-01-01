@@ -68,6 +68,8 @@ device:
   address: 192.168.1.20   # skip the search and connect here
 mcp:
   maxVolume: 30           # the agent cannot set it louder than this
+  server:
+    port: 3001            # for HTTP, when port 3000 is taken
 logLevel: info            # debug, info, warn or error
 ```
 

@@ -59,6 +59,8 @@ device:
   address: 192.168.1.20   # skip the search and connect here
 mcp:
   maxVolume: 30           # the agent cannot set it louder than this
+  server:
+    port: 3001            # for `heos-mcp http`, when port 3000 is taken
 ```
 
 With more than one HEOS device at home, set `playerName`. Without it the server
@@ -68,7 +70,8 @@ If the agent says that the player is not reachable, look in the MCP log of
 your client: it says why, and lists the names of the players it found.
 
 `npx heos-mcp http` runs one server for several clients, on
-`http://localhost:3000/mcp`.
+`http://localhost:3000/mcp`. If it stops with "Address already in use", another
+program has taken that port: set a different one in the config, as above.
 
 ## About
 
