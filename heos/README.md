@@ -42,7 +42,7 @@ main = do
 
 | Group | Actions |
 | -- | -- |
-| Playback | play, pause, stop, fade out, next and previous track, repeat and shuffle, what is playing now |
+| Playback | play, pause, stop, next and previous track, repeat and shuffle, what is playing now |
 | Volume | read, set, raise and lower, mute |
 | Search | find an artist, album, track or playlist in a signed-in music service |
 | Queue | add next or last, list, jump to a track, remove tracks, clear |

@@ -2,6 +2,7 @@
 
 module Server (serve, ServeMode (..)) where
 
+import Control.Concurrent (newMVar)
 import Heos
 import Heosd.Mcp
 import MCP.Server
@@ -13,12 +14,12 @@ import Settings (AppSettings (..))
 data ServeMode = Stdio | Http
 
 serve :: ServeMode -> AppSettings -> IO ()
-serve mode AppSettings{deviceParams, httpConfig, toolSettings} =
-  withSupervised deviceParams $ \getDevice -> withSleepTimer $ \timer ->
+serve mode AppSettings{deviceParams, httpConfig, toolSettings} = do
+  timer <- newMVar Nothing
+  withSupervised deviceParams $ \getDevice ->
     let settings = toolSettings{timerEndsWithClient = case mode of Stdio -> True; Http -> False}
         handle = handleTool deviceParams.heos.logger settings getDevice timer
         handlers = noHandlers{tools = Just $(deriveToolHandlerWithDescription ''HeosTool 'handle descriptions)}
-        run = case mode of
+     in case mode of
           Stdio -> runMcpServerStdio serverInfo handlers
           Http -> runMcpServerHttpWithConfig httpConfig serverInfo handlers
-     in run

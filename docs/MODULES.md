@@ -219,8 +219,7 @@ Tidal это `(10, 3)`, и берётся первая. Если искать н
 
 | модуль | что в нём | главное |
 | -- | -- | -- |
-| `Heosd.Mcp` | инструменты агента и их ответы словами; таймер сна | `HeosTool`, `handleTool`, `serverInfo`, `descriptions`, `withSleepTimer` |
-| `Heosd.Signals` | завершение по Ctrl-C и SIGTERM: сначала вернуть громкость | `untilToldToEnd` |
+| `Heosd.Mcp` | инструменты агента и их ответы словами; таймер сна | `HeosTool`, `handleTool`, `serverInfo`, `descriptions`, `stopMusicAt` |
 | `Heosd.Config` | форма YAML-файла; каждая секция необязательна; `Seconds` пропускает только положительное число | `Config`, `Seconds` |
 
 Один конструктор `HeosTool` это один инструмент: `heos_status`,
@@ -250,7 +249,7 @@ Tidal это `(10, 3)`, и берётся первая. Если искать н
 | модуль | что в нём |
 | -- | -- |
 | `Settings` | читает `~/.config/heosd/config.yaml`, накладывает на `defaultParams` (из библиотеки) и `defaultMcpSettings` (из `Heosd.Mcp`), создаёт журнал |
-| `Server` | запускает MCP-сервер, через stdio или HTTP, внутри `withSupervised` и `withSleepTimer` |
+| `Server` | запускает MCP-сервер, через stdio или HTTP, внутри `withSupervised` |
 | `Remote` | консольный стенд для ручной проверки; из `Main` сейчас не вызывается |
 | `Main` | `loadSettings >>= serve` |
 

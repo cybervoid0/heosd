@@ -21,10 +21,7 @@ New:
 * `search` asks the device anew when it knows of no service to search. One
   that was busy when the library connected could not be searched until the
   next reconnect.
-* `askVolume` and `askPlayState`: like `getVolume` and `getPlayState`, but
-  asked from the device itself.
-* `fadeOutBy`: a `fadeOut` for a sleep timer. It goes on after a dropped
-  connection, and only on the player it was meant for.
+* `askVolume`: like `getVolume`, but asked from the device itself.
 * `reopenDelay` in `AvrParams`: how long to wait before the control line is
   tried again.
 
@@ -37,6 +34,12 @@ Changed types:
 * `GetQueue` and `GetPlaylists` reply with a `Page`: the items, and how many
   there are in all, when the device says so. `GetPlaylists` takes a `Range`.
 
+Removed:
+
+* `fadeOut`. What to do when the connection drops half way, or when somebody
+  turns the knob meanwhile, is for your program to decide: use `setVolume`
+  and `stop`.
+
 Fixed:
 
 * When the receiver closes the control line (telnet), the HEOS connection
@@ -46,16 +49,6 @@ Fixed:
   Without a control line in the parameters they throw the new `AvrDisabled`.
 * Connecting to an address that does not answer gives up after
   `commandTimeout` instead of the system's minute or more.
-* `fadeOut` could wait forever, and block every later command, when the
-  device did not answer the last one.
-* `fadeOut` waits until the music is really off before it puts the volume
-  back. The device says "stopped" at once and plays on for 0.4 s, so the
-  last thing to be heard could be loud.
-* `fadeOut` puts the volume back when the music has stopped or the fade is
-  cancelled, even at the very end. When the device will not stop the music,
-  the volume stays low: it used to come back loud. It goes on from a volume
-  someone has turned down meanwhile, keeps one that someone has turned up at
-  the very end, and leaves the music alone when the computer slept half way.
 * A reply that comes too late no longer passes for that of the next command
   of the same name: after a `GetVolume` without an answer, the next one could
   give the volume from before. The connection is made anew then. Nor does a

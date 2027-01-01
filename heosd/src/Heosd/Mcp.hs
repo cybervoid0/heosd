@@ -22,9 +22,7 @@ module Heosd.Mcp (
   serverInfo,
   descriptions,
   handleTool,
-  withSleepTimer,
   stopMusicAt,
-  stopTimer,
   defaultMcpSettings,
   renderPlayable,
   decodePlayable,
@@ -34,24 +32,23 @@ import Control.Applicative ((<|>))
 import Control.Concurrent (readMVar, threadDelay)
 import Control.Concurrent.Async (Async)
 import Control.Exception (Handler (..), catches)
-import Control.Monad (forM_, mfilter, unless, when)
+import Control.Monad (forM_, mfilter, when)
 import Control.Monad.Reader (ReaderT (runReaderT), liftIO)
 import Data.Bool (bool)
 import Data.Maybe (catMaybes, fromMaybe, isJust, isNothing)
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Time (NominalDiffTime, UTCTime, addUTCTime, diffUTCTime, getCurrentTime)
-import Heos (getPlayerId)
+import Heos (Command (GetPlayState, SetPlayState), getPlayerId, sendCommand)
 import Heos.App (runApp)
 import Heos.Device (DeviceEnv, DeviceM, onHeos)
 import Heos.Error (AvrError (..), CommandError (..), ConnectionError (..))
-import Heos.Logger (Logger (logAt), Severity (Warn), loggedInfo, timed)
+import Heos.Logger (Logger (logAt), Severity (Debug, Warn), loggedInfo, timed)
 import Heos.Operations
 import Heos.Types qualified as H
-import Heosd.Signals (untilToldToEnd)
 import MCP.Server (ClientContext, Content (..), McpServerInfo (..), ToolResult, toolError, toolResult)
 import Text.Read (readMaybe)
-import UnliftIO (MVar, async, cancel, catch, displayException, handleAny, modifyMVar_, newMVar, poll)
+import UnliftIO (MVar, async, cancel, catch, catchAny, displayException, modifyMVar_, poll)
 
 -- | One constructor per tool. The name becomes the tool's name in
 --   snake_case (HeosPlayMusic is heos_play_music), the fields its
@@ -161,7 +158,7 @@ descriptions =
   , ("HeosTransport", "Resume, pause, skip to the next track or go back to the previous one. play answers only when the device says that the music plays, which takes several seconds if it was asleep: after \"Playing.\" there is no need to check heos_status.")
   , ("HeosVolume", "Set, change or mute the volume. With no arguments, tells the current level and whether it is muted.")
   , ("HeosPower", "Switch the device on or to standby, or tell which of the two it is. Not needed before playing: heos_play_music, heos_play_found and heos_transport play switch it on themselves. For when the user asks to turn it off or on, or whether it is on. Answers when the device has confirmed the change. After a switch the device is busy for about 15 seconds and takes no other power command: do not switch it again right away.")
-  , ("HeosSleep", "Stop the music after some minutes: a sleep timer. When the time is up, the volume fades out over 30 seconds, the music stops, and the volume goes back to what it was. For when the user wants to fall asleep to music or asks to turn it off later. Answers at once, there is no need to wait. A new call replaces the timer set before; 0 cancels it. heos_status tells how long is left.")
+  , ("HeosSleep", "Stop the music after some minutes: a sleep timer. When the time is up, the music just stops, even in the middle of a song. For when the user wants to fall asleep to music or asks to turn it off later. Answers at once, there is no need to wait. A new call replaces the timer set before; 0 cancels it. heos_status tells how long is left.")
   , ("HeosPlayMode", "Set repeat and shuffle for the queue. Give only what the user asked to change: what is left out stays as it is. Answers with both as they are now. With no arguments, changes nothing and tells the current mode.")
   , ("HeosPlaylists", "The playlists saved on the device itself, one per line, each with its id in brackets; give that id to heos_play_found to play it. With no arguments, only lists them. With edit, saves the current queue as a playlist or deletes one. A deleted playlist cannot be brought back: delete only when the user asked for exactly that. Playlists of the music service are not here: find those with heos_search.")
   , ("query", "What to look for, in the user's words: an artist, album, song or playlist name; for radio, a station name or a genre such as jazz")
@@ -176,7 +173,7 @@ descriptions =
   , ("delta", "Change from the current volume: -5 is a bit quieter, 5 a bit louder")
   , ("muted", "true silences the sound, false brings it back; the level is kept")
   , ("power", "on switches the device on; off puts it to standby, which stops the music; read changes nothing and tells whether it is on")
-  , ("minutes", "in how many minutes the music starts to fade out, such as 30; 0 cancels the timer")
+  , ("minutes", "in how many minutes the music stops, such as 30; 0 cancels the timer")
   , ("repeat", "all repeats the whole queue, one repeats the current track, no_repeat plays the queue once")
   , ("shuffle", "on plays the queue in random order, off in its own order")
   , ("edit", "save makes a playlist of the whole current queue; delete removes a saved playlist for good. Both need name. Leave out to just see the playlists")
@@ -318,7 +315,9 @@ handleTool logger settings getDevice timerVar _ tool = logging onDevice `catches
       LT -> pure . toolError $ "Minutes cannot be negative: give a number such as 30, or 0 to cancel the timer."
       -- By providing 0 (minutes), the agent can cancel the currently running timer
       EQ -> do
-        stopTimer timerVar
+        modifyMVar_ timerVar $ \oldMb -> do
+          forM_ oldMb (cancel . (.thread))
+          pure Nothing
         pure . done $ "Sleep timer was disabled."
       -- By providing minutes > 0 the agent cancels the running timer and sets a new one
       GT -> do
@@ -334,22 +333,34 @@ handleTool logger settings getDevice timerVar _ tool = logging onDevice `catches
           thread <- async $ stopMusicAt logger getDevice player endsAt
           -- putting new timer to MVar
           pure $ Just HeosdTimer{thread, endsAt}
-        pure . done $ "Music will fade out and stop in " <> T.show minutes <> " min. Call again with 0 to cancel." <> sessionNote
+        pure . done $ "Music will stop in " <> T.show minutes <> " min. Call again with 0 to cancel." <> sessionNote
        where
         -- The user has to hear it now: once the app is closed, nobody can
         -- tell them that the music will play till morning.
         sessionNote = if timerEndsWithClient then " This works only while this app stays open: tell the user not to close it." else ""
 
--- | What the thread of a sleep timer does: wait until this moment, then fade
---   the music of this player out over 30 seconds. A failure goes to the log:
---   nobody is awake to hear about it.
+-- | What the thread of a sleep timer does: wait until this moment, then stop
+--   this player, in the middle of a song if it so happens. A player that is
+--   paused or asleep is left alone.
+--
+--   Nobody is awake to ask again. So when the device is away or busy, it
+--   tries again every second, for up to an hour.
 stopMusicAt :: Logger -> IO DeviceEnv -> H.PlayerId -> UTCTime -> IO ()
-stopMusicAt logger getDevice player endsAt = handleAny failed $ do
-  waitUntil endsAt
-  silent <- fadeOutBy logger getDevice player (addUTCTime timerPatience endsAt) 30
-  unless silent $ logger.logAt Warn "Sleep timer: too late to stop the music, giving up."
+stopMusicAt logger getDevice player endsAt = waitUntil endsAt >> tryToStop Warn
  where
-  failed e = logger.logAt Warn $ "Sleep timer has failed with: " <> displayException e
+  tryToStop severity = do
+    now <- getCurrentTime
+    if now > addUTCTime timerPatience endsAt
+      then logger.logAt Warn "Sleep timer: too late to stop the music, giving up."
+      else
+        stopNow `catchAny` \e -> do
+          logger.logAt severity $ "Sleep timer: " <> displayException e <> ". Trying again."
+          threadDelay 1_000_000
+          tryToStop Debug
+  stopNow =
+    getDevice >>= \device -> runApp device . onHeos $ do
+      state <- sendCommand (GetPlayState player)
+      when (state == H.Play) $ sendCommand (SetPlayState player H.Stop)
 
 -- | Wait until this moment by the clock on the wall. One long 'threadDelay'
 --   would not do: on Linux it stands still while a laptop sleeps, and would
@@ -364,20 +375,6 @@ waitUntil moment = do
 --   the next evening must not silence a party.
 timerPatience :: NominalDiffTime
 timerPatience = 60 * 60
-
--- | Run the server with a place for its sleep timer. When the server ends, or
---   the program is told to end, the timer is stopped first: ending in the
---   middle of a fade must not leave the volume low. So the connection to the
---   device has to be open for as long as this runs.
-withSleepTimer :: (MVar (Maybe HeosdTimer) -> IO ()) -> IO ()
-withSleepTimer server = do
-  timerVar <- newMVar Nothing
-  untilToldToEnd (server timerVar) (stopTimer timerVar)
-
--- | Stop the sleep timer, if one is set, and wait until it is over: caught
---   while the music fades, it first puts the volume back.
-stopTimer :: MVar (Maybe HeosdTimer) -> IO ()
-stopTimer timerVar = modifyMVar_ timerVar $ \timer -> Nothing <$ mapM_ (cancel . (.thread)) timer
 
 -- | A line of the radio search, with the id heos_play_radio takes:
 --   "The Jazz Groove [s138946]"
@@ -406,12 +403,8 @@ timerNote :: HeosdTimer -> IO (Maybe Text)
 timerNote timer = do
   finished <- isJust <$> poll timer.thread
   now <- getCurrentTime
-  let left = ceiling (diffUTCTime timer.endsAt now / 60) :: Int
-  pure $ if finished then Nothing else Just (note left)
- where
-  note left
-    | left > 0 = "Sleep in " <> T.show left <> " min."
-    | otherwise = "Sleep timer: fading out now."
+  let left = max 0 $ ceiling (diffUTCTime timer.endsAt now / 60) :: Int
+  pure $ if finished then Nothing else Just ("Sleep in " <> T.show left <> " min.")
 
 -- | Put the found music where the mode says, in the order given, and say
 --   what was done. `naming` names the music: "Mir by OTT", "2 item(s)".

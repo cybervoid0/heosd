@@ -23,10 +23,7 @@ module Heos.Operations (
   stop,
   next,
   prev,
-  fadeOut,
-  fadeOutBy,
   getPlayState,
-  askPlayState,
   getNowPlaying,
   askNowPlaying,
   getPlayMode,
@@ -71,15 +68,13 @@ module Heos.Operations (
 ) where
 
 import Control.Applicative ((<|>))
-import Control.Exception qualified as Ex
 import Control.Monad (forM_, unless, void, when)
-import Control.Monad.Reader (ask, asks, liftIO)
+import Control.Monad.Reader (asks)
 import Data.List (unsnoc)
 import Data.Maybe (isJust, mapMaybe)
 import Data.Text (Text)
 import Data.Text qualified as T
-import Data.Time (NominalDiffTime, UTCTime, addUTCTime, getCurrentTime)
-import Heos.App (runApp)
+import Data.Time (NominalDiffTime)
 import Heos.Command.Avr (AvrCommand (..))
 import Heos.Command.Heos (Command (..), Page (..), Range (..))
 import Heos.Connection.Avr (sendAvrCommand)
@@ -87,16 +82,12 @@ import Heos.Connection.Heos (getPlayerId, sendCommand, subscribe)
 import Heos.Device.State (refreshCatalogue, searchable)
 import Heos.Device.Types (Catalogue (..), DeviceEnv (..), DeviceM, DeviceState (..), LiveState (..), onAvr, onHeos)
 import Heos.Envelope.Heos (HeosEvent (..), eventPid)
-import Heos.Error (AvrError (..), CommandError (..), ConnectionError (Unavailable))
+import Heos.Error (AvrError (..), CommandError (..))
 import Heos.Lock (oneAtATime)
-import Heos.Logger (HasLogger (loggerOf), Logger (logAt), Severity (..))
 import Heos.Time (toMicros)
 import Heos.Types
 import Heos.Url (lookupParam)
-import UnliftIO.Async (asyncWithUnmask, waitCatch)
-import UnliftIO.Concurrent (threadDelay)
-import UnliftIO.Exception (catch, catchAny, throwIO)
-import UnliftIO.IORef (IORef, newIORef, readIORef, writeIORef)
+import UnliftIO.Exception (catch, throwIO)
 import UnliftIO.STM (atomically, readTChan, readTVarIO)
 import UnliftIO.Timeout (timeout)
 
@@ -121,10 +112,6 @@ askNowPlaying = forPlayer GetNowPlayingMedia
 -- | Whether the player plays, is paused or is stopped.
 getPlayState :: DeviceM PlayState
 getPlayState = readState (.live.playState)
-
--- | The same, asked from the device itself.
-askPlayState :: DeviceM PlayState
-askPlayState = forPlayer GetPlayState
 
 -- | Whether the queue repeats, and whether it plays in random order
 --   ('On' is random).
@@ -189,171 +176,6 @@ next = voidForPlayer PlayNext
 -- | Go back to the previous track in the queue.
 prev :: DeviceM ()
 prev = voidForPlayer PlayPrevious
-
--- | Fade the music out over this time, stop it, and put the volume back
---   to what it was. Does nothing when no music plays.
---
---   Someone who turns the volume down meanwhile, by more than 2, is not
---   overruled: the fade goes on from there, and that is the volume put back.
---   One or two less may be the device itself: some round what they are told.
---   Nor is someone who turns it up at the very end: then it stays where it is.
---
---   A cancelled fade puts the volume back too. A failed one leaves it low,
---   and so does a device that plays on after the stop: music must not come
---   back loud. When the computer was asleep half way, the music is left
---   alone.
---
---   To put the volume back it needs the connection: cancel the fade first,
---   and leave 'Heos.Device.Supervisor.withSupervised' after that.
---
--- > fadeOut 30  -- seconds
-fadeOut :: NominalDiffTime -> DeviceM ()
-fadeOut duration = do
-  device <- ask
-  player <- onHeos getPlayerId
-  now <- liftIO getCurrentTime
-  void . liftIO $ fadeWhile isBusy (loggerOf device.heos) (pure device) player (addUTCTime (2 * duration + 60) now) duration
-
--- | 'fadeOut' for a sleep timer: nobody is awake to ask again, so it goes
---   on after a dropped connection, from where it was. Takes the logger, how
---   to get the connected device, whose music to stop, until when it may
---   still be stopped, and how long the fade takes.
---
---   Another player that turns up after a reconnect is left alone. 'False'
---   when it got too late: then the music and the volume stay as they are.
---
--- > withSupervised params $ \getDevice -> do
--- >   player <- getDevice >>= \device -> runApp device (onHeos getPlayerId)
--- >   now <- getCurrentTime
--- >   fadeOutBy logger getDevice player (addUTCTime 3600 now) 30
-fadeOutBy :: Logger -> IO DeviceEnv -> PlayerId -> UTCTime -> NominalDiffTime -> IO Bool
-fadeOutBy = fadeWhile $ \e -> isBusy e || Ex.fromException e == Just NoReply || isJust (Ex.fromException @ConnectionError e)
-
--- What a fade remembers: enough to go on after a dropped connection, and to
--- tell its own volume from one that somebody has chosen.
---
--- From 15 it has come down to 9 and asks for 8: back 15, level 8, atMost 9.
--- The device may be too busy for the 8 and stay at 9. Both are the fade's
--- own. At 12 somebody has turned it up, at 3 down.
-data Fading = Fading
-  { back :: Int -- the volume to put back at the end
-  , level :: Int -- the volume asked for last
-  , atMost :: Int -- the lowest volume the device has named so far
-  , stopped :: Bool -- the music is off, only the volume is left to do
-  }
-
--- "Processing previous command": this passes by itself.
-isBusy :: Ex.SomeException -> Bool
-isBusy e = case Ex.fromException e of
-  Just (Refused (Just 13) _) -> True
-  _ -> False
-
--- The fade behind both. The first argument says which failures are worth
--- another try, a second later; any other ends the fade.
-fadeWhile :: (Ex.SomeException -> Bool) -> Logger -> IO DeviceEnv -> PlayerId -> UTCTime -> NominalDiffTime -> IO Bool
-fadeWhile passing logger getDevice player deadline duration = do
-  memory <- newIORef Nothing
-  let onPlayer :: DeviceM a -> IO a
-      onPlayer act = do
-        device <- getDevice
-        runApp device $ do
-          found <- onHeos getPlayerId
-          when (found /= player) $ throwIO Unavailable
-          act
-      fade = onPlayer $ fadeDown memory deadline duration <* putVolumeBack memory
-      undo = do
-        now <- getCurrentTime
-        again isBusy Debug (addUTCTime 15 now) (onPlayer (putVolumeBack memory))
-  again passing Warn deadline fade `ifCancelled` undo
- where
-  again :: (Ex.SomeException -> Bool) -> Severity -> UTCTime -> IO a -> IO a
-  again worth severity end act =
-    act `catchAny` \e -> do
-      now <- getCurrentTime
-      when (now > end || not (worth e)) $ throwIO e
-      logger.logAt severity $ "Fading out: " <> Ex.displayException e <> ". Trying again."
-      threadDelay 1_000_000
-      again worth Debug end act
-
-  -- The cleanup runs in a thread of its own: the one that was cancelled may
-  -- be cancelled once more, and that must not leave the volume low. What
-  -- goes wrong there is not told: the caller must hear "cancelled".
-  ifCancelled :: IO a -> IO () -> IO a
-  ifCancelled act cleanup =
-    act `Ex.catch` \(e :: Ex.SomeAsyncException) -> do
-      thread <- asyncWithUnmask $ \unmask -> unmask (timeout 20_000_000 cleanup)
-      _ <- Ex.uninterruptibleMask_ (waitCatch thread)
-      Ex.throwIO e
-
--- Brings the volume down to silence step by step, and stops the music.
--- 'False' when it got too late for that.
-fadeDown :: IORef (Maybe Fading) -> UTCTime -> NominalDiffTime -> DeviceM Bool
-fadeDown memory deadline duration =
-  readIORef memory >>= \case
-    Just fading | fading.stopped -> pure True
-    before -> do
-      state <- askPlayState
-      volume <- askVolume
-      case before of
-        _ | state == Play -> go (toMicros duration `div` max 1 volume) (maybe (Fading volume volume volume False) (hearing volume) before)
-        -- It has stopped without us. Whose volume this is, is seen when the
-        -- other one is put back.
-        Just fading -> True <$ remember fading{stopped = True}
-        Nothing -> pure True
- where
-  remember = writeIORef memory . Just
-
-  go pause' fading =
-    liftIO getCurrentTime >>= \case
-      now
-        | now > deadline -> False <$ writeIORef memory Nothing
-        | fading.level > 0 -> do
-            let lower = fading{level = fading.level - 1}
-            -- Remembered before it is sent: the reply may get lost.
-            remember lower
-            setVolume lower.level
-            threadDelay pause'
-            askVolume >>= go pause' . (`hearing` lower)
-        | otherwise -> do
-            remember fading
-            stop
-            silent 1 >>= \case
-              True -> True <$ remember fading{stopped = True}
-              False -> go pause' fading
-
-  -- Whether the music is off. The device says "stopped" at once and plays on
-  -- for 0.4 s (measured). So it is asked again after 0.1 s, then 0.2 s later
-  -- and so on, for 3.6 s in all.
-  silent tries =
-    askPlayState >>= \case
-      Play | tries <= 8 -> threadDelay (tries * 100_000) >> silent (tries + 1)
-      state -> pure (state /= Play)
-
--- Puts the volume back to where the fade has found it, if the one there is
--- now is the fade's own. At 5, where the fade has left it at 0, somebody is
--- listening again, and 15 out of the blue would be loud.
-putVolumeBack :: IORef (Maybe Fading) -> DeviceM ()
-putVolumeBack memory =
-  readIORef memory >>= \remembered -> forM_ remembered $ \fading -> do
-    first <- askVolume
-    -- Louder than it should be: somebody's hand, or the device is a step
-    -- behind in what it says. A second later it is not.
-    volume <- if first > fading.atMost then threadDelay 1_000_000 >> askVolume else pure first
-    let before = (hearing volume fading).back
-    when (volume < before && volume <= fading.atMost) $ setVolume before
-    writeIORef memory Nothing
-
--- Takes in the volume the device names. Much lower than the one asked for
--- means that somebody has turned it down: that is the volume to put back
--- then. Some devices round what they are given, so one or two below is not
--- yet a person: asked for 8, told 6, is the fade's own; told 5 is not.
-hearing :: Int -> Fading -> Fading
-hearing volume fading =
-  fading
-    { back = if volume < fading.level - 2 then min fading.back volume else fading.back
-    , level = min fading.level volume
-    , atMost = min fading.atMost volume
-    }
 
 -- | The volume, from 0 to 100.
 getVolume :: DeviceM Int

@@ -57,7 +57,6 @@ library
     hs-source-dirs:   src
     exposed-modules:  Heosd.Config
                       Heosd.Mcp
-                      Heosd.Signals
     build-depends:    heos
                     , text
                     , mtl
@@ -68,7 +67,6 @@ library
                     , aeson
                     , yaml
                     , iproute
-                    , unix ^>=2.8
 
 executable heosd
     import:           defaults
@@ -100,7 +98,6 @@ test-suite heosd-test
     main-is:          Main.hs
     other-modules:    Heosd.McpSpec
                       Heosd.ConfigSpec
-                      Heosd.SignalsSpec
                       Heos.FakeDevice
                       Heos.FakeAmp
     -- Like the program itself: what goes wrong between threads should show.
@@ -124,4 +121,3 @@ test-suite heosd-test
                     , containers
                     , mcp-server ^>=0.2.0.2
                     , mtl
-                    , unix

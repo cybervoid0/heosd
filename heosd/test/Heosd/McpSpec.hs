@@ -5,37 +5,35 @@
 --   the server uses), and what each call does on the wire and says back.
 module Heosd.McpSpec (spec) where
 
-import Control.Concurrent (MVar, newMVar, putMVar, readMVar, takeMVar, threadDelay)
+import Control.Concurrent (MVar, newMVar, readMVar, threadDelay)
 import Control.Concurrent.Async (Async, async, cancel, poll, wait)
 import Control.Concurrent.STM (readTVarIO)
 import Control.Exception (throwIO)
-import Control.Monad (forM_, void, when, (>=>))
+import Control.Monad (forM_, when, (>=>))
 import Data.Aeson (Value (..), toJSON)
 import Data.Aeson.Key qualified as Key
 import Data.Aeson.KeyMap qualified as KM
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
 import Data.ByteString.Char8 qualified as BC
+import Data.IORef (atomicModifyIORef', newIORef)
 import Data.List (isPrefixOf)
 import Data.Map qualified as Map
 import Data.Maybe (isJust, isNothing)
 import Data.Text (Text)
 import Data.Text qualified as T
-import Data.Time (UTCTime, addUTCTime, getCurrentTime)
+import Data.Time (NominalDiffTime, addUTCTime, getCurrentTime)
 import Heos.Error (ConnectionError (..))
 import Heos.FakeAmp (replyingWith, statefulAmp, withAmp)
-import Heos.FakeDevice (catalogueReplies, commandPath, emptySearch, eventLine, failReply, fixture, messageReply, ourFixture, playersLine, replyTo, scripted, sent, withCatalogue, withFakeDevice, withFakeDeviceAfter, withLive, withLiveState)
+import Heos.FakeDevice (bounded, catalogueReplies, commandPath, complaints, emptySearch, eventLine, failReply, fixture, messageReply, ourFixture, playersLine, replyTo, scripted, sent, withCatalogue, withFakeDevice, withFakeDeviceAfter, withLive, withLiveState)
 import Heos.Internal (Catalogue (..), DeviceEnv (..), DeviceState (..))
 import Heos.Internal qualified as D (LiveState (..))
 import Heos.Logger (Severity (..), capturing)
-import Heos.Operations (fadeOutBy)
 import Heos.Types (ContainerId (..), MediaId (..), OnOff (..), Playable (..), PlayerId (..), QueueId (..), SourceId (..))
 import Heos.Types qualified as H (PlayState (..), RepeatMode (..), Track (..))
 import Heosd.Mcp
 import MCP.Server (Content (..), ToolCallHandler, ToolDefinition (..), ToolListHandler, ToolResult (..), anonymousContext)
 import MCP.Server.Derive (deriveToolHandlerWithDescription)
-import System.Posix.Signals (raiseSignal, sigTERM)
-import System.Timeout (timeout)
 import Test.Hspec
 import Test.QuickCheck (Gen, choose, elements, forAll, listOf1, oneof, (===))
 
@@ -87,10 +85,12 @@ timerDue seconds thread = do
   now <- getCurrentTime
   newMVar (Just HeosdTimer{thread, endsAt = addUTCTime (fromIntegral seconds) now})
 
--- A deadline no test should reach. Close enough that a timer which never
--- succeeds fails its test instead of hanging it.
-soon :: IO UTCTime
-soon = addUTCTime 5 <$> getCurrentTime
+-- The timer of this player goes off, so many seconds late: what its thread
+-- does then, up to its end.
+goesOff :: NominalDiffTime -> PlayerId -> DeviceEnv -> IO ()
+goesOff late player d = do
+  due <- addUTCTime (-late) <$> getCurrentTime
+  bounded $ stopMusicAt mempty (pure d) player due
 
 -- A timer thread that is still waiting: far longer than a test runs.
 waiting :: IO (Async ())
@@ -812,8 +812,7 @@ spec = describe "Heosd.Mcp" $ do
     it "sets a timer, and the device hears nothing yet" $ do
       timer <- noTimer
       (result, cmds) <- withLive replyTo (callSharing timer (HeosSleep 30))
-      result.toolResultIsError `shouldBe` False
-      said result `shouldSatisfy` ("30 min" `T.isInfixOf`)
+      said result `shouldBe` "Music will stop in 30 min. Call again with 0 to cancel."
       cmds `shouldBe` []
       Just set <- readMVar timer
       poll set.thread >>= (`shouldSatisfy` isNothing)
@@ -837,11 +836,12 @@ spec = describe "Heosd.Mcp" $ do
       said result `shouldSatisfy` ("Sleep in 2 min." `T.isInfixOf`)
       cancel thread
 
-    it "heos_status says when the music is fading out" $ do
+    -- The time has come, but the device refuses, and the timer keeps trying.
+    it "heos_status never counts below zero" $ do
       thread <- waiting
-      timer <- timerDue (-5) thread
+      timer <- timerDue (-90) thread
       (result, _) <- withLive replyTo (callSharing timer HeosStatus)
-      said result `shouldSatisfy` ("fading out now." `T.isInfixOf`)
+      said result `shouldSatisfy` ("Sleep in 0 min." `T.isInfixOf`)
       cancel thread
 
     it "heos_status is silent about a timer that has finished" $ do
@@ -881,24 +881,52 @@ spec = describe "Heosd.Mcp" $ do
       poll thread >>= (`shouldSatisfy` isNothing)
       cancel thread
 
-    -- At volume 0 there is nothing to fade, so this takes no 30 seconds.
+    -- In the middle of a song, and the volume stays as it is.
     it "stops the music when the time has come, and not before" $ do
-      ((early, late), _) <- withLive replyTo $ \d -> do
-        _ <- withLiveState (\l -> l{D.volume = 0}) d
+      ((early, late), cmds) <- withLive replyTo $ \d -> do
         due <- addUTCTime 0.4 <$> getCurrentTime
         thread <- async (stopMusicAt mempty (pure d) (PlayerId 1) due)
         threadDelay 150_000
         early <- (.live.playState) <$> readTVarIO d.state
-        wait thread
+        bounded (wait thread)
         late <- (.live.playState) <$> readTVarIO d.state
         pure (early, late)
       (early, late) `shouldBe` (H.Play, H.Stop)
+      changes cmds `shouldBe` [("player/set_play_state", "pid=1&state=stop")]
 
-    it "does not stop the music of another player when the time has come" $ do
-      (_, cmds) <- withLive replyTo $ \d -> do
-        due <- getCurrentTime
-        timeout 500_000 (stopMusicAt mempty (pure d) (PlayerId 2) due)
-      changes cmds `shouldBe` []
+    -- The timer was set for the kitchen. After a reconnect the connection
+    -- may have another player of the home.
+    it "stops the player it was set for, whichever the connection has now" $ do
+      (_, cmds) <- withLive replyTo (goesOff 0 (PlayerId 2))
+      sent cmds `shouldBe` [("player/get_play_state", "pid=2"), ("player/set_play_state", "pid=2&state=stop")]
+
+    -- A paused song would lose its place, and a sleeping amplifier might
+    -- wake up.
+    it "leaves a device alone that plays nothing" $
+      forM_ [H.Pause, H.Stop] $ \state -> do
+        (_, cmds) <- withLive replyTo (withLiveState (\l -> l{D.playState = state}) >=> goesOff 0 (PlayerId 1))
+        changes cmds `shouldBe` []
+
+    -- Nobody is awake to ask again. At first there is no connection, then
+    -- the device is busy: only the third try goes through.
+    it "tries again when the music cannot be stopped at that moment" $ do
+      away <- newIORef True
+      (spy, logged) <- capturing
+      let busy line
+            | commandPath line == "player/set_play_state" && numberAfter "SEQUENCE=" line == 1 = failReply "player/set_play_state" "eid=13&text=Processing previous command"
+            | otherwise = replyTo line
+          getDevice d = atomicModifyIORef' away (False,) >>= \gone -> if gone then throwIO Unavailable else pure d
+      (_, cmds) <- withLive busy $ \d ->
+        getCurrentTime >>= bounded . stopMusicAt spy (getDevice d) (PlayerId 1)
+      changes cmds `shouldBe` replicate 2 ("player/set_play_state", "pid=1&state=stop")
+      length . complaints <$> logged `shouldReturn` 1
+
+    -- A laptop shut at 23:00 and opened the next evening must not silence a
+    -- party.
+    it "stops the music up to an hour late, and no later" $
+      forM_ [(3500, [("player/set_play_state", "pid=1&state=stop")]), (3700, [])] $ \(late, expected) -> do
+        (_, cmds) <- withLive replyTo (goesOff late (PlayerId 1))
+        changes cmds `shouldBe` expected
 
     it "0 cancels the timer while the device is away" $ do
       thread <- waiting
@@ -906,6 +934,16 @@ spec = describe "Heosd.Mcp" $ do
       result <- handleTool mempty limits (throwIO Unavailable) timer anonymousContext (HeosSleep 0)
       said result `shouldBe` "Sleep timer was disabled."
       poll thread >>= (`shouldSatisfy` isJust)
+
+    -- The device is silent, and the timer waits for its answer.
+    it "0 ends a timer that keeps trying, and answers at once" $ do
+      (result, _) <- withLive (const "") $ \d -> do
+        thread <- async $ getCurrentTime >>= stopMusicAt mempty (pure d) (PlayerId 1)
+        timer <- timerDue 0 thread
+        threadDelay 100_000
+        poll thread >>= (`shouldSatisfy` isNothing)
+        bounded (callSharing timer (HeosSleep 0) d) <* (poll thread >>= (`shouldSatisfy` isJust))
+      said result `shouldBe` "Sleep timer was disabled."
 
     -- Whose music to stop is settled when the timer is set, so there has to
     -- be a player. The one set before stays: it is better than none.
@@ -917,53 +955,13 @@ spec = describe "Heosd.Mcp" $ do
       poll thread >>= (`shouldSatisfy` isNothing)
       cancel thread
 
-    -- The link is dead when heosd is told to end. The volume cannot be put
-    -- back, and that must not be taken for one more reason to try again.
-    it "can be cancelled in the middle of a fade on a dead link" $ do
-      -- It tells what plays and how loud, commands 0 and 1, and is gone.
-      let dead line = if numberAfter "SEQUENCE=" line > 1 then "" else replyTo line
-      (ended, _) <- withLive dead $ \d -> do
-        deadline <- addUTCTime 3600 <$> getCurrentTime
-        timer <- async (void $ fadeOutBy mempty (pure d) (PlayerId 1) deadline 10) >>= timerDue 0
-        threadDelay 200_000
-        timeout 4_000_000 (stopTimer timer)
-      ended `shouldBe` Just ()
-
-    -- heosd is told to end while the music fades: the volume must not stay
-    -- where the fade happened to be. The server runs in withSleepTimer, and
-    -- has no other place for the timer.
-    it "puts the volume back when the program is told to end in the middle of the fade" $ do
-      (_, cmds) <- withLive replyTo $ \d ->
-        withSleepTimer $ \timer -> do
-          deadline <- soon
-          thread <- async (void $ fadeOutBy mempty (pure d) (PlayerId 1) deadline 10)
-          takeMVar timer >> putMVar timer (Just HeosdTimer{thread, endsAt = deadline})
-          threadDelay 200_000
-          raiseSignal sigTERM
-          threadDelay 60_000_000
-      map fst (sent cmds) `shouldNotContain` ["player/set_play_state"]
-      last (sent cmds) `shouldBe` ("player/set_volume", "pid=1&level=15")
-
-    it "0 in the middle of the fade puts the volume back before it answers" $ do
-      (volume, cmds) <- withLive replyTo $ \d -> do
-        deadline <- soon
-        timer <- async (void $ fadeOutBy mempty (pure d) (PlayerId 1) deadline 10) >>= timerDue 0
-        threadDelay 200_000
-        _ <- callSharing timer (HeosSleep 0) d
-        (.live.volume) <$> readTVarIO d.state
-      volume `shouldBe` 15
-      last (sent cmds) `shouldBe` ("player/set_volume", "pid=1&level=15")
-
-    it "stopping it is fine when there is none" $
-      noTimer >>= stopTimer
-
     -- Started by the client, heosd ends with it. In the daemon the timer
     -- does not care who asked.
     it "says that the app has to stay open only when the timer ends with it" $ do
       let answer held = do
             timer <- noTimer
             (result, _) <- withLive replyTo $ \d -> handleTool mempty held (pure d) timer anonymousContext (HeosSleep 30)
-            stopTimer timer
+            readMVar timer >>= mapM_ (cancel . (.thread))
             pure (said result)
       answer limits{timerEndsWithClient = True} >>= (`shouldSatisfy` ("stays open" `T.isInfixOf`))
       answer limits >>= (`shouldNotSatisfy` ("stays open" `T.isInfixOf`))

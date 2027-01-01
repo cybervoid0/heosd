@@ -18,7 +18,6 @@ module Heos.FakeDevice (
   catalogueReplies,
   commandPath,
   commandQuery,
-  levelOf,
   withFakeDevice,
   withFakeDeviceAfter,
   connected,
@@ -188,7 +187,7 @@ commandPath = fst . splitUrl
 commandQuery :: ByteString -> ByteString
 commandQuery = snd . splitUrl
 
--- | "heos://player/set_volume?pid=1&level=10&SEQUENCE=3" -> Just 10
+-- "heos://player/set_volume?pid=1&level=10&SEQUENCE=3" -> Just 10
 levelOf :: ByteString -> Maybe Int
 levelOf line
   | commandPath line == "player/set_volume" = fst <$> BC.readInt (BS.drop 6 (snd (BS.breakSubstring "level=" line)))
