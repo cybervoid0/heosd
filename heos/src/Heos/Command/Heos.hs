@@ -26,6 +26,7 @@ module Heos.Command.Heos (
   decodeReply,
 ) where
 
+import Control.Monad (mfilter)
 import Data.Aeson (FromJSON, Value (Object))
 import Data.ByteString (ByteString)
 import Data.Map.Strict (Map)
@@ -309,10 +310,13 @@ decodeReply env = \case
  where
   readText :: (Read a) => Text -> Maybe a
   readText = readMaybe . T.unpack
+  -- "count=0" next to items means that their number is not known: see 4.4.4
+  -- of the specification.
   decodePage :: (FromJSON b) => Either CommandError (Page b)
   decodePage = do
     items <- decodePayload env
-    pure Page{items, total = either (const Nothing) Just (fromMessage "count" readText env)}
+    let count = either (const Nothing) Just (fromMessage "count" readText env)
+    pure Page{items, total = if null items then count else mfilter (> 0) count}
   inPayload key = maybe (Left . Unreadable $ "no " <> key <> " in payload") Right
 
 -- | The bytes to send for a command, with the line ending. Takes the

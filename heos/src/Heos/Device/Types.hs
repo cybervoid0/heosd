@@ -38,7 +38,8 @@ data DeviceState = DeviceState
   }
 
 -- | What the device is: read when the connection opens, and read again
---   when the device reports that its sources or its user changed.
+--   when the device reports that its sources or its user changed, or when
+--   there is nowhere to search.
 data Catalogue = Catalogue
   { player :: Player
   -- ^ The player the commands go to.

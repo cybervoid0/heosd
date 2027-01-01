@@ -676,7 +676,7 @@ spec = do
     -- The volume was 45 when it was asked for, and the device took too long.
     -- Then somebody turned it down to 5, and it is asked for once more. The
     -- amplifier puts no SEQUENCE in this reply: 45 must not pass for the
-    -- volume of now, a sleep timer would put it "back".
+    -- volume of now, "a bit quieter" would then be 43.
     it "does not take a late volume for that of now, and gives the connection up" $
       withSocketPair $ \(ours, theirs) ->
         runWith
@@ -708,7 +708,7 @@ spec = do
     -- is remembered about the commands it never answered must not grow.
     it "does not remember for ever the commands that were never answered" $
       withSocketPair $ \(ours, _) ->
-        runWith testParams{commandTimeout = 0.001} ours $ \conn -> do
+        runWith testParams{commandTimeout = 0.005} ours $ \conn -> do
           forM_ [1 .. 120 :: Int] $ \_ -> try @CommandError (sendCommand conn askLevel)
           numbers <- Map.keys <$> readTVarIO conn.state.waiting
           numbers `shouldBe` [20 .. 119]
@@ -766,8 +766,11 @@ spec = do
           (spy, said) <- capturing
           let params = testParams{heartbeatDelay = 0.05, logger = spy}
               beatsOn lane = length . filter ((== lane) . fst)
-          _ <- timeout 2000000 $ runConnection params sockets $ \_ ->
-            atomically $ readTVar seen >>= \l -> check (beatsOn EventsLane l >= 3 && beatsOn CommandsLane l >= 3)
+          -- three beats on each lane, and every one of them answered
+          _ <- timeout 2000000 $ runConnection params sockets $ \conn -> atomically $ do
+            l <- readTVar seen
+            unanswered <- readTVar conn.state.waiting
+            check (beatsOn EventsLane l >= 3 && beatsOn CommandsLane l >= 3 && Map.null unanswered)
           entries <- said
           [msg | (sev, msg) <- entries, sev >= Info, "HeartBeat" `isInfixOf` msg] `shouldBe` []
           complaints <$> said `shouldReturn` []

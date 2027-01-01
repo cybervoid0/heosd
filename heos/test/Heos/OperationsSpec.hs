@@ -7,7 +7,7 @@ module Heos.OperationsSpec (spec) where
 
 import Control.Concurrent (forkIO, newEmptyMVar, putMVar, takeMVar, threadDelay)
 import Control.Concurrent.Async (async, cancel, wait, withAsync)
-import Control.Monad (void, when, (>=>))
+import Control.Monad (forM_, void, when, (>=>))
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
 import Data.ByteString.Char8 qualified as BC
@@ -340,10 +340,12 @@ spec = describe "Heos.Operations" $ do
       (items, _) <- withLive ignoring (doing showQueue)
       length items `shouldBe` 50
 
-    -- The example of a get_queue reply in the specification has no count.
-    it "showQueue reads a long queue to the end when the device does not say how long it is" $ do
-      (items, _) <- withLive (\line -> withoutCount (longQueue 250 line)) (doing showQueue)
-      length items `shouldBe` 250
+    -- The example of a get_queue reply in the specification has no count, and
+    -- "count=0" means there that the length is not known.
+    it "showQueue reads a long queue to the end when the device does not say how long it is" $
+      forM_ [withoutCount, (`counting` 0)] $ \unsaid -> do
+        (items, _) <- withLive (unsaid . longQueue 250) (doing showQueue)
+        length items `shouldBe` 250
 
     -- Without it, one more part would be asked for, to see that it is empty.
     it "showQueue remembers the count of the first part when a later one has none" $ do

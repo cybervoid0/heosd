@@ -292,8 +292,9 @@ deletePlaylist :: Playlist -> DeviceM ()
 deletePlaylist = call . DeletePlaylist playlistSource . (.cid)
 
 -- | Whether the receiver is on. Throws 'AvrUnavailable' when the
---   control line is not open, 'AvrDisabled' when the parameters leave it
---   out, and 'AvrLineDropped' when it drops before the answer.
+--   control line is not open, 'AvrDisabled' when there is none: the
+--   parameters leave it out, or the address of the player is not known; and
+--   'AvrLineDropped' when it drops before the answer.
 getPower :: DeviceM OnOff
 getPower = onAvr (sendAvrCommand GetPower) >>= maybe (throwIO AvrDisabled) pure
 
