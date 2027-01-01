@@ -42,7 +42,7 @@ module Heos.FakeDevice (
 import Control.Concurrent (newMVar, putMVar)
 import Control.Concurrent.Async (withAsync)
 import Control.Concurrent.STM (atomically, modifyTVar', newTVarIO, readTVar, readTVarIO)
-import Control.Exception (bracket, throwIO)
+import Control.Exception (IOException, bracket, throwIO, try)
 import Control.Monad (forM_, unless, void, when)
 import Control.Monad.IO.Class (liftIO)
 import Control.Retry (constantDelay)
@@ -368,6 +368,8 @@ freePort = bracket (socket AF_INET Stream defaultProtocol) close $ \srv -> do
 bounded :: IO a -> IO a
 bounded io = timeout 5000000 io >>= maybe (fail "timed out after 5 s") pure
 
--- | Hold the socket until the other side hangs up.
+-- | Hold the socket until the other side hangs up. A side that closes with
+--   something still unread hangs up with a reset, and then recv throws
+--   "Connection reset by peer" instead of returning the end of the stream.
 holding :: Socket -> IO ()
-holding sock = void (recv sock 1024)
+holding sock = void (try @IOException (recv sock 1024))
