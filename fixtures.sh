@@ -8,7 +8,7 @@ PID=-1245882071
 
 #mkdir -p "$OUT"
 
-ask () {   # ask <имя файла> <команда> [сколько ждать]
+ask () {   # ask <file name> <command> [seconds to wait]
   { printf 'heos://system/prettify_json_response?enable=off\r\n'; sleep 1
     printf 'heos://%s\r\n' "$2"; sleep "${3:-2}"
   } | nc -c -w 3 "$HOST" "$PORT" | tail -n +2 > "$OUT/$1.txt"

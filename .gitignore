@@ -1,2 +1,4 @@
 dist-newstyle/
 *.log
+# Working notes, kept on this computer only.
+notes/

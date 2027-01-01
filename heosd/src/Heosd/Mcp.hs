@@ -89,8 +89,8 @@ data HeosdTimer = HeosdTimer {thread :: Async (), endsAt :: UTCTime}
 
 data Repeat = All | One | NoRepeat deriving (Show, Eq)
 
-data QueueAction = Jump | Remove | Clear deriving (Show, Eq) -- то, что видит агент
-data QueueEdit = JumpTo Int | RemoveAt [Int] | ClearAll -- то, с чем работает код
+data QueueAction = Jump | Remove | Clear deriving (Show, Eq) -- what the agent sees
+data QueueEdit = JumpTo Int | RemoveAt [Int] | ClearAll -- what the code works with
 queueEdit :: Maybe QueueAction -> Maybe [Int] -> Either Text (Maybe QueueEdit)
 queueEdit mbAction mbNums = case (mbAction, fromMaybe [] mbNums) of
   (Nothing, _) -> Right Nothing
@@ -186,13 +186,13 @@ handleTool :: Logger -> HeosToolSettings -> IO DeviceEnv -> MVar (Maybe HeosdTim
 handleTool logger settings getDevice timerVar _ tool = logging onDevice `catches` failures
  where
   HeosToolSettings{searchResAmount, maxVolume, timerEndsWithClient} = settings
-  -- Единственный вход в DeviceM: устройство берётся заново на каждый вызов.
-  -- Таймер берёт его сам: отменить таймер можно и без связи.
+  -- The only way into DeviceM: the device is taken anew for every call. The
+  -- timer takes it by itself: cancelling a timer needs no connection.
   onDevice = case tool of
     HeosSleep{minutes} -> sleepTimer minutes
     _ -> getDevice >>= \dev -> runApp dev (run tool)
-  -- В лог попадает и неудача getDevice: устройства в этот момент ещё нет,
-  -- поэтому окружением служит сам логгер.
+  -- A failed getDevice is logged too: there is no device at that moment, so
+  -- the logger alone serves as the environment.
   logging act = runReaderT (loggedInfo ("MCP " <> show tool) (liftIO act)) logger
   run :: HeosTool -> DeviceM ToolResult
   run = \case
@@ -535,7 +535,7 @@ mutedNote = \case
 clampVolume :: Int -> Int -> Int
 clampVolume = (max 0 .) . min
 
--- | Строка выдачи поиска: описание и идентификатор для heos_play_found.
+-- | A line of the search results: what it is, and the id for heos_play_found.
 --   "Kid A by Radiohead [10:LIBALBUM-67890]"
 listed :: H.Found -> Text
 listed f = describe f <> " [" <> renderPlayable f.target <> "]"

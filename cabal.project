@@ -1,19 +1,17 @@
 packages: heos
           heosd
 
--- Оба пакета требуют base ^>=4.21.0.0, т.е. GHC 9.12.
--- Глобальный ghcup-компилятор по умолчанию — 9.10.3 (base 4.20),
--- поэтому обычный `cabal build` падал на резолве зависимостей.
--- Пиним компилятор на уровне проекта, чтобы не трогать остальные проекты.
+-- Both packages need base ^>=4.21.0.0, that is GHC 9.12. Named here, so that
+-- `cabal build` works whatever compiler ghcup uses by default.
 with-compiler: ghc-9.12.2
 
--- Версии библиотек берутся такими, какими Hackage был в этот момент. Без
--- этой строки каждая сборка брала бы самые свежие, и бинарник из CI
--- отличался бы от того, что проверен здесь. Чтобы обновить библиотеки:
--- cabal update, новая дата, прогнать тесты.
+-- Libraries are taken as Hackage had them at this moment. Without this line
+-- every build would take the newest ones, and the binary from CI would differ
+-- from the one tested here. To update them: cabal update, a new date, run the
+-- tests.
 index-state: 2026-09-18T00:00:00Z
 
--- Тесты входят в план сборки всегда. Без этой строки решатель считает их
--- пожеланием: берёт QuickCheck 2.19 (его тянет aeson), а hspec с ним не
--- собирается, и тогда тесты молча выпадают из плана.
+-- Tests are always part of the build plan. Without this line the solver
+-- treats them as a wish: it takes QuickCheck 2.19, which aeson brings in,
+-- hspec does not build with it, and the tests silently drop out of the plan.
 tests: True

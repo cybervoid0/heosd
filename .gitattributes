@@ -1,4 +1,3 @@
-# Записи потока — точные байты, включая \r\n.
-# git не должен нормализовать переводы строк, иначе тесты нарезки
-# перестанут проверять то, ради чего заведены.
+# The recorded streams are exact bytes, \r\n included. Git must not change
+# their line endings, or the framing tests stop checking what they are for.
 heos/test/fixtures/streams/** -text

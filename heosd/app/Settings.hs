@@ -71,8 +71,9 @@ serverConfig cfg =
    in defaultHttpConfig
         { httpPort = fromMaybe defaultHttpConfig.httpPort (srv >>= (.port))
         , httpHost = maybe defaultHttpConfig.httpHost T.unpack (srv >>= (.host))
-        , -- Запрос с заголовком Origin (его шлёт браузер) получает 403; без него
-          -- (Claude Code, curl) проходит. Так страница в браузере не достучится до демона.
+        , -- A request with an Origin header, which a browser sends, gets 403. One
+          -- without it, from Claude Code or curl, goes through. So a web page
+          -- cannot reach the daemon.
           httpAllowedOrigins = Just []
         }
 

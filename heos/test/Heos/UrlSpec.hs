@@ -148,8 +148,8 @@ spec = do
 
     -- All three reserved characters in one string, spelled out as a named
     -- example. The property below covers this shape on every run (about half
-    -- the generated cases contain all three), but the worked example is the
-    -- one quoted in docs/ROADMAP.md, so it earns a test of its own.
+    -- the generated cases contain all three), but a worked example is
+    -- easier to read.
     it "round-trips a value using all three reserved characters at once" $ do
       renderValue "a&b=c%d" `shouldBe` "a%26b%3Dc%25d"
       decodeValue (renderValue "a&b=c%d") `shouldBe` "a&b=c%d"
