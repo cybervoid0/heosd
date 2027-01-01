@@ -8,6 +8,7 @@ on:
     paths-ignore: ["**.md"]
   pull_request:
   workflow_dispatch:
+  workflow_call: # publish.yml builds with this very file
 
 permissions:
   contents: read

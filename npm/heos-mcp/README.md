@@ -76,5 +76,7 @@ program has taken that port: set a different one in the config, as above.
 ## About
 
 Written in Haskell; the source is at
-[github.com/cybervoid0/heosd](https://github.com/cybervoid0/heosd). Unofficial:
+[github.com/cybervoid0/heosd](https://github.com/cybervoid0/heosd). Since 0.1.1
+GitHub builds the binaries from that source and publishes them itself; npm shows
+the commit each version comes from. Unofficial:
 HEOS, Denon and Marantz are trademarks of their owners.
