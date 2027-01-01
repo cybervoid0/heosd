@@ -18,6 +18,18 @@ can turn it on, pick a source, set the volume and play music.
 - **MCP server**: a small set of tools an agent can call without knowing
   anything about HEOS.
 
+## Install
+
+All it takes is Node 18 or newer. In Claude Code:
+
+```sh
+claude mcp add heos -- npx -y heos-mcp
+```
+
+[heos-mcp](https://www.npmjs.com/package/heos-mcp) brings a ready binary for
+macOS (Apple silicon) and Linux (x64, arm64). Other clients and the settings
+are in [its README](npm/heos-mcp/README.md). To build heosd yourself, read on.
+
 ## Layout
 
 - [heos/](heos/): the library that speaks to the device. It knows nothing
