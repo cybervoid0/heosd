@@ -27,8 +27,8 @@ claude mcp add heos -- npx -y heos-mcp
 ```
 
 [heos-mcp](https://www.npmjs.com/package/heos-mcp) brings a ready binary for
-macOS (Apple silicon), Linux (x64, arm64) and Windows (x64). Other clients and
-the settings are in [its README](npm/heos-mcp/README.md). To build heosd yourself, read on.
+macOS (Apple silicon), Linux (x64, arm64) and Windows. Other clients and the
+settings are in [its README](npm/heos-mcp/README.md). To build heosd yourself, read on.
 
 ## Layout
 
