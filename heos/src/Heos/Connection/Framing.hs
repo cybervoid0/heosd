@@ -22,8 +22,8 @@ import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
 import Data.Void (Void)
 import Heos.Error (ConnectionError (ConnectionLost, LineTooLong))
+import Heos.Socket (recv)
 import Network.Socket (Socket)
-import Network.Socket.ByteString (recv)
 import UnliftIO (MonadIO (liftIO), throwIO)
 
 -- | Split bytes into the complete lines and the unfinished rest. Takes

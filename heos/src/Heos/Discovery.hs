@@ -28,6 +28,7 @@ import Data.List (partition)
 import Data.List.NonEmpty (NonEmpty (..), nonEmpty, nub)
 import Data.Maybe (mapMaybe)
 import Heos.Error (DiscoveryError (..))
+import Heos.Socket (recvFrom)
 import Network.Socket (
   Family (AF_INET),
   HostAddress,
@@ -39,7 +40,7 @@ import Network.Socket (
   socket,
   tupleToHostAddress,
  )
-import Network.Socket.ByteString (recvFrom, sendAllTo)
+import Network.Socket.ByteString (sendAllTo)
 import System.Timeout (timeout)
 
 -- | The addresses of the HEOS devices found, or why there are none.

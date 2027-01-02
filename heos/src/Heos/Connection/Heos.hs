@@ -68,11 +68,11 @@ import Heos.Envelope.Heos (
 import Heos.Error (CommandError (..), ConnectionError (..))
 import Heos.Lock (oneAtATime)
 import Heos.Logger (Severity (..), logMsg, loggedDebug, loggedInfo)
+import Heos.Socket (connect, sendAll)
 import Heos.Time (toMicros)
 import Heos.Types (Player (..), PlayerId)
 import Heos.Url (UrlParam (UrlKeyValue), decodeQuery, lookupParam)
-import Network.Socket (Family (..), HostAddress, ShutdownCmd (..), SockAddr (..), Socket, SocketType (..), close, connect, defaultProtocol, shutdown, socket)
-import Network.Socket.ByteString (sendAll)
+import Network.Socket (Family (..), HostAddress, ShutdownCmd (..), SockAddr (..), Socket, SocketType (..), close, defaultProtocol, shutdown, socket)
 import Text.Read (readMaybe)
 import UnliftIO qualified as U
 import UnliftIO.Concurrent (threadDelay)

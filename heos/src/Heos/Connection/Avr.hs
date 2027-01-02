@@ -30,9 +30,9 @@ import Heos.Device.Parameters (AvrParams (..))
 import Heos.Envelope.Avr (AvrResponse (..), decodeAvrLine)
 import Heos.Error (AvrError (..), ConnectionError (ConnectionLost))
 import Heos.Logger (Severity (..), logMsg, loggedDebug, timed)
+import Heos.Socket (connect, sendAll)
 import Heos.Time (toMicros)
 import Network.Socket qualified as S
-import Network.Socket.ByteString qualified as BS
 import System.Timeout qualified as TO
 import UnliftIO qualified as U
 import UnliftIO.Concurrent qualified as CCU
@@ -92,7 +92,7 @@ withAvrSocket params sockAddr act =
   U.bracket (U.tryIO . U.liftIO $ S.socket S.AF_INET S.Stream S.defaultProtocol) (mapM_ (U.liftIO . S.close)) $ \case
     Left e -> act (Left e)
     Right sock -> do
-      connected <- U.tryIO . U.liftIO $ TO.timeout (toMicros params.requestTimeout) (S.connect sock sockAddr)
+      connected <- U.tryIO . U.liftIO $ TO.timeout (toMicros params.requestTimeout) (connect sock sockAddr)
       act $ case connected of
         Left e -> Left e
         Right Nothing -> Left (userError "no answer in time")
@@ -121,7 +121,7 @@ sendAvrCommand cmd = do
     (mbSock, incoming) <- U.atomically $ (,) <$> STM.readTVar line <*> STM.dupTChan answers
     sock <- maybe (U.throwIO AvrUnavailable) pure mbSock
     loggedDebug ("AVR " <> show cmd) $ do
-      U.handleIO (const $ U.throwIO AvrLineDropped) . U.liftIO $ BS.sendAll sock (renderAvrCommand cmd)
+      U.handleIO (const $ U.throwIO AvrLineDropped) . U.liftIO $ sendAll sock (renderAvrCommand cmd)
       U.timeout (toMicros params.requestTimeout) (awaitAnswer incoming) >>= maybe (U.throwIO AvrNoReply) pure
  where
   awaitAnswer incoming =
