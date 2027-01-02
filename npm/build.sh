@@ -27,7 +27,8 @@ console.log(JSON.stringify({
   homepage: "https://github.com/cybervoid0/heosd",
   repository: { type: "git", url: "git+https://github.com/cybervoid0/heosd.git" },
   os: [os],
-  cpu: [cpu],
+  // Windows on ARM runs programs for x64 as well.
+  cpu: os === "win32" ? [cpu, "arm64"] : [cpu],
   ...(os === "linux" ? { libc: ["glibc"] } : {}),
   files: [os === "win32" ? "heosd.exe" : "heosd"],
 }, null, 2));

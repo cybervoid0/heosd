@@ -7,7 +7,8 @@ import { spawn } from "node:child_process";
 import { createRequire } from "node:module";
 
 const onWindows = process.platform === "win32";
-const target = `${process.platform}-${process.arch}`;
+// Windows on ARM runs programs for x64 as well, so there is one binary for both.
+const target = onWindows && process.arch === "arm64" ? "win32-x64" : `${process.platform}-${process.arch}`;
 
 const fail = (why) => {
   console.error(`heos-mcp: ${why}`);
