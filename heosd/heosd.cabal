@@ -57,8 +57,11 @@ library
     hs-source-dirs:   src
     exposed-modules:  Heosd.Config
                       Heosd.Mcp
+                      Heosd.Service
     build-depends:    heos
                     , text
+                    , directory
+                    , filepath
                     , mtl
                     , mcp-server ^>=0.2.0.2
                     , time
@@ -98,6 +101,7 @@ test-suite heosd-test
     main-is:          Main.hs
     other-modules:    Heosd.McpSpec
                       Heosd.ConfigSpec
+                      Heosd.ServiceSpec
                       Heos.FakeDevice
                       Heos.FakeAmp
     -- Like the program itself: what goes wrong between threads should show.

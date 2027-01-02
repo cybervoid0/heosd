@@ -15,6 +15,7 @@ import Data.Char (isDigit)
 import Data.IORef (atomicModifyIORef', newIORef, readIORef)
 import Data.Map qualified as Map
 import Data.Text qualified as T
+import Data.Text.Encoding (encodeUtf8)
 import GHC.Clock (getMonotonicTime)
 import Heos.Error (AvrError (..), CommandError (..))
 import Heos.FakeDevice (catalogueReplies, commandPath, commandQuery, doing, dropSeq, emptySearch, eventLine, failReply, fixture, ourFixture, replyTo, scripted, sent, withCatalogue, withFakeDeviceAfter, withLive, withLiveState)
@@ -97,9 +98,25 @@ spec = describe "Heos.Operations" $ do
       (_, cmds) <- withLive replyTo (doing (next >> prev))
       map fst (sent cmds) `shouldBe` ["player/play_next", "player/play_previous"]
 
-    it "queueLast of a track sends sid, cid, mid and the mode" $ do
-      (_, cmds) <- withLive replyTo (doing (queueLast [PlayTrack (SourceId 10) (ContainerId "SEARCHED_TRACKS-x") (MediaId "5")]))
-      sent cmds `shouldBe` [("browse/add_to_queue", "pid=1&sid=10&cid=SEARCHED_TRACKS-x&mid=5&aid=3")]
+    -- Tried live on Tidal, Qobuz and Deezer: the track is found without its
+    -- album.
+    it "queueLast of a track sends sid, mid and the mode" $ do
+      (_, cmds) <- withLive replyTo (doing (queueLast [PlayTrack (SourceId 10) (MediaId "5")]))
+      sent cmds `shouldBe` [("browse/add_to_queue", "pid=1&sid=10&mid=5&aid=3")]
+
+    -- The container with the tracks is called differently on each service.
+    it "an artist is played as the container of their tracks, on any service" $
+      forM_ [(10, "LIBARTIST-64518", "tidal_artist.json", "LIBARTIST-Tracks-64518"), (5, "Artists-399", "deezer_artist.json", "Artists-Top Tracks-399"), (30, "43840-TYPE-artist", "qobuz_artist.json", "43840-TYPE-artist_tracks")] $ \(sid, artist, file, tracks) -> do
+        inside <- fixture file
+        (_, cmds) <- withLive (scripted [("browse/browse", inside)]) (doing (queueLast [PlayArtist (SourceId sid) (ContainerId artist)]))
+        let on = "sid=" <> BC.pack (show sid) <> "&cid="
+        sent cmds `shouldBe` [("browse/browse", on <> encodeUtf8 artist), ("browse/add_to_queue", "pid=1&" <> on <> tracks <> "&aid=3")]
+
+    it "an artist without tracks is NoTracks, and the queue is left alone" $ do
+      let bare = "{\"heos\": {\"command\": \"browse/browse\", \"result\": \"success\", \"message\": \"\"}, \"payload\": []}\r\n"
+      (_, cmds) <- withLive (scripted [("browse/browse", bare)]) $ \d ->
+        doing (playAll [PlayArtist (SourceId 10) (ContainerId "LIBARTIST-1")]) d `shouldThrow` (== NoTracks)
+      map fst (sent cmds) `shouldBe` ["browse/browse"]
 
     it "queueLast of a container sends sid and cid, no mid" $ do
       (_, cmds) <- withLive replyTo (doing (queueLast [PlayContainer (SourceId 10) (ContainerId "77")]))
@@ -471,62 +488,83 @@ spec = describe "Heos.Operations" $ do
     -- A reply the handler cannot make sense of is Unreadable, not a
     -- silent default: here the device answered the search without results.
     it "a reply without payload where one is expected is Unreadable" $
-      withLive replyTo (doing (search TrackKind "x")) `shouldThrow` isUnreadable
+      withLive replyTo (doing (search (SourceId 10) TrackKind "x")) `shouldThrow` isUnreadable
+
+  describe "getServices" $ do
+    -- TuneIn and Amazon are on the device too, and not here. In the recorded
+    -- catalogue only Tidal says how it can be searched.
+    it "lists the services that can be searched, and asks nothing" $ do
+      (found, cmds) <- withLive replyTo (doing getServices)
+      map (.name) found `shouldBe` ["Tidal"]
+      cmds `shouldBe` []
+
+    -- What broke live: the link came back while the device's online services
+    -- were still starting, and the catalogue had the five local sources only.
+    it "asks the device again when it knows of none" $ do
+      replies <- fixture "search_criteria.json" >>= catalogueReplies
+      let offline c = c{sources = [s | s <- c.sources, s.sourceType /= "music_service"]}
+      (found, _) <- withLive (scripted replies) (withCatalogue offline >=> doing getServices)
+      map (.name) found `shouldContain` ["Tidal"]
+
+  describe "isSignedIn" $ do
+    let asking reply = withLive (scripted [("browse/search", reply)]) (doing (isSignedIn (SourceId 10)))
+
+    it "is so when the service answers a small search" $ do
+      results <- fixture "search_ok_computer.json"
+      (signedIn, cmds) <- asking results
+      signedIn `shouldBe` True
+      sent cmds `shouldBe` [("browse/search", "sid=10&search=a&scid=3&range=0,0")]
+
+    it "is not so when the service knows no account" $
+      fst <$> asking (failReply "browse/search" "eid=12&text=System error&syserrno=-1061") `shouldReturn` False
+
+    it "other trouble of the service does not mean that nobody is signed in" $
+      fst <$> asking (failReply "browse/search" "eid=12&text=System error&syserrno=-9") `shouldReturn` True
 
   describe "search" $ do
-    -- Where a search can go is known since start-up: in the recorded
-    -- catalogue only Tidal is available, signed in and lists the criteria
-    -- (TuneIn listed none). Each kind gets Tidal's own number for it: 3 for
-    -- tracks, 6 for playlists. Nothing is asked on the way. A found song is
-    -- played out of its album container (LIBALBUM-<album_id> on Tidal): the
-    -- SEARCHED_TRACKS- container the spec describes the MODEL 60n rejects.
-    it "searches the source that can, and returns playable tracks" $ do
+    -- Each kind gets the service's own number for it: on Tidal 3 for tracks,
+    -- 6 for playlists. Nothing is asked on the way.
+    it "searches the service and returns playable tracks" $ do
       results <- fixture "search_ok_computer.json"
-      (found, cmds) <- withLive (scripted [("browse/search", results)]) (doing (search TrackKind "Ok Computer"))
+      (found, cmds) <- withLive (scripted [("browse/search", results)]) (doing (search (SourceId 10) TrackKind "Ok Computer"))
       sent cmds `shouldBe` [("browse/search", "sid=10&search=Ok Computer&scid=3")]
       length found `shouldBe` 50
-      map (.target) found
-        `shouldSatisfy` all (\case PlayTrack (SourceId 10) (ContainerId cid) _ -> "LIBALBUM-" `T.isPrefixOf` cid; _ -> False)
+      map (.target) found `shouldSatisfy` all (\case PlayTrack (SourceId 10) _ -> True; _ -> False)
 
-    it "each kind goes out with the source's own number for it" $ do
+    it "each kind goes out with the service's own number for it" $ do
       results <- fixture "search_ok_computer.json"
-      (_, cmds) <- withLive (scripted [("browse/search", results)]) (doing (search PlaylistKind "chill"))
+      (_, cmds) <- withLive (scripted [("browse/search", results)]) (doing (search (SourceId 10) PlaylistKind "chill"))
       map snd (sent cmds) `shouldBe` ["sid=10&search=chill&scid=6"]
 
-    -- The device says once more that none of its sources can be searched.
-    it "throws NowhereToSearch when no source can search, and does not search" $ do
+    -- The device says 'available: false' of a service somebody has just
+    -- signed in to. Seen live: it searched Qobuz all the same.
+    it "does not ask whether the device thinks the service is available" $ do
+      results <- fixture "search_ok_computer.json"
+      let behind c = c{sources = [s{available = False, serviceUsername = Nothing} | s <- c.sources]}
+      (found, _) <- withLive (scripted [("browse/search", results)]) (withCatalogue behind >=> doing (search (SourceId 10) TrackKind "x"))
+      length found `shouldBe` 50
+
+    it "throws NotSignedIn when nobody is signed in to the service" $
+      withLive (scripted [("browse/search", failReply "browse/search" "eid=12&text=System error&syserrno=-1061")]) (doing (search (SourceId 10) TrackKind "x"))
+        `shouldThrow` (== NotSignedIn)
+
+    -- The device says once more that it cannot be searched.
+    it "throws NotSearchable when the source cannot be searched, and does not search" $ do
       replies <- catalogueReplies "{\"heos\": {\"command\": \"browse/get_search_criteria\", \"result\": \"success\", \"message\": \"\"}, \"payload\": []}\r\n"
       (_, cmds) <- withLive (scripted replies) $ \d ->
-        (withCatalogue (\c -> c{criteria = Map.empty}) d >>= doing (search TrackKind "x")) `shouldThrow` (== NowhereToSearch)
+        (withCatalogue (\c -> c{criteria = Map.empty}) d >>= doing (search (SourceId 10) TrackKind "x")) `shouldThrow` (== NotSearchable)
       map fst (sent cmds) `shouldNotContain` ["browse/search"]
 
-    -- What broke live: the link came back while the device's online
-    -- services were still starting, the catalogue had the five local
-    -- sources only, and the search kept saying "nothing can search" after
-    -- Tidal was back. Now the device is asked again, once.
-    it "asks the device again when no source can search" $ do
+    -- The device was too busy at the start to say how Tidal is searched. Now
+    -- it is asked again, once.
+    it "asks the device again when it does not know how to search" $ do
       results <- fixture "search_ok_computer.json"
       replies <- fixture "search_criteria.json" >>= catalogueReplies
-      let offline c = c{sources = [s | s <- c.sources, s.sid /= SourceId 10]}
       (found, cmds) <- withLive (scripted (("browse/search", results) : replies)) $ \d -> do
-        _ <- withCatalogue offline d >>= doing (search TrackKind "x")
-        doing (search TrackKind "x") d
+        _ <- withCatalogue (\c -> c{criteria = Map.empty}) d >>= doing (search (SourceId 10) TrackKind "x")
+        doing (search (SourceId 10) TrackKind "x") d
       length found `shouldBe` 50
       length (filter ((== "browse/get_music_sources") . fst) (sent cmds)) `shouldBe` 1
-
-    -- The user signs out of Tidal and in to Qobuz. The catalogue changes
-    -- while the device lives, so it is read on every call.
-    it "follows a catalogue changed after start-up" $ do
-      results <- fixture "search_ok_computer.json"
-      let moved s
-            | s.sid == SourceId 10 = s{serviceUsername = Nothing}
-            | s.sid == SourceId 30 = s{available = True, serviceUsername = Just "listener@example.com"}
-            | otherwise = s
-          toQobuz c = c{sources = map moved c.sources, criteria = Map.mapKeys (\k -> if k == SourceId 10 then SourceId 30 else k) c.criteria}
-      (_, cmds) <- withLive (scripted [("browse/search", results)]) $ \d -> do
-        _ <- doing (search TrackKind "x") d
-        withCatalogue toQobuz d >>= doing (search TrackKind "x")
-      map snd (sent cmds) `shouldBe` ["sid=10&search=x&scid=3", "sid=30&search=x&scid=3"]
 
   describe "radio" $ do
     let groove = MediaId "s138946"

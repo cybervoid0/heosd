@@ -239,6 +239,15 @@ spec = do
     it "with an empty message is still a refusal" $
       findError "" `shouldBe` Refused Nothing Nothing
 
+    -- What a MODEL 60n says of SoundCloud when nobody is signed in to it.
+    it "trouble with the account of a service is NotSignedIn" $
+      map findError ["eid=12&text=System error&syserrno=-1061", "eid=12&text=System error&syserrno=-1232", "eid=8&text=User not logged in"]
+        `shouldBe` replicate 3 NotSignedIn
+
+    it "any other system error is a refusal" $
+      map findError ["eid=12&text=System error&syserrno=-9", "eid=12&text=System error"]
+        `shouldBe` replicate 2 (Refused (Just 12) (Just "System error"))
+
   describe "the recorded replies" $ do
     let dir = "test/fixtures/responses"
         expected = \case

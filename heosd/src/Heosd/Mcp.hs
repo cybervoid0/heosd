@@ -46,6 +46,7 @@ import Heos.Error (AvrError (..), CommandError (..), ConnectionError (..))
 import Heos.Logger (Logger (logAt), Severity (Debug, Warn), loggedInfo, timed)
 import Heos.Operations
 import Heos.Types qualified as H
+import Heosd.Service (DefaultService, searchOn, servicesText, setDefault)
 import MCP.Server (ClientContext, Content (..), McpServerInfo (..), ToolResult, toolError, toolResult)
 import Text.Read (readMaybe)
 import UnliftIO (MVar, async, cancel, catch, catchAny, displayException, modifyMVar_, poll)
@@ -56,10 +57,11 @@ import UnliftIO (MVar, async, cancel, catch, catchAny, displayException, modifyM
 data HeosTool
   = HeosStatus
   | HeosQueue {change :: Maybe QueueAction, numbers :: Maybe [Int]}
-  | HeosPlayMusic {query :: Text, kind :: Maybe Kind, mode :: Maybe Mode}
+  | HeosPlayMusic {query :: Text, kind :: Maybe Kind, service :: Maybe Text, mode :: Maybe Mode}
   | HeosPlayRadio {stationId :: Text}
   | HeosPlayFound {ids :: [Text], mode :: Maybe Mode}
-  | HeosSearch {query :: Text, kind :: Maybe Kind}
+  | HeosSearch {query :: Text, kind :: Maybe Kind, service :: Maybe Text}
+  | HeosServices {makeDefault :: Maybe Text}
   | HeosSearchRadio {query :: Text}
   | HeosTransport {action :: Transport}
   | HeosVolume {level :: Maybe Int, delta :: Maybe Int, muted :: Maybe Bool}
@@ -135,7 +137,8 @@ serverInfo =
     , serverInstructions =
         "Plays music at home on a HEOS device. To play something, call heos_play_music \
         \with what the user asked for. When the user wants to choose, or the best match was the wrong one, \
-        \call heos_search, then heos_play_found with the ids of the lines chosen. For radio, call \
+        \call heos_search, then heos_play_found with the ids of the lines chosen. When the user names a \
+        \music service, such as Tidal or Qobuz, pass it as service; heos_services lists them and sets the default one. For radio, call \
         \heos_search_radio, then heos_play_radio with the id of the station. The play tools wait until \
         \the device says that the music plays, so their answer needs no checking. heos_status \
         \tells what is playing and how loud, heos_queue what comes next. Volume is 0 to 100: change it in small steps unless the \
@@ -153,6 +156,7 @@ descriptions =
   , ("HeosPlayMusic", "Find music and play it in one call; the best match is used. Prefer this to heos_search when the user just wants to hear something. With replace it answers only when the device says that the music plays, which takes up to 15 seconds if it was off: after \"Playing\" there is no need to check heos_status. The answer says how long it took. \"Queued, but playback has not started\" means it did not start in 25 seconds: tell the user, do not repeat the call.")
   , ("HeosPlayFound", "Play exactly what heos_search listed, by the ids at the ends of its lines. Searches nothing. Several ids, such as two albums, play one after another in the order given. With replace it answers only when the device says that the music plays, the same as heos_play_music, and names the track that began.")
   , ("HeosSearch", "Only find music, without playing it: up to 30 matches, one per line. Each line ends with its id in brackets; give that id to heos_play_found to play that very match. For when the user wants to choose.")
+  , ("HeosServices", "The music services this device can search, one per line: whether somebody is signed in, and which one is the default. With makeDefault, makes one the default instead, until it is changed again: for when the user says which service to use from now on. Takes a few seconds: each service is asked.")
   , ("HeosSearchRadio", "Find live radio stations by name or genre, without playing them: up to 30, one per line. Each line ends with the station's id in brackets; give that id to heos_play_radio. The best match usually comes first. For a name nobody has, the list may still hold stations that do not fit: check the name before playing.")
   , ("HeosPlayRadio", "Play one radio station, by its id from heos_search_radio. It plays right away in place of the current music; a station cannot be put in the queue. Answers only when the device says that the station plays, about 7 seconds: after \"Playing.\" there is no need to check heos_status. After that heos_status tells the station and the song on air.")
   , ("HeosTransport", "Resume, pause, skip to the next track or go back to the previous one. play answers only when the device says that the music plays, which takes several seconds if it was asleep: after \"Playing.\" there is no need to check heos_status.")
@@ -162,9 +166,11 @@ descriptions =
   , ("HeosPlayMode", "Set repeat and shuffle for the queue. Give only what the user asked to change: what is left out stays as it is. Answers with both as they are now. With no arguments, changes nothing and tells the current mode.")
   , ("HeosPlaylists", "The playlists saved on the device itself, one per line, each with its id in brackets; give that id to heos_play_found to play it. With no arguments, only lists them. With edit, saves the current queue as a playlist or deletes one. A deleted playlist cannot be brought back: delete only when the user asked for exactly that. Playlists of the music service are not here: find those with heos_search.")
   , ("query", "What to look for, in the user's words: an artist, album, song or playlist name; for radio, a station name or a genre such as jazz")
-  , ("ids", "Ids from heos_search or heos_playlists: the text inside the last brackets of a line, without the brackets, such as 10:LIBALBUM-58990510. In the order they should play")
+  , ("ids", "Ids from heos_search or heos_playlists: the text inside the last brackets of a line, without the brackets, such as 10:container:LIBALBUM-58990510. In the order they should play")
   , ("stationId", "The station's id: the text inside the last brackets of a line from heos_search_radio, without the brackets, such as s138946")
   , ("kind", "What the query names. Default: track. With artist, playing means their most popular tracks")
+  , ("service", "The music service to search, such as Tidal, Qobuz or Deezer. Only when the user names one: left out, the default one is searched")
+  , ("makeDefault", "The name of the service to search from now on, such as Qobuz. Leave out to just see the services")
   , ("mode", "replace clears the queue and plays at once (default); play_next plays after the current track; append adds to the end of the queue")
   , ("change", "jump plays the track with that number; remove takes it out of the queue; clear empties the queue. Leave out to just see the queue")
   , ("numbers", "Track numbers as heos_queue shows them. jump takes one, such as [4]. remove takes one or several: give them all in one call, such as [6, 7], because after a remove the numbers shift")
@@ -182,8 +188,8 @@ descriptions =
 
 -- | Run one tool call. The device is asked for on every call: between two
 --   calls the link may have dropped and come back as a new device.
-handleTool :: Logger -> HeosToolSettings -> IO DeviceEnv -> MVar (Maybe HeosdTimer) -> ClientContext -> HeosTool -> IO ToolResult
-handleTool logger settings getDevice timerVar _ tool = logging onDevice `catches` failures
+handleTool :: Logger -> HeosToolSettings -> DefaultService -> IO DeviceEnv -> MVar (Maybe HeosdTimer) -> ClientContext -> HeosTool -> IO ToolResult
+handleTool logger settings defaultService getDevice timerVar _ tool = logging onDevice `catches` failures
  where
   HeosToolSettings{searchResAmount, maxVolume, timerEndsWithClient} = settings
   -- The only way into DeviceM: the device is taken anew for every call. The
@@ -220,10 +226,11 @@ handleTool logger settings getDevice timerVar _ tool = logging onDevice `catches
       Right (Just (JumpTo n)) -> jumpToItem n >> pure (done ("Jumped to track " <> T.show n <> "."))
       Right (Just (RemoveAt ns)) -> queueRemoveAt ns >> pure (done ("Removed " <> T.show (length ns) <> " track(s) from queue."))
       Right (Just ClearAll) -> clearQueue >> pure (done "Queue is now empty.")
-    HeosPlayMusic{query, kind, mode} ->
-      search (searchKind kind) query >>= \case
-        [] -> pure . toolError $ nothingFound query
-        best : _ -> done <$> start (fromMaybe Replace mode) [best.target] (pure (describe best))
+    HeosPlayMusic{query, kind, service, mode} ->
+      searchOn defaultService service (searchKind kind) query >>= \case
+        Left problem -> pure $ toolError problem
+        Right (place, []) -> pure . toolError $ nothingFound place query
+        Right (_, best : _) -> done <$> start (fromMaybe Replace mode) [best.target] (pure (describe best))
     HeosPlayRadio{stationId} -> done . bool "Sent, but the station has not started." "Playing." <$> playStation (H.MediaId stationId)
     HeosPlayFound{ids, mode} ->
       let placing = fromMaybe Replace mode
@@ -238,10 +245,14 @@ handleTool logger settings getDevice timerVar _ tool = logging onDevice `catches
                   playing = askNowPlaying `catch` \(_ :: CommandError) -> pure Nothing
                   nowOr fallback = maybe fallback (\t -> trackLine t.song t.artist t.album) <$> playing
               done <$> start placing ps (if placing == Replace then nowOr count else pure count)
-    HeosSearch{query, kind} ->
-      search (searchKind kind) query >>= \case
-        [] -> pure . done $ nothingFound query
-        found -> pure . done . T.intercalate "\n" . map listed . take searchResAmount $ found
+    HeosSearch{query, kind, service} ->
+      searchOn defaultService service (searchKind kind) query >>= \case
+        Left problem -> pure $ toolError problem
+        Right (place, []) -> pure . done $ nothingFound place query
+        Right (_, found) -> pure . done . T.intercalate "\n" . map listed . take searchResAmount $ found
+    HeosServices{makeDefault} -> case makeDefault of
+      Nothing -> done <$> servicesText defaultService
+      Just name -> either toolError done <$> setDefault defaultService name
     HeosSearchRadio{query} ->
       searchStations query >>= \case
         [] -> pure . done $ "No radio stations found for \"" <> query <> "\". Try other words."
@@ -446,7 +457,9 @@ failures =
       NoReply -> failed $ "The player did not answer in time. " <> lookFirst
       Refused _ text -> failed $ "The player refused: " <> fromMaybe "no reason given" text <> "."
       Unreadable what -> failed $ "The player answered with something heosd could not read: " <> what
-      NowhereToSearch -> failed "No signed-in music service on the player can search for that."
+      NotSignedIn -> failed "The device says that nobody is signed in: to the music service, or to the HEOS account. The user signs in in the HEOS app on the phone."
+      NotSearchable -> failed "That cannot be searched on this device."
+      NoTracks -> failed "The music service lists no tracks of this artist. Search for an album or a track instead."
   , Handler $ \case
       AvrNoReply -> failed "The device did not answer over telnet. It may still be switching on or off, which takes about 15 seconds: wait and try again. If it keeps happening, it may be off the network."
       AvrUnavailable -> failed "heosd has no telnet line to the device right now, so nothing was sent. It keeps trying to open one: try again in 10 seconds. If that does not help, network control may be switched off in the device's settings."
@@ -464,8 +477,8 @@ failures =
 done :: Text -> ToolResult
 done text = toolResult [ContentText text]
 
-nothingFound :: Text -> Text
-nothingFound q = "Nothing found for \"" <> q <> "\". Try other words or another kind."
+nothingFound :: H.MusicSource -> Text -> Text
+nothingFound place q = "Nothing found on " <> place.name <> " for \"" <> q <> "\". Try other words or another kind."
 
 -- | "Song by Artist, from Album", leaving out what is missing, and the
 --   album when it is the found thing itself.
@@ -536,23 +549,31 @@ clampVolume :: Int -> Int -> Int
 clampVolume = (max 0 .) . min
 
 -- | A line of the search results: what it is, and the id for heos_play_found.
---   "Kid A by Radiohead [10:LIBALBUM-67890]"
+--   "Kid A by Radiohead [10:container:LIBALBUM-67890]"
 listed :: H.Found -> Text
 listed f = describe f <> " [" <> renderPlayable f.target <> "]"
 
+-- | The id of something playable: the number of its service, what it is, and
+--   its address there. The address goes last, as every service writes it in
+--   its own way, colons and all: "10:track:58990516",
+--   "30:artist:43840-TYPE-artist".
 renderPlayable :: H.Playable -> Text
-renderPlayable =
-  T.intercalate ":" . \case
-    H.PlayTrack (H.SourceId sid) (H.ContainerId cid) (H.MediaId mid) -> [T.show sid, cid, mid]
-    H.PlayContainer (H.SourceId sid) (H.ContainerId cid) -> [T.show sid, cid]
+renderPlayable = \case
+  H.PlayTrack sid (H.MediaId mid) -> written sid "track" mid
+  H.PlayContainer sid (H.ContainerId cid) -> written sid "container" cid
+  H.PlayArtist sid (H.ContainerId cid) -> written sid "artist" cid
+ where
+  written (H.SourceId sid) what address = T.intercalate ":" [T.show sid, what, address]
 
 decodePlayable :: Text -> Maybe H.Playable
-decodePlayable t = case T.splitOn ":" t of
-  parts | any T.null parts -> Nothing
-  [s, c]
-    | Just sid <- toMbInt s -> Just $ H.PlayContainer (H.SourceId sid) (H.ContainerId c)
-  [s, c, m]
-    | Just sid <- toMbInt s -> Just $ H.PlayTrack (H.SourceId sid) (H.ContainerId c) (H.MediaId m)
+decodePlayable text = case T.splitOn ":" text of
+  number : what : rest
+    | address <- T.intercalate ":" rest
+    , not (T.null address)
+    , Just sid <- H.SourceId <$> readMaybe (T.unpack number) ->
+        case what of
+          "track" -> Just $ H.PlayTrack sid (H.MediaId address)
+          "container" -> Just $ H.PlayContainer sid (H.ContainerId address)
+          "artist" -> Just $ H.PlayArtist sid (H.ContainerId address)
+          _ -> Nothing
   _ -> Nothing
- where
-  toMbInt = readMaybe . T.unpack

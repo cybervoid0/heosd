@@ -14,11 +14,11 @@ import Settings (AppSettings (..))
 data ServeMode = Stdio | Http
 
 serve :: ServeMode -> AppSettings -> IO ()
-serve mode AppSettings{deviceParams, httpConfig, toolSettings} = do
+serve mode AppSettings{deviceParams, httpConfig, toolSettings, defaultService} = do
   timer <- newMVar Nothing
   withSupervised deviceParams $ \getDevice ->
     let settings = toolSettings{timerEndsWithClient = case mode of Stdio -> True; Http -> False}
-        handle = handleTool deviceParams.heos.logger settings getDevice timer
+        handle = handleTool deviceParams.heos.logger settings defaultService getDevice timer
         handlers = noHandlers{tools = Just $(deriveToolHandlerWithDescription ''HeosTool 'handle descriptions)}
      in case mode of
           Stdio -> runMcpServerStdio serverInfo handlers

@@ -56,17 +56,36 @@ System Settings → Privacy & Security → Local Network.
 If a firewall keeps the answers out and the player is not found, set its
 `address` in the settings below.
 
-A music service is used through the account you are signed in to in the HEOS
-app. Tested with Tidal, and with TuneIn for radio. In another service the agent
-may find music that it then cannot play: if so, please tell.
-
 Works on macOS 13 or newer (Apple silicon), Linux (x64, arm64), Windows 11 (x64,
 arm64). Linux needs glibc 2.35 or newer: Ubuntu 22.04, Debian 12, Raspberry Pi OS
 Bookworm 64-bit.
 
+## Music services
+
+First sign in to your music service in the HEOS app on the phone. The device
+remembers the account, and the agent searches there. Your password never goes
+through this server.
+
+| Service | |
+| --- | --- |
+| Tidal, Qobuz | work |
+| Deezer | works; its playlists cannot be searched |
+| SoundCloud | works, tracks only |
+| TuneIn radio | works, needs no account |
+| Spotify, Amazon Music | no: HEOS does not let other programs search them |
+
+With one service there is nothing to choose. With several, the agent asks once
+which one is to be the default. Later just say it:
+
+- "find Kind of Blue on Qobuz" searches there this one time
+- "make Deezer the default" changes it from now on
+- "which music services do I have?" lists them
+
+Pause, volume, the sleep timer and the power do not depend on the service.
+
 ## What the agent can do
 
-- find and play artists, albums, tracks and playlists of your music service
+- find and play artists, albums, tracks and playlists of your music services
 - find and play radio stations
 - tell what is playing, show and edit the queue
 - pause, skip, repeat, shuffle

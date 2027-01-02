@@ -1,5 +1,31 @@
 # Revision history for heos
 
+## 0.7.0.0 -- unreleased
+
+The program chooses the music service to search. Before, it was the first one
+the device called available, which might be the wrong one of two, and the device
+may call a service unavailable long after somebody has signed in to it.
+
+New:
+
+* `getServices` lists the music services that can be searched, and
+  `isSignedIn` asks one of them whether somebody is signed in.
+* Search and the queue work with Qobuz, Deezer and SoundCloud, and not only with
+  Tidal. An artist is now played on Tidal, Qobuz and Deezer. Albums and
+  playlists of Qobuz, which the device marks unplayable and takes all the same,
+  are found.
+
+Changed:
+
+* `search` takes the service first: `search service.sid AlbumKind "Kind of Blue"`.
+* `PlayTrack` has no container any more: a track is found by its own id.
+* `PlayArtist` is new in `Playable`. The tracks of an artist are looked up on
+  the device when the artist is played.
+* `AddTrackToQueue` takes `Maybe ContainerId`, and `BrowseContainer` answers with
+  `[SearchResult]`.
+* `CommandError` has `NotSignedIn`, `NotSearchable` and `NoTracks`, and no
+  `NowhereToSearch`.
+
 ## 0.6.1.0 -- 2027-01-02
 
 Nothing changes for programs written for 0.6.0.0.

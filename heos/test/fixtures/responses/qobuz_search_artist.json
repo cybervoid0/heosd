@@ -1,0 +1,33 @@
+{
+  "heos": {
+    "command": "browse/search",
+    "result": "success",
+    "message": "sid=30&search=Radiohead&scid=1&range=0,2&returned=3&count=48"
+  },
+  "payload": [
+    {
+      "container": "yes",
+      "type": "artist",
+      "cid": "43840-TYPE-artist",
+      "playable": "no",
+      "name": "Radiohead",
+      "image_url": "https://static.qobuz.com/images/artists/covers/large/ae3624f67cacebe17549c22a403694da.jpg"
+    },
+    {
+      "container": "yes",
+      "type": "artist",
+      "cid": "16430524-TYPE-artist",
+      "playable": "no",
+      "name": "Radihead",
+      "image_url": ""
+    },
+    {
+      "container": "yes",
+      "type": "artist",
+      "cid": "23467545-TYPE-artist",
+      "playable": "no",
+      "name": "Radiohead -",
+      "image_url": ""
+    }
+  ]
+}

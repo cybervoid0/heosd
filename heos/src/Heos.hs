@@ -15,6 +15,7 @@
 -- run on it with 'runApp'.
 --
 -- > {-# LANGUAGE LambdaCase, OverloadedRecordDot, OverloadedStrings #-}
+-- > import Control.Monad (filterM)
 -- > import Heos
 -- > import System.IO (stderr)
 -- >
@@ -25,9 +26,11 @@
 -- >     device <- getDevice
 -- >     started <- runApp device $ do
 -- >       setVolume 15
--- >       search AlbumKind "Kind of Blue" >>= \case
+-- >       services <- getServices >>= filterM (isSignedIn . (.sid))
+-- >       found <- traverse (\service -> search service.sid AlbumKind "Kind of Blue") (take 1 services)
+-- >       case concat found of
 -- >         [] -> pure False
--- >         found : _ -> playAll [found.target]
+-- >         album : _ -> playAll [album.target]
 -- >     putStrLn $ if started then "Playing" else "Nothing plays"
 --
 -- Failures are thrown as the exceptions of "Heos.Error".

@@ -72,16 +72,23 @@ data CommandError
     Unreadable Text
   | -- | No reply came within 'Heos.Device.commandTimeout'.
     NoReply
-  | -- | No music service that is signed in can search for this kind of
-    --   item. Nothing was searched.
-    NowhereToSearch
+  | -- | Nobody is signed in to the music service, or the sign-in is no
+    --   longer good. People sign in to a service in the HEOS app.
+    NotSignedIn
+  | -- | The source cannot be searched for this kind of item. Nothing was
+    --   searched.
+    NotSearchable
+  | -- | The service has no tracks of this artist to play.
+    NoTracks
   deriving (Show, Eq)
 
 instance Exception CommandError where
   displayException (Refused eid text) = "Heos device refused: " <> maybe "" T.unpack text <> maybe "" ((" eid=" <>) . show) eid
   displayException (Unreadable msg) = "Heos device sent an unreadable reply: " <> T.unpack msg
   displayException NoReply = "Heos device did not answer in time"
-  displayException NowhereToSearch = "No signed-in music service can search for this"
+  displayException NotSignedIn = "Nobody is signed in to this music service"
+  displayException NotSearchable = "This source cannot be searched for this"
+  displayException NoTracks = "There are no tracks of this artist"
 
 -- | Why a command on the receiver's own control line (telnet) failed.
 data AvrError

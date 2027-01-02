@@ -1,0 +1,49 @@
+{
+  "heos": {
+    "command": "browse/browse",
+    "result": "success",
+    "message": "sid=10&cid=LIBARTIST-64518&returned=5&count=5"
+  },
+  "payload": [
+    {
+      "container": "yes",
+      "playable": "yes",
+      "type": "container",
+      "name": "Tracks",
+      "image_url": "",
+      "cid": "LIBARTIST-Tracks-64518"
+    },
+    {
+      "container": "yes",
+      "playable": "no",
+      "type": "container",
+      "name": "Albums",
+      "image_url": "",
+      "cid": "LIBARTIST-Albums-64518"
+    },
+    {
+      "container": "yes",
+      "playable": "no",
+      "type": "container",
+      "name": "EP n Singles",
+      "image_url": "",
+      "cid": "LIBARTIST-EP n Singles-64518"
+    },
+    {
+      "container": "yes",
+      "playable": "no",
+      "type": "container",
+      "name": "Other Albums",
+      "image_url": "",
+      "cid": "LIBARTIST-Other Albums-64518"
+    },
+    {
+      "container": "yes",
+      "playable": "no",
+      "type": "container",
+      "name": "Similar",
+      "image_url": "",
+      "cid": "LIBARTIST-Similar-64518"
+    }
+  ]
+}

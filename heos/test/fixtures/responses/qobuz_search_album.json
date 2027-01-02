@@ -1,0 +1,36 @@
+{
+  "heos": {
+    "command": "browse/search",
+    "result": "success",
+    "message": "sid=30&search=Kind of Blue&scid=2&range=0,2&returned=3&count=939"
+  },
+  "payload": [
+    {
+      "container": "yes",
+      "type": "album",
+      "artist": "Miles Davis",
+      "cid": "5099749522428-TYPE-album",
+      "playable": "no",
+      "name": "Kind Of Blue",
+      "image_url": "https://static.qobuz.com/images/covers/28/24/5099749522428_600.jpg"
+    },
+    {
+      "container": "yes",
+      "type": "album",
+      "artist": "Miles Davis",
+      "cid": "fdasb7heir98a-TYPE-album",
+      "playable": "no",
+      "name": "Kind of Blue",
+      "image_url": "https://static.qobuz.com/images/covers/8a/r9/fdasb7heir98a_600.jpg"
+    },
+    {
+      "container": "yes",
+      "type": "album",
+      "artist": "Miles Davis",
+      "cid": "0888880696069-TYPE-album",
+      "playable": "no",
+      "name": "Kind Of Blue (Legacy Edition)",
+      "image_url": "https://static.qobuz.com/images/covers/69/60/0888880696069_600.jpg"
+    }
+  ]
+}

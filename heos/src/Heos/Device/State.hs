@@ -12,7 +12,8 @@ module Heos.Device.State (
   initialize,
   eventTracker,
   refreshCatalogue,
-  searchable,
+  services,
+  searchBy,
   DeviceState (..),
   Catalogue (..),
   LiveState (..),
@@ -41,7 +42,7 @@ import Heos.Types (
   PlayerId,
   SearchCriteriaId,
   SearchCriterion,
-  SearchKind,
+  SearchKind (TrackKind),
   SourceId,
   Track,
   criterionFor,
@@ -175,14 +176,13 @@ eventTracker chan state =
   skipped :: String -> CommandError -> HeosM ()
   skipped what e = logMsg Warn (what <> ": " <> displayException e)
 
--- | Every source where this kind of item can be searched now, with the
---   criterion to use on each. A source counts when it is available and
---   signed in.
-searchable :: SearchKind -> Catalogue -> [(SourceId, SearchCriteriaId)]
-searchable kind cat =
-  [ (s.sid, scid)
-  | s <- cat.sources
-  , s.available
-  , isJust s.serviceUsername
-  , Just scid <- [Map.lookup s.sid cat.criteria >>= criterionFor kind]
-  ]
+-- | The music services whose music can be searched, signed in or not: Tidal,
+--   but not TuneIn, which has only radio, and not Amazon, which the device
+--   does not let anyone search.
+services :: Catalogue -> [MusicSource]
+services cat = [s | s <- cat.sources, isJust (searchBy s.sid TrackKind cat)]
+
+-- | The source's own number for a search of this kind: an album is 2 on
+--   Tidal and may be 7 elsewhere.
+searchBy :: SourceId -> SearchKind -> Catalogue -> Maybe SearchCriteriaId
+searchBy sid kind cat = Map.lookup sid cat.criteria >>= criterionFor kind

@@ -21,7 +21,7 @@ import Data.Void (Void, absurd)
 import Heos.App (runApp)
 import Heos.Error (CommandError (..))
 import Heos.FakeDevice (answeringWith, commandPath, commandQuery, complaints, connectedAs, dropSeq, eventLine, failReply, fixture, messageReply, numbered, scripted)
-import Heos.Internal (Catalogue (..), DeviceState (..), HeosEnv, HeosEvent, HeosParams (..), HeosSockets (..), LiveState (..), searchable, sendAll)
+import Heos.Internal (Catalogue (..), DeviceState (..), HeosEnv, HeosEvent, HeosParams (..), HeosSockets (..), LiveState (..), searchBy, sendAll, services)
 import Heos.Internal qualified as Device
 import Heos.Internal qualified as Heos
 import Heos.Logger (Severity (..), capturing)
@@ -173,12 +173,12 @@ awaitDevice what state p =
   timeout 1000000 (atomically (readTVar state >>= \s -> check (p s) >> pure s))
     >>= maybe (fail ("the " <> what <> " did not change within a second")) pure
 
--- A catalogue made by hand: sources with the three things 'searchable'
--- looks at, and the criteria the device listed for each.
+-- A catalogue made by hand: the sources, and the criteria the device listed
+-- for each.
 catalogueWith :: [MusicSource] -> [(SourceId, [SearchCriterion])] -> Catalogue
 catalogueWith sources criteria = Catalogue{player = somePlayer, players = [], sources, criteria = Map.fromList criteria, account = Nothing}
 
--- 'searchable' does not look at the player; the catalogue just needs one.
+-- Nobody looks at the player here; the catalogue just needs one.
 somePlayer :: Player
 somePlayer = Player{name = "Amp", pid = PlayerId 1, model = "Amp", version = "1", ip = Just "127.0.0.1", network = Wired, lineout = Nothing, serial = Nothing}
 
@@ -199,39 +199,28 @@ said sev text = any (\(s, msg) -> s == sev && text `isInfixOf` msg)
 
 spec :: Spec
 spec = do
-  -- Stage 31's first step: where can this kind of search go at all. Three
-  -- sieves, all from what the device said at start-up: the source is
-  -- available, someone is signed in, and it lists a criterion of the kind.
-  describe "searchable" $ do
-    let tidal = source "Tidal" 10 True (Just "listener@example.com")
+  describe "services" $ do
+    let named = map (.name) . services
+        tidal = source "Tidal" 10 True (Just "listener@example.com")
+        tunein = source "TuneIn" 3 False Nothing
+        amazon = source "Amazon" 13 False Nothing
 
-    it "lists a source that is available, signed in and searchable by the kind, with its number for the kind" $
-      searchable TrackKind (catalogueWith [tidal] [(SourceId 10, trackAndAlbum)]) `shouldBe` [(SourceId 10, SearchCriteriaId 3)]
-
-    it "leaves out a source that is not available" $
-      searchable TrackKind (catalogueWith [source "Deezer" 5 False (Just "x")] [(SourceId 5, trackAndAlbum)]) `shouldBe` []
-
-    it "leaves out a source nobody is signed in to" $
-      searchable TrackKind (catalogueWith [source "Qobuz" 30 True Nothing] [(SourceId 30, trackAndAlbum)]) `shouldBe` []
-
-    it "leaves out a source without a criterion of that kind" $
-      searchable PlaylistKind (catalogueWith [tidal] [(SourceId 10, trackAndAlbum)]) `shouldBe` []
+    it "lists what can be searched for music, in the device's order" $
+      named (catalogueWith [tunein, source "Deezer" 5 False Nothing, tidal, amazon] [(SourceId 3, [criterion "Station" 4]), (SourceId 5, trackAndAlbum), (SourceId 10, trackAndAlbum), (SourceId 13, [])])
+        `shouldBe` ["Deezer", "Tidal"]
 
     it "leaves out a source the device listed no criteria for" $
-      searchable TrackKind (catalogueWith [tidal] []) `shouldBe` []
+      named (catalogueWith [tidal] []) `shouldBe` []
 
-    it "keeps the device's order when several qualify" $ do
-      let qobuz = source "Qobuz" 30 True (Just "someone")
-          both = [(SourceId 10, trackAndAlbum), (SourceId 30, trackAndAlbum)]
-      map fst (searchable AlbumKind (catalogueWith [qobuz, tidal] both)) `shouldBe` [SourceId 30, SourceId 10]
-
+  describe "searchBy" $ do
     -- The numbers are each source's own: "Album" is 2 on one service and
-    -- may be 7 on another, so the number travels with its source.
-    it "gives each source the number that source listed" $ do
-      let qobuz = source "Qobuz" 30 True (Just "someone")
-          own = [(SourceId 10, trackAndAlbum), (SourceId 30, [criterion "Album" 7])]
-      searchable AlbumKind (catalogueWith [tidal, qobuz] own)
-        `shouldBe` [(SourceId 10, SearchCriteriaId 2), (SourceId 30, SearchCriteriaId 7)]
+    -- may be 7 on another.
+    it "gives the number that this source listed" $ do
+      let own = catalogueWith [] [(SourceId 10, trackAndAlbum), (SourceId 30, [criterion "Album" 7])]
+      map (\sid -> searchBy (SourceId sid) AlbumKind own) [10, 30] `shouldBe` [Just (SearchCriteriaId 2), Just (SearchCriteriaId 7)]
+
+    it "gives nothing when the source cannot be searched for this kind" $
+      searchBy (SourceId 10) PlaylistKind (catalogueWith [] [(SourceId 10, trackAndAlbum)]) `shouldBe` Nothing
 
   describe "initialize" $ do
     -- The order the vendor prescribes: events off first, so the state
@@ -768,7 +757,7 @@ spec = do
       reply <- startUpReplies
       (st, commands) <- withTrackerSeen params reply [bareEvent "sources_changed"] $ \state ->
         awaitCatalogue state ((== 11) . length . (.sources))
-      searchable TrackKind st.catalogue `shouldBe` [(SourceId 10, SearchCriteriaId 3)]
+      searchBy (SourceId 10) TrackKind st.catalogue `shouldBe` Just (SearchCriteriaId 3)
       map (fmap commandPath) commands
         `shouldBe` [(CommandsLane, "system/check_account"), (CommandsLane, "player/get_players"), (CommandsLane, "browse/get_music_sources")]
           <> replicate 11 (CommandsLane, "browse/get_search_criteria")
@@ -828,7 +817,7 @@ spec = do
       (st, commands) <- withTrackerSeen params refusingLater events $ \state ->
         awaitState state ((== 3) . (.volume)) >> readTVarIO state
       length (filter ((== "browse/get_search_criteria") . commandPath . snd) commands) `shouldBe` 22
-      searchable TrackKind st.catalogue `shouldBe` [(SourceId 10, SearchCriteriaId 3)]
+      searchBy (SourceId 10) TrackKind st.catalogue `shouldBe` Just (SearchCriteriaId 3)
 
     it "survives a catalogue re-read the device never answers" $ do
       reply <- startUpReplies

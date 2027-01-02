@@ -1,6 +1,6 @@
 cabal-version:      3.12
 name:               heos
-version:            0.6.1.0
+version:            0.7.0.0
 synopsis:           Control Denon and Marantz devices over the HEOS CLI protocol
 description:
     A client for the HEOS CLI protocol, the network control protocol of

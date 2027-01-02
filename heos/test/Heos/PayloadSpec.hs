@@ -196,12 +196,12 @@ spec = do
     it "finds nothing when the source offers no criteria" $
       criterionFor TrackKind [] `shouldBe` Nothing
 
-  -- From what the device sent to what the scenario can play. A song is
-  -- played out of its album container, LIBALBUM-<album_id> on Tidal: the
-  -- SEARCHED_TRACKS-<query> container of the spec the MODEL 60n rejects
-  -- with "System error", and a bare album_id with "cannot play".
+  -- From what the device sent to what can be played. Every address goes back
+  -- as it came: each service writes them in its own way.
   describe "toFound" $ do
-    it "turns every searched song into a track of its LIBALBUM container" $ do
+    let targets sid file = map (.target) . mapMaybe (toFound (SourceId sid)) <$> (payloadOf file >>= decodeAs @[SearchResult])
+
+    it "turns every searched song into a track" $ do
       results <- payloadOf "search_ok_computer.json" >>= decodeAs @[SearchResult]
       let found = mapMaybe (toFound (SourceId 10)) results
       length found `shouldBe` 50
@@ -210,42 +210,39 @@ spec = do
         f : _ -> do
           f.name `shouldBe` "ok computer"
           f.artist `shouldBe` Just "Sef"
-          f.target `shouldBe` PlayTrack (SourceId 10) (ContainerId "LIBALBUM-443242286") (MediaId "443242295")
+          f.target `shouldBe` PlayTrack (SourceId 10) (MediaId "443242295")
         [] -> expectationFailure "no results"
 
-    it "turns a container into PlayContainer with its cid" $ do
-      r <- decodeResult "{\"container\": \"yes\", \"cid\": \"LIBALBUM-77\", \"type\": \"album\", \"playable\": \"yes\", \"name\": \"OK Computer\", \"image_url\": \"x\"}"
-      (.target) <$> toFound (SourceId 10) r `shouldBe` Just (PlayContainer (SourceId 10) (ContainerId "LIBALBUM-77"))
+    it "takes the songs of Qobuz and Deezer by their ids alone" $ do
+      (take 1 <$> targets 30 "qobuz_search_track.json") `shouldReturn` [PlayTrack (SourceId 30) (MediaId "13176083")]
+      (take 1 <$> targets 5 "deezer_search_track.json") `shouldReturn` [PlayTrack (SourceId 5) (MediaId "2711778")]
 
-    it "drops an item the device marks unplayable" $ do
+    -- SoundCloud's ids have colons in them, and its tracks no album.
+    it "takes the songs of SoundCloud, which are on no album" $ do
+      found <- mapMaybe (toFound (SourceId 9)) <$> (payloadOf "soundcloud_search_track.json" >>= decodeAs @[SearchResult])
+      take 1 [(f.artist, f.album, f.target) | f <- found] `shouldBe` [(Just "Tycho", Nothing, PlayTrack (SourceId 9) (MediaId "soundcloud:tracks:115300435"))]
+
+    it "takes an album by the address the service gave it" $ do
+      (take 1 <$> targets 5 "deezer_search_album.json") `shouldReturn` [PlayContainer (SourceId 5) (ContainerId "Albums-262078")]
+      (take 1 <$> targets 30 "qobuz_search_album.json") `shouldReturn` [PlayContainer (SourceId 30) (ContainerId "5099749522428-TYPE-album")]
+
+    -- Qobuz marks its albums and playlists playable=no. Tried live: the
+    -- device takes them all the same.
+    it "keeps the albums and playlists that Qobuz marks unplayable" $ do
+      (length <$> targets 30 "qobuz_search_album.json") `shouldReturn` 3
+      (length <$> targets 30 "qobuz_search_playlist.json") `shouldReturn` 3
+
+    it "turns an artist of any service into PlayArtist" $ do
+      (take 1 <$> targets 10 "search_artist.json") `shouldReturn` [PlayArtist (SourceId 10) (ContainerId "LIBARTIST-64518")]
+      (take 1 <$> targets 5 "deezer_search_artist.json") `shouldReturn` [PlayArtist (SourceId 5) (ContainerId "Artists-399")]
+      (take 1 <$> targets 30 "qobuz_search_artist.json") `shouldReturn` [PlayArtist (SourceId 30) (ContainerId "43840-TYPE-artist")]
+
+    it "drops a song the device marks unplayable" $ do
       r <- decodeResult "{\"container\": \"no\", \"mid\": \"5\", \"album_id\": \"7\", \"type\": \"song\", \"playable\": \"no\", \"name\": \"x\", \"image_url\": \"x\"}"
       toFound (SourceId 10) r `shouldBe` Nothing
 
     it "drops a song without a mid" $ do
       r <- decodeResult "{\"container\": \"no\", \"album_id\": \"7\", \"type\": \"song\", \"playable\": \"yes\", \"name\": \"x\", \"image_url\": \"x\"}"
-      toFound (SourceId 10) r `shouldBe` Nothing
-
-    it "drops a song without an album_id: there is no container to play it from" $ do
-      r <- decodeResult "{\"container\": \"no\", \"mid\": \"5\", \"type\": \"song\", \"playable\": \"yes\", \"name\": \"x\", \"image_url\": \"x\"}"
-      toFound (SourceId 10) r `shouldBe` Nothing
-
-    -- An artist is not playable itself (playable=no), but inside it lies a
-    -- playable Tracks container, its most popular songs. Its cid follows
-    -- from the artist's: LIBARTIST-64518 -> LIBARTIST-Tracks-64518. Tried
-    -- live: add_to_queue takes it and plays the first 50 tracks.
-    it "turns an artist into the container of their tracks" $ do
-      results <- payloadOf "search_artist.json" >>= decodeAs @[SearchResult]
-      let found = mapMaybe (toFound (SourceId 10)) results
-      length found `shouldBe` 5
-      map (.kind) found `shouldSatisfy` all (== "artist")
-      case found of
-        f : _ -> do
-          f.name `shouldBe` "Radiohead"
-          f.target `shouldBe` PlayContainer (SourceId 10) (ContainerId "LIBARTIST-Tracks-64518")
-        [] -> expectationFailure "no results"
-
-    it "drops an artist whose cid is not LIBARTIST-: no tracks container to derive" $ do
-      r <- decodeResult "{\"container\": \"yes\", \"cid\": \"ARTIST-1\", \"type\": \"artist\", \"playable\": \"no\", \"name\": \"x\", \"image_url\": \"x\"}"
       toFound (SourceId 10) r `shouldBe` Nothing
 
     it "drops a container without a cid" $ do

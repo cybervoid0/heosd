@@ -1,0 +1,36 @@
+{
+  "heos": {
+    "command": "browse/search",
+    "result": "success",
+    "message": "sid=5&search=Kind of Blue&scid=2&range=0,2&returned=3&count=300"
+  },
+  "payload": [
+    {
+      "container": "yes",
+      "type": "album",
+      "artist": "Miles Davis",
+      "cid": "Albums-262078",
+      "playable": "yes",
+      "name": "Kind Of Blue (Legacy Edition)",
+      "image_url": "http://api.deezer.com/2.0/album/262078/image?size=small"
+    },
+    {
+      "container": "yes",
+      "type": "album",
+      "artist": "Miles Davis",
+      "cid": "Albums-1441464",
+      "playable": "yes",
+      "name": "Kind Of Blue",
+      "image_url": "http://api.deezer.com/2.0/album/1441464/image?size=small"
+    },
+    {
+      "container": "yes",
+      "type": "album",
+      "artist": "Miles Davis",
+      "cid": "Albums-123869872",
+      "playable": "yes",
+      "name": "Kind of Blue (Remastered)",
+      "image_url": "http://api.deezer.com/2.0/album/123869872/image?size=small"
+    }
+  ]
+}

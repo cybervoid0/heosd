@@ -34,6 +34,10 @@ In ChatGPT, the desktop app, [fill in this form](npm/heos-mcp/README.md#install)
 of these systems. More on the clients and the settings is in
 [its README](npm/heos-mcp/README.md). To build heosd yourself, read on.
 
+To play from Tidal, Qobuz, Deezer or SoundCloud, first sign in to the service in
+the HEOS app on the phone. Spotify and Amazon Music cannot be searched: HEOS does not allow it.
+[More on music services](npm/heos-mcp/README.md#music-services).
+
 ## Layout
 
 - [heos/](heos/): the library that speaks to the device. It knows nothing
@@ -97,6 +101,9 @@ is not reachable. The reason is in the log, together with the right names:
 ```
 No player named Kichen. Players here: Kitchen, Bedroom
 ```
+
+The default music service is not set here: tell the agent which one it is, and
+heosd remembers it.
 
 heosd writes its log to stderr. When the agent started it, look in the
 agent's own MCP log.

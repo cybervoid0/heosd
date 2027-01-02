@@ -19,8 +19,9 @@ import Heos (
 
 import Heosd.Config (Address (..), Config (..), DeviceConfig (..), McpConfig (..), RetryConfig (..), Seconds (..), ServerConfig (..), Volume (..), emptyConfig)
 import Heosd.Mcp (HeosToolSettings (..), defaultMcpSettings)
+import Heosd.Service (DefaultService, keptIn)
 import MCP.Server (HttpConfig (..), defaultHttpConfig)
-import System.Directory (XdgDirectory (XdgConfig), doesFileExist, getXdgDirectory)
+import System.Directory (XdgDirectory (XdgConfig, XdgState), doesFileExist, getXdgDirectory)
 import System.Exit (die)
 import System.FilePath ((</>))
 import System.IO (stderr)
@@ -29,10 +30,15 @@ data AppSettings = AppSettings
   { deviceParams :: DeviceParams
   , httpConfig :: HttpConfig
   , toolSettings :: HeosToolSettings
+  , defaultService :: DefaultService
   }
 
 configPath :: IO FilePath
 configPath = (</> "config.yaml") <$> getXdgDirectory XdgConfig "heosd"
+
+-- The choice of the user is not their config: heosd writes it by itself.
+servicePath :: IO FilePath
+servicePath = (</> "service") <$> getXdgDirectory XdgState "heosd"
 
 data ConfigLocation = DefaultParams | UserDefined FilePath
 
@@ -93,11 +99,13 @@ loadSettings = do
   let logLevel = fromMaybe Info config.logLevel
   logger <- newLogger stderr logLevel
   logConfig logger cfgLocation
+  defaultService <- keptIn logger <$> servicePath
   pure $
     AppSettings
       { deviceParams = fromConfig config logger
       , httpConfig = serverConfig config
       , toolSettings = getToolSettings config
+      , defaultService
       }
  where
   logConfig logger location = logger.logAt Info $ case location of

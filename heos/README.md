@@ -16,10 +16,12 @@ Denon and Marantz receivers, amplifiers and speakers.
 
 ## Example
 
-Set the volume, find an album and play it:
+Set the volume, find an album on the first music service somebody is signed in
+to, and play it:
 
 ```haskell
 {-# LANGUAGE LambdaCase, OverloadedRecordDot, OverloadedStrings #-}
+import Control.Monad (filterM)
 import Heos
 import System.IO (stderr)
 
@@ -32,9 +34,11 @@ main = do
     device <- getDevice
     started <- runApp device $ do
       setVolume 15
-      search AlbumKind "Kind of Blue" >>= \case
+      services <- getServices >>= filterM (isSignedIn . (.sid))
+      found <- traverse (\service -> search service.sid AlbumKind "Kind of Blue") (take 1 services)
+      case concat found of
         [] -> pure False
-        found : _ -> playAll [found.target]
+        album : _ -> playAll [album.target]
     putStrLn $ if started then "Playing" else "Nothing plays"
 ```
 
@@ -44,7 +48,7 @@ main = do
 | -- | -- |
 | Playback | play, pause, stop, next and previous track, repeat and shuffle, what is playing now |
 | Volume | read, set, raise and lower, mute |
-| Search | find an artist, album, track or playlist in a signed-in music service |
+| Search | list the music services, tell whether somebody is signed in, find an artist, album, track or playlist there |
 | Queue | add next or last, list, jump to a track, remove tracks, clear |
 | Radio | find a TuneIn station by name or genre, play it; no TuneIn account needed |
 | Playlists | save the queue as a playlist on the device, list the saved ones, play, delete |
@@ -76,6 +80,10 @@ layers are in `Heos.Internal`, which may change in any version.
 GHC 9.12.
 
 ## Status
+
+Music was found and queued on Tidal, Qobuz, Deezer and SoundCloud. People
+sign in to a service in the HEOS app: the protocol has no command for it. Spotify and Amazon Music
+cannot be searched over the protocol.
 
 Developed against a Marantz MODEL 60n. Other HEOS devices speak the same
 protocol and should work; they are not tested.

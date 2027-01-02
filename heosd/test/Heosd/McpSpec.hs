@@ -32,6 +32,7 @@ import Heos.Logger (Severity (..), capturing)
 import Heos.Types (ContainerId (..), MediaId (..), OnOff (..), Playable (..), PlayerId (..), QueueId (..), SourceId (..))
 import Heos.Types qualified as H (PlayState (..), RepeatMode (..), Track (..))
 import Heosd.Mcp
+import Heosd.Service (DefaultService (..))
 import MCP.Server (Content (..), ToolCallHandler, ToolDefinition (..), ToolListHandler, ToolResult (..), anonymousContext)
 import MCP.Server.Derive (deriveToolHandlerWithDescription)
 import Test.Hspec
@@ -41,12 +42,16 @@ import Test.QuickCheck (Gen, choose, elements, forAll, listOf1, oneof, (===))
 toolsFor :: MVar (Maybe HeosdTimer) -> IO DeviceEnv -> (ToolListHandler, ToolCallHandler)
 toolsFor timer getDevice = $(deriveToolHandlerWithDescription ''HeosTool 'handle descriptions)
  where
-  handle = handleTool mempty limits getDevice timer
+  handle = handleTool mempty limits onTidal getDevice timer
 
 -- What the tools are held to in these tests: no louder than 40, no more
 -- than 10 search results.
 limits :: HeosToolSettings
 limits = HeosToolSettings{maxVolume = 40, searchResAmount = 10, timerEndsWithClient = False}
+
+-- The user has chosen Tidal. The choosing itself is ServiceSpec's.
+onTidal :: DefaultService
+onTidal = DefaultService{recall = pure (Just "Tidal"), remember = \_ -> pure True}
 
 -- The tool definitions as the agent gets them in tools/list.
 listed :: IO [ToolDefinition]
@@ -68,7 +73,7 @@ call = callWith limits
 callWith :: HeosToolSettings -> HeosTool -> DeviceEnv -> IO ToolResult
 callWith held tool dev = do
   timer <- noTimer
-  handleTool mempty held (pure dev) timer anonymousContext tool
+  handleTool mempty held onTidal (pure dev) timer anonymousContext tool
 
 -- No sleep timer set, as when the daemon starts.
 noTimer :: IO (MVar (Maybe HeosdTimer))
@@ -77,7 +82,7 @@ noTimer = newMVar Nothing
 -- A call that shares its sleep timer with other calls, as they do in the
 -- daemon.
 callSharing :: MVar (Maybe HeosdTimer) -> HeosTool -> DeviceEnv -> IO ToolResult
-callSharing timer tool dev = handleTool mempty limits (pure dev) timer anonymousContext tool
+callSharing timer tool dev = handleTool mempty limits onTidal (pure dev) timer anonymousContext tool
 
 -- A timer whose thread is this one, due in so many seconds from now.
 timerDue :: Int -> Async () -> IO (MVar (Maybe HeosdTimer))
@@ -121,19 +126,19 @@ inMode repeatMode shuffle = withLiveState (\l -> l{D.repeatMode = repeatMode, D.
 said :: ToolResult -> Text
 said r = T.concat [t | ContentText t <- r.toolResultContent]
 
--- Something playable with ids like the ones the services give: no colon
--- and never empty.
+-- Something playable with addresses like the ones the services give, and
+-- worse: with spaces and colons, but never empty.
 genPlayable :: Gen Playable
-genPlayable = oneof [PlayContainer <$> source <*> (ContainerId <$> part), PlayTrack <$> source <*> (ContainerId <$> part) <*> (MediaId <$> part)]
+genPlayable = oneof [PlayContainer <$> source <*> (ContainerId <$> part), PlayArtist <$> source <*> (ContainerId <$> part), PlayTrack <$> source <*> (MediaId <$> part)]
  where
   source = SourceId <$> choose (1, 30000)
-  part = T.pack <$> listOf1 (elements (['a' .. 'z'] <> ['A' .. 'Z'] <> ['0' .. '9'] <> "-_"))
+  part = T.pack <$> listOf1 (elements (['a' .. 'z'] <> ['A' .. 'Z'] <> ['0' .. '9'] <> "-_: "))
 
 -- Ids as heos_search prints them: two albums and a track of the second.
 kidA, okComputer, karmaPolice :: Text
-kidA = "10:LIBALBUM-67890"
-okComputer = "10:LIBALBUM-58990510"
-karmaPolice = "10:LIBALBUM-58990510:58990516"
+kidA = "10:container:LIBALBUM-67890"
+okComputer = "10:container:LIBALBUM-58990510"
+karmaPolice = "10:track:58990516"
 
 -- A HEOS side that answers the search with these results.
 searchReplying :: ByteString -> ByteString -> ByteString
@@ -213,10 +218,10 @@ field _ _ = Nothing
 spec :: Spec
 spec = describe "Heosd.Mcp" $ do
   describe "what the agent sees" $ do
-    it "thirteen tools, named in snake_case" $ do
+    it "fourteen tools, named in snake_case" $ do
       defs <- listed
       map (.toolDefinitionName) defs
-        `shouldMatchList` ["heos_status", "heos_queue", "heos_play_music", "heos_play_found", "heos_search", "heos_transport", "heos_volume", "heos_power", "heos_sleep", "heos_play_mode", "heos_playlists", "heos_search_radio", "heos_play_radio"]
+        `shouldMatchList` ["heos_status", "heos_queue", "heos_play_music", "heos_play_found", "heos_search", "heos_services", "heos_transport", "heos_volume", "heos_power", "heos_sleep", "heos_play_mode", "heos_playlists", "heos_search_radio", "heos_play_radio"]
 
     -- A tool without a description is a guess for the agent: the derive
     -- falls back to the constructor's name.
@@ -456,7 +461,7 @@ spec = describe "Heosd.Mcp" $ do
   describe "heos_play_music" $ do
     it "searches, replaces the queue with the best match and says what plays" $ do
       reply <- searching
-      (result, cmds) <- withLive reply (call (HeosPlayMusic "Ok Computer" Nothing Nothing))
+      (result, cmds) <- withLive reply (call (HeosPlayMusic "Ok Computer" Nothing Nothing Nothing))
       said result `shouldBe` "Playing ok computer by Sef, from lieve monsters. It took 0 s."
       result.toolResultIsError `shouldBe` False
       map fst (sent cmds) `shouldBe` ["browse/search", "browse/add_to_queue"]
@@ -465,39 +470,41 @@ spec = describe "Heosd.Mcp" $ do
 
     it "searches by the kind given" $ do
       reply <- searching
-      (_, cmds) <- withLive reply (call (HeosPlayMusic "chill" (Just Playlist) Nothing))
+      (_, cmds) <- withLive reply (call (HeosPlayMusic "chill" (Just Playlist) Nothing Nothing))
       take 1 (sent cmds) `shouldBe` [("browse/search", "sid=10&search=chill&scid=6")]
 
     it "play_next puts the match after the current track" $ do
       reply <- searching
-      (result, cmds) <- withLive reply (call (HeosPlayMusic "Ok Computer" Nothing (Just PlayNext)))
+      (result, cmds) <- withLive reply (call (HeosPlayMusic "Ok Computer" Nothing Nothing (Just PlayNext)))
       said result `shouldSatisfy` ("Will play next: " `T.isPrefixOf`)
       snd (sent cmds !! 1) `shouldSatisfy` ("aid=2" `BS.isSuffixOf`)
 
     -- "Play Radiohead": the artist's own tracks container, not nothing.
     it "plays an artist as their tracks" $ do
       artists <- fixture "search_artist.json"
-      (result, cmds) <- withLive (scripted [("browse/search", artists)]) (call (HeosPlayMusic "Radiohead" (Just Artist) Nothing))
+      inside <- fixture "tidal_artist.json"
+      (result, cmds) <- withLive (scripted [("browse/search", artists), ("browse/browse", inside)]) (call (HeosPlayMusic "Radiohead" (Just Artist) Nothing Nothing))
       said result `shouldBe` "Playing Radiohead. It took 0 s."
       sent cmds
         `shouldBe` [ ("browse/search", "sid=10&search=Radiohead&scid=1")
+                   , ("browse/browse", "sid=10&cid=LIBARTIST-64518")
                    , ("browse/add_to_queue", "pid=1&sid=10&cid=LIBARTIST-Tracks-64518&aid=4")
                    ]
 
     -- Nothing played: an error, so the agent does not tell the user it did.
     it "nothing found is a tool error, and nothing is queued" $ do
-      (result, cmds) <- withLive (scripted [("browse/search", emptySearch)]) (call (HeosPlayMusic "zzz" Nothing Nothing))
+      (result, cmds) <- withLive (scripted [("browse/search", emptySearch)]) (call (HeosPlayMusic "zzz" Nothing Nothing Nothing))
       result.toolResultIsError `shouldBe` True
-      said result `shouldSatisfy` ("Nothing found for \"zzz\"" `T.isPrefixOf`)
+      said result `shouldSatisfy` ("Nothing found on Tidal for \"zzz\"" `T.isPrefixOf`)
       map fst (sent cmds) `shouldBe` ["browse/search"]
 
-    -- Nobody is signed in anywhere. The device is asked once more before
-    -- that is said: it may have been too busy to tell at the start.
-    it "no source that can search is a tool error, and nothing is searched or queued" $ do
+    -- The device is asked once more before that is said: it may have been too
+    -- busy to tell at the start.
+    it "no service that can be searched is a tool error, and nothing is searched or queued" $ do
       replies <- catalogueReplies "{\"heos\": {\"command\": \"browse/get_search_criteria\", \"result\": \"success\", \"message\": \"\"}, \"payload\": []}\r\n"
-      (result, cmds) <- withLive (scripted replies) (unsearchable >=> call (HeosPlayMusic "x" Nothing Nothing))
+      (result, cmds) <- withLive (scripted replies) (unsearchable >=> call (HeosPlayMusic "x" Nothing Nothing Nothing))
       result.toolResultIsError `shouldBe` True
-      said result `shouldBe` "No signed-in music service on the player can search for that."
+      said result `shouldBe` "The device has no music service that can be searched."
       let asked = map fst (sent cmds)
       filter (== "browse/get_music_sources") asked `shouldBe` ["browse/get_music_sources"]
       asked `shouldNotContain` ["browse/search"]
@@ -510,8 +517,8 @@ spec = describe "Heosd.Mcp" $ do
       results <- fixture "search_ok_computer.json"
       (result, cmds) <- withLive (scripted (("browse/search", results) : replies)) $ \d -> do
         _ <- unsearchable d
-        _ <- call (HeosSearch "Ok Computer" Nothing) d
-        call (HeosPlayMusic "Ok Computer" Nothing Nothing) d
+        _ <- call (HeosSearch "Ok Computer" Nothing Nothing) d
+        call (HeosPlayMusic "Ok Computer" Nothing Nothing Nothing) d
       said result `shouldSatisfy` ("Playing ok computer by Sef" `T.isPrefixOf`)
       -- Asked once: after that it is known.
       length (filter ((== "browse/get_music_sources") . fst) (sent cmds)) `shouldBe` 1
@@ -519,7 +526,7 @@ spec = describe "Heosd.Mcp" $ do
     it "says that the device does not answer, and not that there is no service" $ do
       let silent line = if commandPath line == "browse/get_music_sources" then "" else replyTo line
           playing line = if commandPath line == "player/get_players" then playersLine else silent line
-      (result, _) <- withLive playing (unsearchable >=> call (HeosPlayMusic "x" Nothing Nothing))
+      (result, _) <- withLive playing (unsearchable >=> call (HeosPlayMusic "x" Nothing Nothing Nothing))
       result.toolResultIsError `shouldBe` True
       said result `shouldSatisfy` ("did not answer in time" `T.isInfixOf`)
 
@@ -528,42 +535,66 @@ spec = describe "Heosd.Mcp" $ do
       let refusing line
             | commandPath line == "browse/add_to_queue" = failReply "browse/add_to_queue" "eid=14&text=cannot play"
             | otherwise = reply line
-      (result, _) <- withLive refusing (call (HeosPlayMusic "Ok Computer" Nothing Nothing))
+      (result, _) <- withLive refusing (call (HeosPlayMusic "Ok Computer" Nothing Nothing Nothing))
       result.toolResultIsError `shouldBe` True
       said result `shouldBe` "The player refused: cannot play."
 
   describe "heos_search" $ do
     it "lists at most ten matches, one per line, and plays nothing" $ do
       reply <- searching
-      (result, cmds) <- withLive reply (call (HeosSearch "Ok Computer" Nothing))
+      (result, cmds) <- withLive reply (call (HeosSearch "Ok Computer" Nothing Nothing))
       length (T.lines (said result)) `shouldBe` 10
-      take 1 (T.lines (said result)) `shouldBe` ["ok computer by Sef, from lieve monsters [10:LIBALBUM-443242286:443242295]"]
+      take 1 (T.lines (said result)) `shouldBe` ["ok computer by Sef, from lieve monsters [10:track:443242295]"]
       map fst (sent cmds) `shouldBe` ["browse/search"]
 
     it "finds artists by name" $ do
       artists <- fixture "search_artist.json"
-      (result, _) <- withLive (scripted [("browse/search", artists)]) (call (HeosSearch "Radiohead" (Just Artist)))
+      (result, _) <- withLive (scripted [("browse/search", artists)]) (call (HeosSearch "Radiohead" (Just Artist) Nothing))
       T.lines (said result)
-        `shouldBe` [ "Radiohead [10:LIBARTIST-Tracks-64518]"
-                   , "Smashing Pumpkins [10:LIBARTIST-Tracks-27807]"
-                   , "Thom Yorke [10:LIBARTIST-Tracks-3544256]"
-                   , "Portishead [10:LIBARTIST-Tracks-27441]"
-                   , "The Verve [10:LIBARTIST-Tracks-10847]"
+        `shouldBe` [ "Radiohead [10:artist:LIBARTIST-64518]"
+                   , "Smashing Pumpkins [10:artist:LIBARTIST-27807]"
+                   , "Thom Yorke [10:artist:LIBARTIST-3544256]"
+                   , "Portishead [10:artist:LIBARTIST-27441]"
+                   , "The Verve [10:artist:LIBARTIST-10847]"
                    ]
 
     -- The id is what heos_play_found takes: it must read back as the very
     -- thing the line describes, with no search in between.
     it "every line ends with an id that reads back as something playable" $ do
       reply <- searching
-      (result, _) <- withLive reply (call (HeosSearch "Ok Computer" Nothing))
+      (result, _) <- withLive reply (call (HeosSearch "Ok Computer" Nothing Nothing))
       let idOf = T.dropEnd 1 . snd . T.breakOnEnd "["
       map (fmap renderPlayable . decodePlayable . idOf) (T.lines (said result))
         `shouldSatisfy` all (/= Nothing)
 
     -- Unlike play_music, an empty search is an answer, not a failure.
     it "nothing found is an answer, not an error" $ do
-      (result, _) <- withLive (scripted [("browse/search", emptySearch)]) (call (HeosSearch "zzz" Nothing))
+      (result, _) <- withLive (scripted [("browse/search", emptySearch)]) (call (HeosSearch "zzz" Nothing Nothing))
       result.toolResultIsError `shouldBe` False
+
+    it "takes the service by its name, as heos_play_music does" $ do
+      reply <- searching
+      (results, cmds) <- withLive reply $ \d -> do
+        let named = [("query", "x"), ("service", "qobuz")]
+        traverse (\tool -> callJson (d :: DeviceEnv) tool named) ["heos_search", "heos_play_music"]
+      map (fmap (.toolResultIsError)) results `shouldBe` [Right True, Right True]
+      map (fmap (T.isInfixOf "\"qobuz\"" . said)) results `shouldBe` [Right True, Right True]
+      cmds `shouldBe` []
+
+  describe "heos_services" $ do
+    it "lists the services when given nothing" $ do
+      reply <- searching
+      (result, _) <- withLive reply (\d -> callJson d "heos_services" [])
+      fmap said result `shouldBe` Right "Tidal: signed in, the default."
+
+    it "makes a service the default" $ do
+      reply <- searching
+      (result, _) <- withLive reply (\d -> callJson d "heos_services" [("makeDefault", "tidal")])
+      fmap said result `shouldBe` Right "Tidal is searched by default from now on."
+
+    it "a service that is not there is a tool error" $ do
+      (result, _) <- withLive replyTo (call (HeosServices (Just "Spotify")))
+      result.toolResultIsError `shouldBe` True
 
   describe "heos_search_radio" $ do
     it "lists the stations, one per line with the id, and plays nothing" $ do
@@ -605,8 +636,6 @@ spec = describe "Heosd.Mcp" $ do
       result.toolResultIsError `shouldBe` True
       said result `shouldBe` "The player refused: cannot play."
 
-  -- The id of a found thing: source and container, and for a track its
-  -- media id as well.
   -- The agent picked lines from a search and sends their ids back. Nothing
   -- is searched: what plays is exactly what the ids name, in their order.
   describe "heos_play_found" $ do
@@ -669,23 +698,23 @@ spec = describe "Heosd.Mcp" $ do
       (result, cmds) <- withLive replyTo (call (HeosPlayFound [kidA, okComputer, karmaPolice] (Just PlayNext)))
       said result `shouldBe` "Will play next: 3 item(s)."
       sent cmds
-        `shouldBe` [ ("browse/add_to_queue", "pid=1&sid=10&cid=LIBALBUM-58990510&mid=58990516&aid=2")
+        `shouldBe` [ ("browse/add_to_queue", "pid=1&sid=10&mid=58990516&aid=2")
                    , ("browse/add_to_queue", "pid=1&sid=10&cid=LIBALBUM-58990510&aid=2")
                    , ("browse/add_to_queue", "pid=1&sid=10&cid=LIBALBUM-67890&aid=2")
                    ]
 
-    it "a track goes with its album and its own id" $ do
+    it "a track goes by its own id" $ do
       (_, cmds) <- withLive replyTo (call (HeosPlayFound [karmaPolice] Nothing))
-      added cmds `shouldBe` [("browse/add_to_queue", "pid=1&sid=10&cid=LIBALBUM-58990510&mid=58990516&aid=4")]
+      added cmds `shouldBe` [("browse/add_to_queue", "pid=1&sid=10&mid=58990516&aid=4")]
 
     -- The whole point of the id: the line the agent read in the search is
     -- enough to play that very thing.
     it "plays what the search listed, by the id at the end of its line" $ do
       reply <- searching
-      (found, _) <- withLive reply (call (HeosSearch "Ok Computer" Nothing))
+      (found, _) <- withLive reply (call (HeosSearch "Ok Computer" Nothing Nothing))
       let picked = [T.dropEnd 1 (T.takeWhileEnd (/= '[') l) | l <- take 1 (T.lines (said found))]
       (_, cmds) <- withLive replyTo (call (HeosPlayFound picked Nothing))
-      added cmds `shouldBe` [("browse/add_to_queue", "pid=1&sid=10&cid=LIBALBUM-443242286&mid=443242295&aid=4")]
+      added cmds `shouldBe` [("browse/add_to_queue", "pid=1&sid=10&mid=443242295&aid=4")]
 
     -- Half a request played is worse than none: the agent would report it
     -- as done.
@@ -720,34 +749,19 @@ spec = describe "Heosd.Mcp" $ do
       lines' `shouldBe` []
 
   describe "the id of a found thing" $ do
-    it "an album is its source and container" $
-      renderPlayable (PlayContainer (SourceId 10) (ContainerId "LIBALBUM-58990510")) `shouldBe` "10:LIBALBUM-58990510"
-
-    it "a track is its source, its album and itself" $
-      renderPlayable (PlayTrack (SourceId 10) (ContainerId "LIBALBUM-58990510") (MediaId "58990516"))
-        `shouldBe` "10:LIBALBUM-58990510:58990516"
+    it "is its service, what it is, and its address there" $ do
+      renderPlayable (PlayContainer (SourceId 10) (ContainerId "LIBALBUM-58990510")) `shouldBe` "10:container:LIBALBUM-58990510"
+      renderPlayable (PlayTrack (SourceId 10) (MediaId "58990516")) `shouldBe` "10:track:58990516"
+      renderPlayable (PlayArtist (SourceId 30) (ContainerId "43840-TYPE-artist")) `shouldBe` "30:artist:43840-TYPE-artist"
 
     it "reads back as what it was written from" $
       forAll genPlayable $
         \p -> decodePlayable (renderPlayable p) === Just p
 
-    it "two parts are a container, three a track" $ do
-      decodePlayable "10:LIBALBUM-1" `shouldBe` Just (PlayContainer (SourceId 10) (ContainerId "LIBALBUM-1"))
-      decodePlayable "10:LIBALBUM-1:7" `shouldBe` Just (PlayTrack (SourceId 10) (ContainerId "LIBALBUM-1") (MediaId "7"))
-
-    it "refuses any other number of parts" $ do
-      decodePlayable "" `shouldBe` Nothing
-      decodePlayable "10" `shouldBe` Nothing
-      decodePlayable "10:a:b:c" `shouldBe` Nothing
-
-    it "refuses a source that is not a number" $
-      decodePlayable "tidal:LIBALBUM-1" `shouldBe` Nothing
-
-    -- "10:" would otherwise go to the device as a container with no id.
-    it "refuses an empty part" $ do
-      decodePlayable "10:" `shouldBe` Nothing
-      decodePlayable "10::7" `shouldBe` Nothing
-      decodePlayable ":LIBALBUM-1" `shouldBe` Nothing
+    -- An empty address would otherwise go to the device.
+    it "refuses what heos_search did not write" $
+      forM_ ["", "10", "10:track", "10:track:", "10::7", ":track:7", "tidal:track:7", "10:album:7", "10:LIBALBUM-1"] $ \text ->
+        decodePlayable text `shouldBe` Nothing
 
   describe "heos_transport" $ do
     it "next and previous are not mixed up" $ do
@@ -931,7 +945,7 @@ spec = describe "Heosd.Mcp" $ do
     it "0 cancels the timer while the device is away" $ do
       thread <- waiting
       timer <- timerDue 600 thread
-      result <- handleTool mempty limits (throwIO Unavailable) timer anonymousContext (HeosSleep 0)
+      result <- handleTool mempty limits onTidal (throwIO Unavailable) timer anonymousContext (HeosSleep 0)
       said result `shouldBe` "Sleep timer was disabled."
       poll thread >>= (`shouldSatisfy` isJust)
 
@@ -950,7 +964,7 @@ spec = describe "Heosd.Mcp" $ do
     it "cannot be set while the device is away, and the timer set before stays" $ do
       thread <- waiting
       timer <- timerDue 600 thread
-      result <- handleTool mempty limits (throwIO Unavailable) timer anonymousContext (HeosSleep 30)
+      result <- handleTool mempty limits onTidal (throwIO Unavailable) timer anonymousContext (HeosSleep 30)
       result.toolResultIsError `shouldBe` True
       poll thread >>= (`shouldSatisfy` isNothing)
       cancel thread
@@ -961,7 +975,7 @@ spec = describe "Heosd.Mcp" $ do
     it "says what the timer needs when it was started by the client" $ do
       let answer held = do
             timer <- noTimer
-            (result, _) <- withLive replyTo $ \d -> handleTool mempty held (pure d) timer anonymousContext (HeosSleep 30)
+            (result, _) <- withLive replyTo $ \d -> handleTool mempty held onTidal (pure d) timer anonymousContext (HeosSleep 30)
             readMVar timer >>= mapM_ (cancel . (.thread))
             pure (said result)
       answer limits{timerEndsWithClient = True} `shouldReturn` "Music will stop in 30 min. Call again with 0 to cancel. This works only while this app stays open and the computer does not go to sleep: tell the user."
@@ -1004,9 +1018,9 @@ spec = describe "Heosd.Mcp" $ do
   describe "heos_playlists" $ do
     it "lists the saved playlists, each with an id heos_play_found takes" $ do
       (result, cmds) <- withLive (saved [("Evening", "11"), ("Jazz", "12")]) (\d -> callJson d "heos_playlists" [])
-      fmap said result `shouldBe` Right "Evening [1025:11]\nJazz [1025:12]"
+      fmap said result `shouldBe` Right "Evening [1025:container:11]\nJazz [1025:container:12]"
       sent cmds `shouldBe` [("browse/browse", "sid=1025")]
-      (_, played) <- withLive replyTo (call (HeosPlayFound ["1025:11"] (Just Append)))
+      (_, played) <- withLive replyTo (call (HeosPlayFound ["1025:container:11"] (Just Append)))
       sent played `shouldBe` [("browse/add_to_queue", "pid=1&sid=1025&cid=11&aid=3")]
 
     it "says when nothing is saved" $ do
@@ -1017,7 +1031,7 @@ spec = describe "Heosd.Mcp" $ do
     -- which one is meant.
     it "a name alone still lists them all" $ do
       (result, _) <- withLive (saved [("Evening", "11"), ("Jazz", "12")]) (\d -> callJson d "heos_playlists" [("name", "evening")])
-      fmap said result `shouldBe` Right "Evening [1025:11]\nJazz [1025:12]"
+      fmap said result `shouldBe` Right "Evening [1025:container:11]\nJazz [1025:container:12]"
 
     it "save keeps the queue under the name given" $ do
       reply <- savedAndQueued [("Jazz", "12")]
@@ -1181,7 +1195,7 @@ spec = describe "Heosd.Mcp" $ do
       amp <- statefulAmp Off
       found <- searchReplying <$> fixture "search_ok_computer.json"
       ((result, cmds), lines') <- withAmp (replyingWith amp) $ \conn ->
-        withFakeDevice (Just conn) found (call (HeosPlayMusic "Ok Computer" Nothing Nothing))
+        withFakeDevice (Just conn) found (call (HeosPlayMusic "Ok Computer" Nothing Nothing Nothing))
       result.toolResultIsError `shouldBe` False
       lines' `shouldBe` ["PW?", "PWON"]
       map commandPath cmds `shouldBe` ["browse/search", "browse/add_to_queue"]
@@ -1190,7 +1204,7 @@ spec = describe "Heosd.Mcp" $ do
       amp <- statefulAmp Off
       let nothing = searchReplying emptySearch
       ((result, _), lines') <- withAmp (replyingWith amp) $ \conn ->
-        withFakeDevice (Just conn) nothing (call (HeosPlayMusic "zzz" Nothing Nothing))
+        withFakeDevice (Just conn) nothing (call (HeosPlayMusic "zzz" Nothing Nothing Nothing))
       result.toolResultIsError `shouldBe` True
       lines' `shouldBe` []
 
@@ -1199,7 +1213,7 @@ spec = describe "Heosd.Mcp" $ do
       amp <- statefulAmp Off
       found <- searchReplying <$> fixture "search_ok_computer.json"
       (_, lines') <- withAmp (replyingWith amp) $ \conn ->
-        withFakeDevice (Just conn) found (call (HeosPlayMusic "Ok Computer" Nothing (Just Append)))
+        withFakeDevice (Just conn) found (call (HeosPlayMusic "Ok Computer" Nothing Nothing (Just Append)))
       lines' `shouldBe` []
 
   describe "failures" $ do
@@ -1215,7 +1229,7 @@ spec = describe "Heosd.Mcp" $ do
 
     it "no device yet is a tool error that says to try again" $ do
       timer <- noTimer
-      result <- handleTool mempty limits (throwIO Unavailable) timer anonymousContext HeosStatus
+      result <- handleTool mempty limits onTidal (throwIO Unavailable) timer anonymousContext HeosStatus
       result.toolResultIsError `shouldBe` True
       said result `shouldSatisfy` ("reconnecting" `T.isInfixOf`)
 
@@ -1226,7 +1240,7 @@ spec = describe "Heosd.Mcp" $ do
     it "a call is logged at Info with the tool and its arguments" $ do
       (spy, logged) <- capturing
       timer <- noTimer
-      _ <- withLive replyTo (\d -> handleTool spy limits (pure d) timer anonymousContext (HeosVolume (Just 30) Nothing Nothing))
+      _ <- withLive replyTo (\d -> handleTool spy limits onTidal (pure d) timer anonymousContext (HeosVolume (Just 30) Nothing Nothing))
       entries <- logged
       [msg | (Info, msg) <- entries, "MCP " `isPrefixOf` msg]
         `shouldSatisfy` any ("MCP HeosVolume {level = Just 30" `isPrefixOf`)
@@ -1236,7 +1250,7 @@ spec = describe "Heosd.Mcp" $ do
     it "a call without a device is logged at Warn, and answered as a tool error" $ do
       (spy, logged) <- capturing
       timer <- noTimer
-      result <- handleTool spy limits (throwIO Unavailable) timer anonymousContext HeosStatus
+      result <- handleTool spy limits onTidal (throwIO Unavailable) timer anonymousContext HeosStatus
       result.toolResultIsError `shouldBe` True
       entries <- logged
       [msg | (Warn, msg) <- entries] `shouldSatisfy` any ("MCP HeosStatus has failed" `isPrefixOf`)

@@ -1,0 +1,42 @@
+{
+  "heos": {
+    "command": "browse/search",
+    "result": "success",
+    "message": "sid=5&search=So What Miles Davis&scid=3&range=0,2&returned=3&count=177"
+  },
+  "payload": [
+    {
+      "container": "no",
+      "mid": "2711778",
+      "type": "song",
+      "artist": "Miles Davis",
+      "album": "Kind Of Blue (Legacy Edition)",
+      "album_id": "262078",
+      "playable": "yes",
+      "name": "So What (feat. John Coltrane, Cannonball Adderley %26 Bill Evans)",
+      "image_url": "http://api.deezer.com/2.0/album/262078/image?size=big"
+    },
+    {
+      "container": "no",
+      "mid": "15599529",
+      "type": "song",
+      "artist": "Miles Davis",
+      "album": "Kind Of Blue",
+      "album_id": "1441464",
+      "playable": "yes",
+      "name": "So What (feat. John Coltrane, Cannonball Adderley %26 Bill Evans)",
+      "image_url": "http://api.deezer.com/2.0/album/1441464/image?size=big"
+    },
+    {
+      "container": "no",
+      "mid": "836929882",
+      "type": "song",
+      "artist": "Miles Davis",
+      "album": "Kind of Blue (Remastered)",
+      "album_id": "123869872",
+      "playable": "yes",
+      "name": "So What? (Remastered)",
+      "image_url": "http://api.deezer.com/2.0/album/123869872/image?size=big"
+    }
+  ]
+}

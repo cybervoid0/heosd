@@ -146,10 +146,15 @@ getAccount env = Account <$> (env.heos.message >>= (go . decodeQuery))
 -- | The error in the message of a failed reply.
 --
 -- > findError "eid=2&text=ID Not Valid" == Refused (Just 2) (Just "ID Not Valid")
+-- > findError "eid=12&text=System error&syserrno=-1061" == NotSignedIn
 findError :: Text -> CommandError
-findError msg = Refused eid text
+findError msg
+  | eid == Just 8 || (eid == Just 12 && maybe False (`elem` accountTrouble) (number "syserrno")) = NotSignedIn
+  | otherwise = Refused eid (lookupParam "text" params)
  where
+  eid = number "eid"
+  -- The service is not registered, the user is not logged in, and the service
+  -- does not accept the account (two of them). Section 6 of the specification.
+  accountTrouble = [-1061, -1063, -1201, -1232]
+  number key = lookupParam key params >>= readMaybe . T.unpack :: Maybe Int
   params = decodeQuery msg
-  eidTxt = fromMaybe "" (lookupParam "eid" params)
-  eid = readMaybe (T.unpack eidTxt) :: Maybe Int
-  text = lookupParam "text" params

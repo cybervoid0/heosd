@@ -1,0 +1,33 @@
+{
+  "heos": {
+    "command": "browse/search",
+    "result": "success",
+    "message": "sid=30&search=jazz&scid=6&range=0,2&returned=3&count=1000"
+  },
+  "payload": [
+    {
+      "container": "yes",
+      "type": "playlist",
+      "cid": "17495305-TYPE-playlist",
+      "playable": "no",
+      "name": "Qobuz Club: Jazz For A Rainy Day",
+      "image_url": "https://static.qobuz.com/images/playlists/17495305_3f4bfd309b47fc75e49d4c20f8fbe140_rectangle.jpg"
+    },
+    {
+      "container": "yes",
+      "type": "playlist",
+      "cid": "15378564-TYPE-playlist",
+      "playable": "no",
+      "name": "50 Jazz Tracks to Test your Speakers",
+      "image_url": "https://static.qobuz.com/images/playlists/15378564_c6b68acb17eaf803f1f391a8bc765c42_rectangle.jpg"
+    },
+    {
+      "container": "yes",
+      "type": "playlist",
+      "cid": "4824894-TYPE-playlist",
+      "playable": "no",
+      "name": "Hi-Res Masters: Jazz Essentials",
+      "image_url": "https://static.qobuz.com/images/playlists/4824894_8facf5ad6a4267977d9710618d11685c_rectangle.jpg"
+    }
+  ]
+}

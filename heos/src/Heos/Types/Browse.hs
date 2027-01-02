@@ -36,7 +36,7 @@ module Heos.Types.Browse (
   QueueMode (..),
 ) where
 
-import Control.Monad (guard)
+import Control.Monad (guard, mfilter)
 import Data.Aeson (FromJSON (parseJSON), withObject, (.:), (.:?))
 import Data.List (find)
 import Data.Text (Text)
@@ -121,10 +121,13 @@ instance ToParam QueueMode where
 
 -- | Something that can be put in the queue.
 data Playable
-  = -- | One track: its source, the container it belongs to, and its id.
-    PlayTrack SourceId ContainerId MediaId
+  = -- | One track: its source and its id.
+    PlayTrack SourceId MediaId
   | -- | A whole container, such as an album or a playlist.
     PlayContainer SourceId ContainerId
+  | -- | The tracks of an artist, by the artist's container. Which container
+    --   inside it holds the tracks, the device is asked when they are to play.
+    PlayArtist SourceId ContainerId
   deriving (Show, Eq, Generic)
 
 instance FromJSON Playable
@@ -137,9 +140,13 @@ data MusicSource = MusicSource
   -- ^ The kind of source, such as @music_service@.
   , sid :: SourceId
   , available :: Bool
-  -- ^ Whether the source can be used right now.
+  -- ^ Whether the source can be used right now, as the device has it. It
+  --   may be behind: a MODEL 60n said no of a service that somebody had just
+  --   signed in to, and searched it all the same. 'Heos.Operations.isSignedIn'
+  --   tells for sure.
   , serviceUsername :: Maybe Text
-  -- ^ The account signed in to the service, if any.
+  -- ^ The account signed in to the service, if any. May be behind like
+  --   'available'.
   }
   deriving (Eq, Show)
 
@@ -184,7 +191,7 @@ criterionFor kind = ((.scid) <$>) . find (\sc -> sc.name == wanted)
     TrackKind -> "Track"
     PlaylistKind -> "Playlist"
 
--- | One line of a search reply. The device sends @&@ in a name as @%26@;
+-- | One line of a reply to a search, or to a look into a container. The device sends @&@ in a name as @%26@;
 --   here it is @&@ again. The ids stay as they came: a TuneIn id may hold
 --   a @%26@ of its own, and has to go back unchanged.
 data SearchResult = SearchResult
@@ -232,28 +239,21 @@ data Found = Found
 instance FromJSON Found
 
 -- | Turn a line of a search reply into something playable; 'Nothing'
---   when it cannot be played. An artist becomes the artist's tracks.
+--   when it cannot be played.
 --
---   Tracks and artists are addressed the way Tidal does it; other
---   services are not covered yet.
+--   Every address is the one the device gave: each service has its own way
+--   to write them. The same album is @LIBALBUM-655910@ on Tidal,
+--   @Albums-1441464@ on Deezer and @5099749522428-TYPE-album@ on Qobuz.
 toFound :: SourceId -> SearchResult -> Maybe Found
-toFound sid r@(SearchResult{name, artist, album, resultType}) =
-  case (r.playable, r.container, r.cid, r.mid, r.albumId) of
-    _ | Just tracks <- artistTracks -> pure $ found (PlayContainer sid tracks)
-    (False, _, _, _, _) -> Nothing
-    (_, True, Just cid, _, _) -> pure $ found (PlayContainer sid cid)
-    (_, False, _, Just mid, Just aid) ->
-      let cid = ContainerId ("LIBALBUM-" <> aid)
-       in pure $ found (PlayTrack sid cid mid)
-    _ -> Nothing
+toFound sid SearchResult{name, artist, album, resultType, container, playable, cid, mid} =
+  found <$> if container then inside <$> cid else guard playable >> PlayTrack sid <$> mid
  where
-  found target = Found{name, artist, album, kind = resultType, target}
-  artistTracks = do
-    guard (resultType == "artist")
-    ContainerId c <- r.cid
-    let artistPrefix = "LIBARTIST-"
-    artistId <- T.stripPrefix artistPrefix c
-    pure $ ContainerId (artistPrefix <> "Tracks-" <> artistId)
+  found target = Found{name, artist = filled artist, album = filled album, kind = resultType, target}
+  -- SoundCloud has no albums, and sends "album": "" with every track.
+  filled = mfilter (not . T.null)
+  -- Whether a container is marked playable says nothing: Qobuz marks none of
+  -- its albums and playlists, and plays them all.
+  inside = if resultType == "artist" then PlayArtist sid else PlayContainer sid
 
 -- | A playlist saved on the device.
 data Playlist = Playlist

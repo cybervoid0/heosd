@@ -41,6 +41,8 @@ module Heos.Operations (
   toggleMute,
 
   -- * Search
+  getServices,
+  isSignedIn,
   search,
   searchStations,
 
@@ -68,10 +70,10 @@ module Heos.Operations (
 ) where
 
 import Control.Applicative ((<|>))
-import Control.Monad (forM_, unless, void, when)
+import Control.Monad (forM_, guard, mfilter, unless, void, when)
 import Control.Monad.Reader (asks)
 import Data.List (unsnoc)
-import Data.Maybe (isJust, mapMaybe)
+import Data.Maybe (fromMaybe, isJust, listToMaybe, mapMaybe)
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Time (NominalDiffTime)
@@ -79,7 +81,7 @@ import Heos.Command.Avr (AvrCommand (..))
 import Heos.Command.Heos (Command (..), Page (..), Range (..))
 import Heos.Connection.Avr (sendAvrCommand)
 import Heos.Connection.Heos (getPlayerId, sendCommand, subscribe)
-import Heos.Device.State (refreshCatalogue, searchable)
+import Heos.Device.State (refreshCatalogue, searchBy, services)
 import Heos.Device.Types (Catalogue (..), DeviceEnv (..), DeviceM, DeviceState (..), LiveState (..), onAvr, onHeos)
 import Heos.Envelope.Heos (HeosEvent (..), eventPid)
 import Heos.Error (AvrError (..), CommandError (..))
@@ -144,10 +146,12 @@ play = do
 --
 -- > started <- playAll [album.target]
 playAll :: [Playable] -> DeviceM Bool
-playAll [] = pure False
-playAll (item : items) = do
-  ensureOn
-  untilPlaying $ enqueue AddReplaceAndPlay item >> queueLast items
+playAll items =
+  traverse addition items >>= \case
+    [] -> pure False
+    first : rest -> do
+      ensureOn
+      untilPlaying $ enqueue AddReplaceAndPlay first >> forM_ rest (enqueue AddToEnd)
 
 -- | Play a radio station by its id, the @mid@ of a 'Station' that
 --   'searchStations' found, and wait until it sounds. 'False' when it has
@@ -210,23 +214,44 @@ toggleMute = voidForPlayer ToggleMute
 setMute :: OnOff -> DeviceM ()
 setMute state = voidForPlayer (`SetMute` state)
 
--- | Search by name for an artist, album, track or playlist, and return
---   what of the results can be played. Searches the first music service
---   that is signed in and can search this way. When the library knows of
---   none, it first asks the device anew; throws 'NowhereToSearch' when there
---   is none even then.
+-- | The music services that can be searched on this device, whether somebody
+--   is signed in to them or not: see 'isSignedIn'. Spotify and Amazon Music
+--   are not here, the device does not let anyone search them.
+getServices :: DeviceM [MusicSource]
+getServices = fromMaybe [] <$> knownOrAsked (mfilter (not . null) . Just . services)
+
+-- | Whether somebody is signed in to this music service. The service is
+--   asked, by a small search, which takes about half a second.
+isSignedIn :: SourceId -> DeviceM Bool
+isSignedIn sid =
+  (True <$ searchIn sid TrackKind "a" (Just (Range 0 0))) `catch` \case
+    NotSignedIn -> pure False
+    -- The service has some other trouble, and that is not for lack of an account.
+    Refused _ _ -> pure True
+    e -> throwIO e
+
+-- | Search a music service by name for an artist, album, track or playlist,
+--   and return what of the results can be played. The service is one of
+--   'getServices'. Throws 'NotSignedIn' when nobody is signed in to it, and
+--   'NotSearchable' when it cannot be searched for this kind.
 --
--- > albums <- search AlbumKind "Kind of Blue"
-search :: SearchKind -> Text -> DeviceM [Found]
-search kind query = do
-  known <- places
-  -- The device may have been too busy to tell when it was asked.
-  when (null known) $ asks (.state) >>= onHeos . refreshCatalogue
-  places >>= \case
-    [] -> throwIO NowhereToSearch
-    (sid, scid) : _ -> mapMaybe (toFound sid) <$> call (Search sid query scid Nothing)
- where
-  places = readState (searchable kind . (.catalogue))
+-- > albums <- search tidal.sid AlbumKind "Kind of Blue"
+search :: SourceId -> SearchKind -> Text -> DeviceM [Found]
+search sid kind query = mapMaybe (toFound sid) <$> searchIn sid kind query Nothing
+
+searchIn :: SourceId -> SearchKind -> Text -> Maybe Range -> DeviceM [SearchResult]
+searchIn sid kind query range =
+  knownOrAsked (searchBy sid kind) >>= \case
+    Nothing -> throwIO NotSearchable
+    Just scid -> call (Search sid query scid range)
+
+-- Looks it up in the catalogue, and when it is not there reads the catalogue
+-- anew: the device may have been too busy to tell when it was asked.
+knownOrAsked :: (Catalogue -> Maybe a) -> DeviceM (Maybe a)
+knownOrAsked pick =
+  readState (pick . (.catalogue)) >>= \case
+    Nothing -> (asks (.state) >>= onHeos . refreshCatalogue) >> readState (pick . (.catalogue))
+    known -> pure known
 
 -- | Search TuneIn for radio stations by name or genre. Needs no account.
 --   Play one with 'playStation'.
@@ -245,11 +270,11 @@ showQueue = either id id <$> allPages (\range -> forPlayer (`GetQueue` range))
 queueNext :: [Playable] -> DeviceM ()
 -- Each one lands right after the playing track and pushes the earlier ones
 -- back, so the last is sent first.
-queueNext items = forM_ (reverse items) (enqueue AddPlayNext)
+queueNext items = traverse addition items >>= mapM_ (enqueue AddPlayNext) . reverse
 
 -- | Put these items at the end of the queue, in the order given.
 queueLast :: [Playable] -> DeviceM ()
-queueLast items = forM_ items (enqueue AddToEnd)
+queueLast items = traverse addition items >>= mapM_ (enqueue AddToEnd)
 
 -- | Empty the queue.
 clearQueue :: DeviceM ()
@@ -326,12 +351,30 @@ ensureOn =
 -- Adds one item to the queue, and waits until the device has taken it. The
 -- next one waits for that too, even when the caller of this one is gone: two
 -- at a time restart the network module of a MODEL 60n.
-enqueue :: QueueMode -> Playable -> DeviceM ()
-enqueue mode playable = do
+enqueue :: QueueMode -> Addition -> DeviceM ()
+enqueue mode add = do
   lock <- asks (.queueLock)
-  oneAtATime lock . void . waitForEvent (\e -> e.name == "player_queue_changed") 3 . voidForPlayer $ \pid -> case playable of
-    PlayTrack sid cid mid -> AddTrackToQueue pid sid cid mid mode
-    PlayContainer sid cid -> AddContainerToQueue pid sid cid mode
+  oneAtATime lock . void . waitForEvent (\e -> e.name == "player_queue_changed") 3 . voidForPlayer $ \pid -> add pid mode
+
+-- The command that puts something in the queue, but for the player and the
+-- place.
+type Addition = PlayerId -> QueueMode -> Command ()
+
+addition :: Playable -> DeviceM Addition
+addition = \case
+  PlayTrack sid mid -> pure $ \pid -> AddTrackToQueue pid sid Nothing mid
+  PlayContainer sid cid -> pure $ container sid cid
+  PlayArtist sid cid -> container sid <$> artistTracks sid cid
+ where
+  container sid cid pid = AddContainerToQueue pid sid cid
+
+-- The container with the tracks of an artist, found inside the artist's own.
+-- It is called "Tracks" on Tidal, "Top Tracks" on Deezer and "artist_tracks"
+-- on Qobuz, next to "Albums" and "Similar Artists".
+artistTracks :: SourceId -> ContainerId -> DeviceM ContainerId
+artistTracks sid artist = call (BrowseContainer sid artist Nothing) >>= maybe (throwIO NoTracks) pure . listToMaybe . mapMaybe tracks
+ where
+  tracks item = guard (item.container && "track" `T.isInfixOf` T.toCaseFold item.name) >> item.cid
 
 -- Runs an action and tells whether the player started playing after it.
 -- Waits up to 25 seconds. When it plays already no event comes: see 'play'.

@@ -1,0 +1,42 @@
+{
+  "heos": {
+    "command": "browse/search",
+    "result": "success",
+    "message": "sid=30&search=So What Miles Davis&scid=3&range=0,2&returned=3&count=1000"
+  },
+  "payload": [
+    {
+      "container": "no",
+      "mid": "13176083",
+      "type": "song",
+      "artist": "Miles Davis",
+      "album": "Kind Of Blue",
+      "album_id": "5099749522428",
+      "playable": "yes",
+      "name": "So What",
+      "image_url": "https://static.qobuz.com/images/covers/28/24/5099749522428_600.jpg"
+    },
+    {
+      "container": "no",
+      "mid": "13274",
+      "type": "song",
+      "artist": "Miles Davis",
+      "album": "Kind Of Blue (Legacy Edition)",
+      "album_id": "0888880696069",
+      "playable": "yes",
+      "name": "So What (Album Version)",
+      "image_url": "https://static.qobuz.com/images/covers/69/60/0888880696069_600.jpg"
+    },
+    {
+      "container": "no",
+      "mid": "48097770",
+      "type": "song",
+      "artist": "Miles Davis",
+      "album": "Kind Of Blue (Legacy Edition)",
+      "album_id": "pmm9oz4jkwbsc",
+      "playable": "yes",
+      "name": "So What",
+      "image_url": "https://static.qobuz.com/images/covers/sc/wb/pmm9oz4jkwbsc_600.jpg"
+    }
+  ]
+}

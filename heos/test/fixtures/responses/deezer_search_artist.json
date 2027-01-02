@@ -1,0 +1,33 @@
+{
+  "heos": {
+    "command": "browse/search",
+    "result": "success",
+    "message": "sid=5&search=Radiohead&scid=1&range=0,2&returned=3&count=29"
+  },
+  "payload": [
+    {
+      "container": "yes",
+      "type": "artist",
+      "cid": "Artists-399",
+      "playable": "no",
+      "name": "Radiohead",
+      "image_url": "http://api.deezer.com/2.0/artist/399/image?size=small"
+    },
+    {
+      "container": "yes",
+      "type": "artist",
+      "cid": "Artists-196",
+      "playable": "no",
+      "name": "The Cranberries",
+      "image_url": "http://api.deezer.com/2.0/artist/196/image?size=small"
+    },
+    {
+      "container": "yes",
+      "type": "artist",
+      "cid": "Artists-664",
+      "playable": "no",
+      "name": "Jeff Buckley",
+      "image_url": "http://api.deezer.com/2.0/artist/664/image?size=small"
+    }
+  ]
+}

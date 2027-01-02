@@ -204,7 +204,7 @@ data Command a where
   -- | 4.4.3. What a source holds, as the device sends it.
   BrowseSource :: SourceId -> Command Envelope
   -- | 4.4.4. What a container holds, as the device sends it.
-  BrowseContainer :: SourceId -> ContainerId -> (Maybe Range) -> Command Envelope
+  BrowseContainer :: SourceId -> ContainerId -> (Maybe Range) -> Command [SearchResult]
   -- | 4.4.5. The ways a source can be searched.
   GetSearchCriteria :: SourceId -> Command [SearchCriterion]
   -- | 4.4.6. Search a source for a text.
@@ -222,8 +222,9 @@ data Command a where
   PlayUrl :: PlayerId -> Text -> Command ()
   -- | 4.4.11. Add a container to the queue.
   AddContainerToQueue :: PlayerId -> SourceId -> ContainerId -> QueueMode -> Command ()
-  -- | 4.4.12. Add a track to the queue.
-  AddTrackToQueue :: PlayerId -> SourceId -> ContainerId -> MediaId -> QueueMode -> Command ()
+  -- | 4.4.12. Add a track to the queue. The specification asks for the
+  --   container as well; the track is found without it.
+  AddTrackToQueue :: PlayerId -> SourceId -> (Maybe ContainerId) -> MediaId -> QueueMode -> Command ()
   -- | 4.4.13. The saved playlists from the first, or a part of them: up
   --   to 50 or 100.
   GetPlaylists :: (Maybe Range) -> Command (Page Playlist)
@@ -293,7 +294,7 @@ decodeReply env = \case
   GetMusicSources -> decodePayload env
   GetSourceInfo{} -> decodePayload env
   BrowseSource{} -> pure env
-  BrowseContainer{} -> pure env
+  BrowseContainer{} -> decodePayload env
   GetSearchCriteria{} -> decodePayload env
   Search{} -> decodePayload env
   PlayStation{} -> pure env
@@ -393,7 +394,7 @@ commandParts = \case
   AddContainerToQueue p s c aid ->
     ("browse/add_to_queue", [pid p, sid s, cid c, "aid" .= aid])
   AddTrackToQueue p s c m aid ->
-    ("browse/add_to_queue", [pid p, sid s, cid c, mid m, "aid" .= aid])
+    ("browse/add_to_queue", [pid p, sid s] <> foldMap (pure . cid) c <> [mid m, "aid" .= aid])
   GetPlaylists range -> ("browse/browse", [sid playlistSource] <> ("range" .=? range))
   RenamePlaylist s c name -> ("browse/rename_playlist", [sid s, cid c, "name" .= name])
   DeletePlaylist s c -> ("browse/delete_playlist", [sid s, cid c])

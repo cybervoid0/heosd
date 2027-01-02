@@ -1,0 +1,42 @@
+{
+  "heos": {
+    "command": "browse/search",
+    "result": "success",
+    "message": "sid=9&search=Tycho Awake&scid=3&range=0,2&returned=3&count=3"
+  },
+  "payload": [
+    {
+      "container": "no",
+      "mid": "soundcloud:tracks:115300435",
+      "type": "song",
+      "artist": "Tycho",
+      "album": "",
+      "album_id": "",
+      "playable": "yes",
+      "name": "Awake",
+      "image_url": "https://i1.sndcdn.com/artworks-000060116506-zfp3zc-t500x500.jpg"
+    },
+    {
+      "container": "no",
+      "mid": "soundcloud:tracks:298851207",
+      "type": "song",
+      "artist": "Tycho",
+      "album": "",
+      "album_id": "",
+      "playable": "yes",
+      "name": "Awake",
+      "image_url": "https://i1.sndcdn.com/artworks-VEsr8icpGzsm-0-t500x500.jpg"
+    },
+    {
+      "container": "no",
+      "mid": "soundcloud:tracks:155143944",
+      "type": "song",
+      "artist": "Tycho",
+      "album": "",
+      "album_id": "",
+      "playable": "yes",
+      "name": "Tycho - Awake (Com Truise Remix)",
+      "image_url": "https://i1.sndcdn.com/artworks-000083292295-8cw2pn-t500x500.jpg"
+    }
+  ]
+}

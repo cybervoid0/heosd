@@ -1,0 +1,17 @@
+{
+  "heos": {
+    "command": "browse/browse",
+    "result": "success",
+    "message": "sid=30&cid=43840-TYPE-artist&returned=1&count=1"
+  },
+  "payload": [
+    {
+      "container": "yes",
+      "playable": "no",
+      "type": "container",
+      "name": "artist_tracks",
+      "image_url": "",
+      "cid": "43840-TYPE-artist_tracks"
+    }
+  ]
+}

@@ -1,6 +1,7 @@
 module Remote (remote) where
 
 import Control.Exception (Exception (displayException), Handler (Handler), catches)
+import Control.Monad (filterM)
 import Control.Monad.IO.Class (liftIO)
 import Data.Maybe (fromMaybe)
 import Data.Text (Text)
@@ -31,17 +32,23 @@ remote params = do
 
   run :: String -> DeviceM ()
   run = \case
-    ('s' : rest) -> search TrackKind (trim rest) >>= mapM_ (printTable . foundToRow)
+    ('s' : rest) -> searchHere TrackKind (trim rest) >>= mapM_ (printTable . foundToRow)
     ('p' : 't' : query) -> find TrackKind (trim query)
     ('p' : 'a' : query) -> find AlbumKind (trim query)
     line -> fromMaybe (say help) $ lookup line keys
 
   find kind query =
-    search kind query >>= \case
+    searchHere kind query >>= \case
       [] -> say "Nothing found"
       found : _ -> do
         printTable . foundToRow $ found
         playAll [found.target] >>= sayStarted
+
+  -- The first service somebody is signed in to.
+  searchHere kind query =
+    getServices >>= filterM (isSignedIn . (.sid)) >>= \case
+      [] -> [] <$ say "Nobody is signed in to a music service"
+      service : _ -> search service.sid kind query
 
   sayStarted started = say $ if started then "Playing" else "Playback has not started"
 

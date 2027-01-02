@@ -1,0 +1,41 @@
+{
+  "heos": {
+    "command": "browse/browse",
+    "result": "success",
+    "message": "sid=5&cid=Artists-399&returned=4&count=4"
+  },
+  "payload": [
+    {
+      "container": "yes",
+      "playable": "no",
+      "type": "container",
+      "name": "Radio",
+      "image_url": "",
+      "cid": "Artists-Radio-399"
+    },
+    {
+      "container": "yes",
+      "playable": "yes",
+      "type": "container",
+      "name": "Top Tracks",
+      "image_url": "",
+      "cid": "Artists-Top Tracks-399"
+    },
+    {
+      "container": "yes",
+      "playable": "no",
+      "type": "container",
+      "name": "Albums",
+      "image_url": "",
+      "cid": "Artists-Albums-399"
+    },
+    {
+      "container": "yes",
+      "playable": "no",
+      "type": "container",
+      "name": "Similar Artists",
+      "image_url": "",
+      "cid": "Artists-Similar Artists-399"
+    }
+  ]
+}
