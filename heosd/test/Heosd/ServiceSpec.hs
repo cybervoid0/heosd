@@ -13,7 +13,7 @@ import Data.Map qualified as Map
 import Data.Text (Text)
 import Data.Text qualified as T
 import Heos.Device (DeviceEnv)
-import Heos.FakeDevice (catalogueReplies, commandPath, commandQuery, doing, failReply, fixture, scripted, sent, withCatalogue, withLive)
+import Heos.FakeDevice (commandPath, commandQuery, doing, failReply, fixture, scripted, sent, withCatalogue, withLive)
 import Heos.Internal (Catalogue (..))
 import Heos.Logger (capturing)
 import Heos.Types (MusicSource (..), SearchCriterion (..), SearchKind (..), SourceId (..))
@@ -41,17 +41,26 @@ signedInTo sids = do
       | any (\sid -> ("sid=" <> BC.pack (show sid) <> "&") `BS.isPrefixOf` commandQuery line) sids -> results
       | otherwise -> failReply "browse/search" "eid=12&text=System error&syserrno=-1061"
 
+-- The same device, but this service does not work.
+inTrouble :: Int -> (ByteString -> ByteString) -> ByteString -> ByteString
+inTrouble sid reply line
+  | commandPath line == "browse/search" && ("sid=" <> BC.pack (show sid) <> "&") `BS.isPrefixOf` commandQuery line = failReply "browse/search" "eid=12&text=System error&syserrno=-9"
+  | otherwise = reply line
+
 threeServices :: DeviceEnv -> IO DeviceEnv
 threeServices = withCatalogue $ \c ->
   let ofTidal = Map.findWithDefault [] (SourceId 10) c.criteria
-   in c{criteria = Map.fromList [(SourceId 3, []), (SourceId 5, ofTidal), (SourceId 10, ofTidal), (SourceId 13, []), (SourceId 30, ofTidal)]}
+   in c{criteria = foldr (\sid -> Map.insert (SourceId sid) ofTidal) c.criteria [5, 30]}
 
 -- What a search for "x" came to: the service and the number of results, or
 -- the words for the agent; then the sources that were asked, and the default
 -- after it.
 searchFor :: [Int] -> Maybe Text -> Maybe Text -> IO (Either Text (Text, Int), [ByteString], Maybe Text)
-searchFor signedIn start wanted = do
-  reply <- signedInTo signedIn
+searchFor signedIn start wanted = signedInTo signedIn >>= \reply -> searchWith reply start wanted
+
+-- The same on a device that answers like this.
+searchWith :: (ByteString -> ByteString) -> Maybe Text -> Maybe Text -> IO (Either Text (Text, Int), [ByteString], Maybe Text)
+searchWith reply start wanted = do
   (saved, now) <- inMemory start
   (result, cmds) <- withLive reply (threeServices >=> doing (searchOn saved wanted TrackKind "x"))
   (fmap (\(service, found) -> (service.name, length found)) result,[BC.takeWhile (/= '&') query | ("browse/search", query) <- sent cmds],) <$> now
@@ -102,17 +111,32 @@ spec = describe "Heosd.Service" $ do
         result `shouldSatisfy` saying ["\"" <> name <> "\"", "There are: Deezer, Tidal, Qobuz."]
         asked `shouldBe` []
 
-    -- Heosd moved to a device that has no such service.
-    it "a default the device does not have counts as none" $
-      searchFor [10] (Just "Napster") Nothing `shouldReturn` (Right ("Tidal", 50), ["sid=5", "sid=10", "sid=30", "sid=10"], Just "Tidal")
+    -- The service is in trouble, or heosd moved to another device. What the
+    -- user chose is not replaced behind their back.
+    it "says so when the device does not have the default, and keeps it" $ do
+      (result, asked, now) <- searchFor [10] (Just "Napster") Nothing
+      result `shouldSatisfy` saying ["Napster, cannot be searched", "There are: Deezer, Tidal, Qobuz.", "ask the user"]
+      asked `shouldBe` []
+      now `shouldBe` Just "Napster"
 
-    -- SoundCloud has tracks only. The device is asked once more, and says the
-    -- same.
+    -- Deezer is down. Tidal plays, but is not remembered: the user may be
+    -- signed in to Deezer as well.
+    it "one service in trouble does not keep the others from being found" $ do
+      reply <- signedInTo [10]
+      (result, _, now) <- searchWith (inTrouble 5 reply) Nothing Nothing
+      result `shouldBe` Right ("Tidal", 50)
+      now `shouldBe` Nothing
+
+    it "does not say that nobody is signed in when a service only gave no answer" $ do
+      reply <- signedInTo []
+      (result, _, _) <- searchWith (inTrouble 5 reply) Nothing Nothing
+      result `shouldSatisfy` saying ["Without an answer: Deezer.", "Try again"]
+
+    -- SoundCloud has tracks only.
     it "says what the service cannot be searched for" $ do
-      tracks <- catalogueReplies "{\"heos\": {\"command\": \"browse/get_search_criteria\", \"result\": \"success\", \"message\": \"\"}, \"payload\": [{\"name\": \"Track\", \"scid\": 3, \"wildcard\": \"no\"}]}\r\n"
       (saved, _) <- inMemory (Just "Tidal")
       let tracksOnly = withCatalogue (\c -> c{criteria = Map.map (filter (\k -> k.name == "Track")) c.criteria})
-      (result, _) <- withLive (scripted tracks) (tracksOnly >=> doing (searchOn saved Nothing AlbumKind "x"))
+      (result, _) <- withLive (scripted []) (tracksOnly >=> doing (searchOn saved Nothing AlbumKind "x"))
       either id (const "") result `shouldBe` "Tidal cannot be searched for albums."
 
   describe "servicesText" $ do
@@ -127,6 +151,12 @@ spec = describe "Heosd.Service" $ do
     it "tells how to sign in when somewhere nobody is, and that no default is chosen" $
       listed [10] Nothing
         `shouldReturn` ["Deezer: nobody is signed in.", "Tidal: signed in.", "Qobuz: nobody is signed in.", "No default is chosen yet.", "The user signs in to a service in the HEOS app on the phone; heosd cannot do it."]
+
+    it "tells which one does not answer, and that the default is not there" $ do
+      reply <- inTrouble 5 <$> signedInTo [10, 30]
+      (saved, _) <- inMemory (Just "Napster")
+      (text, _) <- withLive reply (threeServices >=> doing (servicesText saved))
+      T.lines text `shouldBe` ["Deezer: does not answer now.", "Tidal: signed in.", "Qobuz: signed in.", "The default music service, Napster, cannot be searched on this device now."]
 
   describe "setDefault" $ do
     let choosing signedIn name = do
@@ -163,6 +193,13 @@ spec = describe "Heosd.Service" $ do
     it "an empty one is no choice" $ inEmptyDirectory $ \dir -> do
       writeFile (dir </> "service") "\n"
       (keptIn mempty (dir </> "service")).recall `shouldReturn` Nothing
+
+    -- Saved by Notepad in an encoding of its own, say. The name is then no
+    -- service, and the user is asked.
+    it "one that is not text does not end the call" $ inEmptyDirectory $ \dir -> do
+      BS.writeFile (dir </> "service") "\xFF\xFET\0"
+      name <- (keptIn mempty (dir </> "service")).recall
+      fmap T.length name `shouldSatisfy` (/= Nothing)
 
     -- There is a file where the directory should be.
     it "trouble with it is a warning in the log, not the end of the call" $ inEmptyDirectory $ \dir -> do

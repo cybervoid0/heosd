@@ -13,18 +13,20 @@ module Heosd.Service (
 ) where
 
 import Control.Exception (IOException, bracketOnError, throwIO)
-import Control.Monad (filterM, mfilter, void)
+import Control.Monad (mfilter, void)
 import Control.Monad.Reader (liftIO)
+import Data.Bifunctor (first)
 import Data.Bool (bool)
-import Data.List (find)
+import Data.ByteString qualified as BS
 import Data.Maybe (isNothing)
 import Data.Text (Text)
 import Data.Text qualified as T
+import Data.Text.Encoding (decodeUtf8Lenient)
 import Data.Text.IO.Utf8 qualified as Utf8
 import Heos.Device (DeviceM)
 import Heos.Error (CommandError (..))
 import Heos.Logger (Logger (..), Severity (Warn))
-import Heos.Operations (getServices, isSignedIn, search)
+import Heos.Operations (findService, getServices, isSignedIn, search)
 import Heos.Types (Found, MusicSource (..), SearchKind (..))
 import System.Directory (createDirectoryIfMissing, doesFileExist, removeFile, renameFile)
 import System.FilePath (takeDirectory)
@@ -44,7 +46,7 @@ data DefaultService = DefaultService
 keptIn :: Logger -> FilePath -> DefaultService
 keptIn logger path = DefaultService{recall, remember}
  where
-  recall = (doesFileExist path >>= bool (pure Nothing) (firstLine <$> Utf8.readFile path)) `catchIO` trouble Nothing
+  recall = (doesFileExist path >>= bool (pure Nothing) (firstLine . decodeUtf8Lenient <$> BS.readFile path)) `catchIO` trouble Nothing
   firstLine = mfilter (not . T.null) . Just . T.strip
   -- Another heosd may be reading the file: it finds the old name there or
   -- the new one, never half of it.
@@ -76,30 +78,44 @@ searchOn saved wanted kind query = maybe (defaultOne saved) named wanted >>= eit
 
 -- | One of the services of this device, in any letter case.
 named :: Text -> DeviceM (Either Text MusicSource)
-named wanted = pick <$> getServices
+named wanted = first unknown <$> findService wanted
  where
-  pick services = maybe (Left (unknown services)) Right (called wanted services)
   unknown [] = noServices
   unknown services =
     "No music service \"" <> wanted <> "\" can be searched here. " <> offered services <> " Spotify and Amazon Music do not let HEOS search them: the user plays those from the phone."
 
-called :: Text -> [MusicSource] -> Maybe MusicSource
-called wanted = find ((== T.toCaseFold wanted) . T.toCaseFold . (.name))
-
 -- | The one remembered. When there is none yet, and somebody is signed in to
 --   a single service, it is that one from now on. Of several the user
---   chooses.
+--   chooses, and nothing else ever takes the place of what was chosen.
 defaultOne :: DefaultService -> DeviceM (Either Text MusicSource)
-defaultOne saved = do
-  services <- getServices
-  liftIO saved.recall >>= \name -> case name >>= (`called` services) of
-    Just service -> pure (Right service)
-    Nothing ->
-      filterM (isSignedIn . (.sid)) services >>= \case
-        [service] -> Right service <$ liftIO (void (saved.remember service.name))
-        [] | null services -> pure $ Left noServices
-        [] -> pure . Left $ "Nobody is signed in to a music service on this device. " <> howToSignIn <> " " <> offered services
-        several -> pure . Left $ "Somebody is signed in to several music services: " <> names several <> ". Ask the user which one is to be the default and give it to heos_services as makeDefault. Or name one as service, for this call only."
+defaultOne saved = liftIO saved.recall >>= maybe onlyOne (\name -> first (gone name) <$> findService name)
+ where
+  gone _ [] = noServices
+  gone name services = missing name <> " " <> offered services <> " Try again in a minute, or ask the user which one to use instead."
+  onlyOne =
+    getServices >>= \case
+      [] -> pure $ Left noServices
+      services -> do
+        answers <- traverse signIn services
+        let those answer = [service | (service, a) <- zip services answers, a == answer]
+        case (those SignedIn, those NoAnswer) of
+          ([service], []) -> Right service <$ liftIO (void (saved.remember service.name))
+          -- The user may be signed in to the silent one as well: not to be
+          -- settled for good today.
+          ([service], _) -> pure $ Right service
+          ([], []) -> pure . Left $ "Nobody is signed in to a music service on this device. " <> howToSignIn <> " " <> offered services
+          ([], silent) -> pure . Left $ "No music service can be searched right now. Without an answer: " <> names silent <> ". Try again in a minute."
+          (several, _) -> pure . Left $ "Somebody is signed in to several music services: " <> names several <> ". Ask the user which one is to be the default and give it to heos_services as makeDefault. Or name one as service, for this call only."
+
+data SignIn = SignedIn | Nobody | NoAnswer deriving (Eq)
+
+-- One service in trouble does not keep the others from being found. What the
+-- trouble is goes to the log with the command.
+signIn :: MusicSource -> DeviceM SignIn
+signIn service = (bool Nobody SignedIn <$> isSignedIn service.sid) `catch` \(_ :: CommandError) -> pure NoAnswer
+
+missing :: Text -> Text
+missing name = "The default music service, " <> name <> ", cannot be searched on this device now."
 
 -- | The services of this device, one per line: whether somebody is signed in,
 --   and which one is the default.
@@ -108,13 +124,19 @@ servicesText saved =
   getServices >>= \case
     [] -> pure noServices
     services -> do
-      chosen <- (>>= (`called` services)) <$> liftIO saved.recall
-      signedIn <- traverse (isSignedIn . (.sid)) services
-      let line service here = service.name <> ": " <> (if here then "signed in" else "nobody is signed in") <> (if Just service.sid == ((.sid) <$> chosen) then ", the default" else "") <> "."
+      chosen <- liftIO saved.recall
+      answers <- traverse signIn services
+      theDefault <- maybe (pure Nothing) (fmap (either (const Nothing) (Just . (.sid))) . findService) chosen
+      let line service answer = service.name <> ": " <> inWords answer <> (if Just service.sid == theDefault then ", the default" else "") <> "."
       pure . T.intercalate "\n" $
-        zipWith line services signedIn
-          <> ["No default is chosen yet." | isNothing chosen]
-          <> [howToSignIn | not (and signedIn)]
+        zipWith line services answers
+          <> [maybe "No default is chosen yet." missing chosen | isNothing theDefault]
+          <> [howToSignIn | Nobody `elem` answers]
+ where
+  inWords = \case
+    SignedIn -> "signed in"
+    Nobody -> "nobody is signed in"
+    NoAnswer -> "does not answer now"
 
 -- | Remember this service as the default, if somebody is signed in to it.
 setDefault :: DefaultService -> Text -> DeviceM (Either Text Text)

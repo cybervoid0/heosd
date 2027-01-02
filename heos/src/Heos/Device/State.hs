@@ -13,17 +13,20 @@ module Heos.Device.State (
   eventTracker,
   refreshCatalogue,
   services,
+  told,
+  patiently,
   searchBy,
   DeviceState (..),
   Catalogue (..),
   LiveState (..),
 ) where
 
+import Control.Applicative ((<|>))
 import Control.Monad (forM, forever)
 import Control.Monad.Reader (asks)
 import Data.Map.Strict (Map, fromList)
 import Data.Map.Strict qualified as Map
-import Data.Maybe (isJust)
+import Data.Maybe (catMaybes, isJust)
 import Data.Text (unpack)
 import Data.Void (Void)
 import Heos.Command.Heos (Command (..))
@@ -49,7 +52,7 @@ import Heos.Types (
  )
 import Heos.Url (lookupParam, renderUrlParams)
 import Text.Read (readMaybe)
-import UnliftIO (TChan, TVar, atomically, catch, displayException, handle, modifyTVar', readTChan, readTVarIO, throwIO, try)
+import UnliftIO (MonadUnliftIO, TChan, TVar, atomically, catch, displayException, handle, modifyTVar', readTChan, readTVarIO, throwIO, try)
 import UnliftIO.Concurrent (threadDelay)
 
 -- | Read everything about the device: its players, sources and
@@ -71,18 +74,23 @@ getCatalogue known = do
   players <- sendCommand GetPlayers
   player <- getPlayer
   sources <- sendCommand GetMusicSources
-  criteria <- fromList <$> forM sources (\ms -> (ms.sid,) <$> criteriaOf ms)
+  criteria <- fromList . catMaybes <$> forM sources (\ms -> fmap (ms.sid,) <$> criteriaOf ms)
   pure Catalogue{sources, players, criteria, account, player}
  where
   -- One source that does not tell how to search it keeps what was known
-  -- about it, or is left without search; the rest of the device works.
-  -- Silence may only mean that the device is waking up, so a silent source
-  -- is asked once more.
+  -- about it; the rest of the device works. Silence may only mean that the
+  -- device is waking up, so a silent source is asked once more.
   criteriaOf ms =
-    ask `catch` (\case NoReply -> ask; e -> throwIO e) `catch` \(e :: CommandError) ->
-      Map.findWithDefault [] ms.sid known <$ logMsg Warn ("Cannot read how to search in " <> unpack ms.name <> ": " <> displayException e)
+    (Just <$> ask) `catch` (\case NoReply -> Just <$> ask; e -> throwIO e) `catch` \e ->
+      (Map.lookup ms.sid known <|> (if forGood e then Just [] else Nothing)) <$ logMsg Warn ("Cannot read how to search in " <> unpack ms.name <> ": " <> displayException e)
    where
     ask = patiently $ sendCommand (GetSearchCriteria ms.sid)
+  -- "Command could not be executed": this source has no search. But after a
+  -- system error, a busy device or silence nothing is known, and the source is
+  -- left out of the criteria, to be asked about later.
+  forGood = \case
+    Refused (Just eid) _ -> eid `notElem` [12, 13]
+    _ -> False
 
 -- | Read again what the device is: its account, its players, its sources and
 --   how to search them. Throws 'CommandError' when that fails, and then the
@@ -93,9 +101,9 @@ refreshCatalogue state = do
   catalogue <- getCatalogue known
   atomically . modifyTVar' state $ \s -> s{catalogue}
 
--- Asks a busy device once more, a second later: "Processing previous
+-- | Asks a busy device once more, a second later: "Processing previous
 -- command" passes by itself.
-patiently :: HeosM a -> HeosM a
+patiently :: (MonadUnliftIO m) => m a -> m a
 patiently ask =
   ask `catch` \case
     Refused (Just 13) _ -> threadDelay 1_000_000 >> ask
@@ -121,8 +129,9 @@ askTrack pid =
     NoReply -> throwIO NoReply
     why -> Nothing <$ logMsg Warn ("Cannot read the track that is playing: " <> displayException why)
 
--- Signs in with the account of the parameters, if one is given. A refusal
--- is logged and gives Nothing.
+-- Signs in with the account of the parameters, if one is given. When the
+-- device does not accept it, that is logged and gives Nothing: the radio, the
+-- volume and the rest work without an account.
 signIn :: HeosM (Maybe Account)
 signIn =
   asks (.params.account) >>= \case
@@ -130,8 +139,8 @@ signIn =
     Just creds ->
       try (sendCommand (AccountSignIn creds)) >>= \case
         Right acc -> acc <$ logMsg Info "Signed in"
-        Left (Refused eid msg) -> Nothing <$ logMsg Warn ("Sign-in refused: " <> show (eid, msg) <> ", streaming is off")
-        Left other -> throwIO other
+        Left NoReply -> throwIO NoReply
+        Left why -> Nothing <$ logMsg Warn ("Sign-in failed, streaming is off: " <> displayException why)
 
 -- | Keep the state current: read events from the channel forever and
 --   write what they change into the state.
@@ -186,3 +195,8 @@ services cat = [s | s <- cat.sources, isJust (searchBy s.sid TrackKind cat)]
 --   Tidal and may be 7 elsewhere.
 searchBy :: SourceId -> SearchKind -> Catalogue -> Maybe SearchCriteriaId
 searchBy sid kind cat = Map.lookup sid cat.criteria >>= criterionFor kind
+
+-- | Whether the device has told how this source is searched, even if only that
+--   it is not.
+told :: Catalogue -> SourceId -> Bool
+told cat sid = Map.member sid cat.criteria

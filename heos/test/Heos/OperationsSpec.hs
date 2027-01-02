@@ -506,6 +506,30 @@ spec = describe "Heos.Operations" $ do
       (found, _) <- withLive (scripted replies) (withCatalogue offline >=> doing getServices)
       map (.name) found `shouldContain` ["Tidal"]
 
+    -- Tidal told how to search it, Qobuz was too busy to. Without asking
+    -- again there would be no Qobuz until the next reconnect.
+    it "asks the device again when one of them has not told how to search it" $ do
+      replies <- fixture "search_criteria.json" >>= catalogueReplies
+      (found, _) <- withLive (scripted replies) (withCatalogue (\c -> c{criteria = Map.delete (SourceId 30) c.criteria}) >=> doing getServices)
+      map (.name) found `shouldContain` ["Qobuz"]
+
+  describe "findService" $ do
+    it "finds a service in any letter case, and asks nothing" $ do
+      (found, cmds) <- withLive replyTo (doing (findService "TIDAL"))
+      either (const "") (.name) found `shouldBe` "Tidal"
+      cmds `shouldBe` []
+
+    -- Qobuz never answers. Who wants Tidal does not wait for it every time.
+    it "does not ask about the others when this one is known" $ do
+      (found, cmds) <- withLive replyTo (withCatalogue (\c -> c{criteria = Map.delete (SourceId 30) c.criteria}) >=> doing (findService "Tidal"))
+      either (const "") (.name) found `shouldBe` "Tidal"
+      cmds `shouldBe` []
+
+    it "asks the device again for one it does not know" $ do
+      replies <- fixture "search_criteria.json" >>= catalogueReplies
+      (found, _) <- withLive (scripted replies) (withCatalogue (\c -> c{criteria = Map.delete (SourceId 30) c.criteria}) >=> doing (findService "qobuz"))
+      either (const "") (.name) found `shouldBe` "Qobuz"
+
   describe "isSignedIn" $ do
     let asking reply = withLive (scripted [("browse/search", reply)]) (doing (isSignedIn (SourceId 10)))
 
@@ -518,8 +542,15 @@ spec = describe "Heos.Operations" $ do
     it "is not so when the service knows no account" $
       fst <$> asking (failReply "browse/search" "eid=12&text=System error&syserrno=-1061") `shouldReturn` False
 
-    it "other trouble of the service does not mean that nobody is signed in" $
-      fst <$> asking (failReply "browse/search" "eid=12&text=System error&syserrno=-9") `shouldReturn` True
+    it "other trouble of the service tells nothing about the account, and is thrown" $
+      asking (failReply "browse/search" "eid=12&text=System error&syserrno=-9") `shouldThrow` (== Refused (Just 12) (Just "System error"))
+
+    it "asks a busy device once more" $ do
+      results <- fixture "search_ok_computer.json"
+      let busyOnce line = if commandPath line == "browse/search" then (if number line == 0 then failReply "browse/search" "eid=13&text=Processing previous command" else results) else replyTo line
+      (signedIn, cmds) <- withLive busyOnce (doing (isSignedIn (SourceId 10)))
+      signedIn `shouldBe` True
+      length cmds `shouldBe` 2
 
   describe "search" $ do
     -- Each kind gets the service's own number for it: on Tidal 3 for tracks,
@@ -547,6 +578,13 @@ spec = describe "Heos.Operations" $ do
     it "throws NotSignedIn when nobody is signed in to the service" $
       withLive (scripted [("browse/search", failReply "browse/search" "eid=12&text=System error&syserrno=-1061")]) (doing (search (SourceId 10) TrackKind "x"))
         `shouldThrow` (== NotSignedIn)
+
+    -- Deezer has no search for playlists and says so at the start: there is
+    -- nothing to ask again.
+    it "throws NotSearchable at once for a kind the service does not have" $ do
+      let noPlaylists = withCatalogue (\c -> c{criteria = Map.map (filter (\k -> k.name /= "Playlist")) c.criteria})
+      (_, cmds) <- withLive replyTo $ \d -> (noPlaylists d >>= doing (search (SourceId 10) PlaylistKind "x")) `shouldThrow` (== NotSearchable)
+      cmds `shouldBe` []
 
     -- The device says once more that it cannot be searched.
     it "throws NotSearchable when the source cannot be searched, and does not search" $ do

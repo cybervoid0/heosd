@@ -8,8 +8,8 @@ may call a service unavailable long after somebody has signed in to it.
 
 New:
 
-* `getServices` lists the music services that can be searched, and
-  `isSignedIn` asks one of them whether somebody is signed in.
+* `getServices` lists the music services that can be searched, `findService`
+  gives one by its name, and `isSignedIn` asks it whether somebody is signed in.
 * Search and the queue work with Qobuz, Deezer and SoundCloud, and not only with
   Tidal. An artist is now played on Tidal, Qobuz and Deezer. Albums and
   playlists of Qobuz, which the device marks unplayable and takes all the same,
@@ -24,7 +24,9 @@ Changed:
 * `AddTrackToQueue` takes `Maybe ContainerId`, and `BrowseContainer` answers with
   `[SearchResult]`.
 * `CommandError` has `NotSignedIn`, `NotSearchable` and `NoTracks`, and no
-  `NowhereToSearch`.
+  `NowhereToSearch`. A command of any kind that is refused for want of an
+  account now fails with `NotSignedIn`, and not with `Refused (Just 8)` or
+  `Refused (Just 12)`.
 
 ## 0.6.1.0 -- 2027-01-02
 

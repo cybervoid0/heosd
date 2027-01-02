@@ -42,6 +42,7 @@ module Heos.Operations (
 
   -- * Search
   getServices,
+  findService,
   isSignedIn,
   search,
   searchStations,
@@ -70,10 +71,10 @@ module Heos.Operations (
 ) where
 
 import Control.Applicative ((<|>))
-import Control.Monad (forM_, guard, mfilter, unless, void, when)
+import Control.Monad (forM_, guard, unless, void, when)
 import Control.Monad.Reader (asks)
-import Data.List (unsnoc)
-import Data.Maybe (fromMaybe, isJust, listToMaybe, mapMaybe)
+import Data.List (find, unsnoc)
+import Data.Maybe (isJust, listToMaybe, mapMaybe)
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Time (NominalDiffTime)
@@ -81,7 +82,7 @@ import Heos.Command.Avr (AvrCommand (..))
 import Heos.Command.Heos (Command (..), Page (..), Range (..))
 import Heos.Connection.Avr (sendAvrCommand)
 import Heos.Connection.Heos (getPlayerId, sendCommand, subscribe)
-import Heos.Device.State (refreshCatalogue, searchBy, services)
+import Heos.Device.State (patiently, refreshCatalogue, searchBy, services, told)
 import Heos.Device.Types (Catalogue (..), DeviceEnv (..), DeviceM, DeviceState (..), LiveState (..), onAvr, onHeos)
 import Heos.Envelope.Heos (HeosEvent (..), eventPid)
 import Heos.Error (AvrError (..), CommandError (..))
@@ -218,16 +219,29 @@ setMute state = voidForPlayer (`SetMute` state)
 --   is signed in to them or not: see 'isSignedIn'. Spotify and Amazon Music
 --   are not here, the device does not let anyone search them.
 getServices :: DeviceM [MusicSource]
-getServices = fromMaybe [] <$> knownOrAsked (mfilter (not . null) . Just . services)
+getServices = services <$> catalogueThat knowsAll
+
+-- | One of 'getServices' by its name, in any letter case. 'Left' is those there
+--   are, when none has this name.
+--
+-- > tidal <- findService "tidal"
+findService :: Text -> DeviceM (Either [MusicSource] MusicSource)
+findService name = (\cat -> maybe (Left (services cat)) Right (named cat)) <$> catalogueThat (\cat -> isJust (named cat) || knowsAll cat)
+ where
+  named = find (\s -> T.toCaseFold s.name == T.toCaseFold name) . services
+
+-- There are services, and every source has told how it is searched.
+knowsAll :: Catalogue -> Bool
+knowsAll cat = not (null (services cat)) && all (told cat . (.sid)) cat.sources
 
 -- | Whether somebody is signed in to this music service. The service is
---   asked, by a small search, which takes about half a second.
+--   asked, by a small search, which takes about half a second. Throws
+--   'CommandError' when it has some other trouble, which tells nothing about
+--   the account.
 isSignedIn :: SourceId -> DeviceM Bool
 isSignedIn sid =
-  (True <$ searchIn sid TrackKind "a" (Just (Range 0 0))) `catch` \case
+  (True <$ patiently (searchIn sid TrackKind "a" (Just (Range 0 0)))) `catch` \case
     NotSignedIn -> pure False
-    -- The service has some other trouble, and that is not for lack of an account.
-    Refused _ _ -> pure True
     e -> throwIO e
 
 -- | Search a music service by name for an artist, album, track or playlist,
@@ -240,18 +254,17 @@ search :: SourceId -> SearchKind -> Text -> DeviceM [Found]
 search sid kind query = mapMaybe (toFound sid) <$> searchIn sid kind query Nothing
 
 searchIn :: SourceId -> SearchKind -> Text -> Maybe Range -> DeviceM [SearchResult]
-searchIn sid kind query range =
-  knownOrAsked (searchBy sid kind) >>= \case
-    Nothing -> throwIO NotSearchable
-    Just scid -> call (Search sid query scid range)
+searchIn sid kind query range = do
+  cat <- catalogueThat (`told` sid)
+  scid <- maybe (throwIO NotSearchable) pure (searchBy sid kind cat)
+  call (Search sid query scid range)
 
--- Looks it up in the catalogue, and when it is not there reads the catalogue
--- anew: the device may have been too busy to tell when it was asked.
-knownOrAsked :: (Catalogue -> Maybe a) -> DeviceM (Maybe a)
-knownOrAsked pick =
-  readState (pick . (.catalogue)) >>= \case
-    Nothing -> (asks (.state) >>= onHeos . refreshCatalogue) >> readState (pick . (.catalogue))
-    known -> pure known
+-- The catalogue, read anew when it is not complete enough: the device may
+-- have been too busy to tell everything when it was asked.
+catalogueThat :: (Catalogue -> Bool) -> DeviceM Catalogue
+catalogueThat complete = do
+  cat <- readState (.catalogue)
+  if complete cat then pure cat else (asks (.state) >>= onHeos . refreshCatalogue) >> readState (.catalogue)
 
 -- | Search TuneIn for radio stations by name or genre. Needs no account.
 --   Play one with 'playStation'.

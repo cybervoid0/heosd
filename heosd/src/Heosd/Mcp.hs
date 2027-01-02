@@ -133,7 +133,7 @@ serverInfo :: McpServerInfo
 serverInfo =
   McpServerInfo
     { serverName = "heosd"
-    , serverVersion = "0.2.0"
+    , serverVersion = "0.2.1"
     , serverInstructions =
         "Plays music at home on a HEOS device. To play something, call heos_play_music \
         \with what the user asked for. When the user wants to choose, or the best match was the wrong one, \

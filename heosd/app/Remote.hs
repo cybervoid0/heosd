@@ -1,8 +1,8 @@
 module Remote (remote) where
 
 import Control.Exception (Exception (displayException), Handler (Handler), catches)
-import Control.Monad (filterM)
 import Control.Monad.IO.Class (liftIO)
+import Data.Bool (bool)
 import Data.Maybe (fromMaybe)
 import Data.Text (Text)
 import Data.Text qualified as T
@@ -46,9 +46,12 @@ remote params = do
 
   -- The first service somebody is signed in to.
   searchHere kind query =
-    getServices >>= filterM (isSignedIn . (.sid)) >>= \case
-      [] -> [] <$ say "Nobody is signed in to a music service"
-      service : _ -> search service.sid kind query
+    getServices >>= firstSignedIn >>= \case
+      Nothing -> [] <$ say "Nobody is signed in to a music service"
+      Just service -> search service.sid kind query
+  firstSignedIn = \case
+    [] -> pure Nothing
+    service : rest -> isSignedIn service.sid >>= bool (firstSignedIn rest) (pure (Just service))
 
   sayStarted started = say $ if started then "Playing" else "Playback has not started"
 

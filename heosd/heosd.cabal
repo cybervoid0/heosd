@@ -1,6 +1,6 @@
 cabal-version:      3.12
 name:               heosd
-version:            0.2.0
+version:            0.2.1
 synopsis:           A daemon that lets an AI agent play music on a HEOS device
 description:
     Exposes a Denon or Marantz receiver as an MCP server: a small set of
@@ -60,6 +60,7 @@ library
                       Heosd.Service
     build-depends:    heos
                     , text
+                    , bytestring
                     , directory
                     , filepath
                     , mtl

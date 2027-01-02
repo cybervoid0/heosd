@@ -108,8 +108,8 @@ withSocket limit addr act = U.bracket open close $ \s -> connectOrLost s >> act 
 
 -- | Send a command and wait for its reply. Commands go one at a time.
 --
---   Throws 'Refused' when the device refuses the command, 'NoReply'
---   when no reply comes in time, 'Unreadable' when the reply cannot be
+--   Throws 'Refused' when the device refuses the command, 'NotSignedIn' when
+--   it does so for want of an account, 'NoReply' when no reply comes in time, 'Unreadable' when the reply cannot be
 --   understood, and 'ConnectionLost' when the connection drops.
 --
 -- > volume <- sendCommand (GetVolume pid)

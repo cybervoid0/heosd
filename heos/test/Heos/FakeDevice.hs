@@ -59,7 +59,7 @@ import Foreign.Marshal.Alloc (allocaBytes)
 import Heos.App (runApp)
 import Heos.Internal (AvrEnv, Catalogue (..), DeviceEnv (..), DeviceM, DeviceState (..), Envelope, HeosEnv (..), HeosParams (..), HeosSockets (..), HeosState (..), LiveState (..), decodePayload, emptyPending, feedChunk, interruptibly, newEnv, recv, sendAll, serving)
 import Heos.Logger (Severity (..))
-import Heos.Types (Network (..), OnOff (..), PlayState (..), Player (..), PlayerId (..), RepeatMode (..), SourceId (..))
+import Heos.Types (MusicSource (..), Network (..), OnOff (..), PlayState (..), Player (..), PlayerId (..), RepeatMode (..), SourceId (..))
 import Network.Socket (
   Family (AF_INET, AF_UNIX),
   HostAddress,
@@ -308,14 +308,14 @@ withLiveState :: (LiveState -> LiveState) -> DeviceEnv -> IO DeviceEnv
 withLiveState f d = d <$ atomically (modifyTVar' d.state (\s -> s{live = f s.live}))
 
 -- What the device would have been found with: the recorded players and
--- sources, Tidal's criteria for Tidal (sid 10), none for TuneIn (sid 3).
+-- sources, Tidal's criteria for Tidal (sid 10), none for the others.
 recordedCatalogue :: IO Catalogue
 recordedCatalogue = do
   player <- recorded "get_player_info.json"
   players <- recorded "get_players.json"
   sources <- recorded "get_music_sources.json"
   tidal <- recorded "search_criteria.json"
-  pure Catalogue{player, players, sources, criteria = Map.fromList [(SourceId 10, tidal), (SourceId 3, [])], account = Nothing}
+  pure Catalogue{player, players, sources, criteria = Map.fromList [(s.sid, if s.sid == SourceId 10 then tidal else []) | s <- sources], account = Nothing}
 
 -- The payload of a recorded reply, decoded.
 recorded :: (FromJSON a) => FilePath -> IO a

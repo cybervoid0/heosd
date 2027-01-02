@@ -8,7 +8,7 @@ module Heos.DeviceSpec (spec) where
 import Control.Concurrent.Async (race, withAsync)
 import Control.Concurrent.STM (TChan, TVar, atomically, check, modifyTVar', newTVarIO, readTVar, readTVarIO)
 import Control.Exception (bracket)
-import Control.Monad (void)
+import Control.Monad (forM_, void)
 import Control.Retry (constantDelay)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
@@ -284,7 +284,7 @@ spec = do
       reply <- startUpReplies
       let silent line = if "get_search_criteria?sid=10&" `BS.isInfixOf` line then "" else reply line
       (DeviceState{catalogue}, _) <- withFakeWith params{commandTimeout = 0.1} silent (\conn _ -> initialize conn)
-      Map.lookup (SourceId 10) (length <$> catalogue.criteria) `shouldBe` Just 0
+      Map.lookup (SourceId 10) (length <$> catalogue.criteria) `shouldBe` Nothing
       length (filter (== 4) (map length (Map.elems catalogue.criteria))) `shouldBe` 10
 
     it "keeps the players the device lists" $ do
@@ -387,6 +387,15 @@ spec = do
       (DeviceState{catalogue}, commands) <- withFakeWith signedIn refusing (\conn _ -> initialize conn)
       catalogue.account `shouldBe` Nothing
       map (commandPath . snd) commands `shouldContain` ["browse/get_music_sources"]
+
+    -- The same in the other words the specification has for it. Nobody has
+    -- seen them from a device yet.
+    it "carries on without an account however the device words the refusal" $ do
+      reply <- startUpReplies
+      forM_ ["eid=8&text=User not logged in", "eid=12&text=System error&syserrno=-1232", "eid=12&text=System error&syserrno=-9"] $ \why -> do
+        let refusing line = if commandPath line == "system/sign_in" then failReply "system/sign_in" why else reply line
+        (DeviceState{catalogue}, _) <- withFakeWith signedIn refusing (\conn _ -> initialize conn)
+        catalogue.account `shouldBe` Nothing
 
     -- Stage 34: what the start-up tells the log. The messages are matched
     -- by what they must carry (what, why), not by their wording.
