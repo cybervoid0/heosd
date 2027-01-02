@@ -4,7 +4,7 @@ import Control.Concurrent (threadDelay)
 import Control.Concurrent.Async (concurrently)
 import Control.Concurrent.STM (atomically, newTVarIO, stateTVar)
 import Control.Exception (try)
-import Control.Monad (void, when)
+import Control.Monad (unless, void, when)
 import Data.ByteString.Char8 qualified as BC
 import Data.List (isInfixOf, isPrefixOf)
 import Data.Maybe (isJust)
@@ -151,10 +151,12 @@ spec = do
     it "complains once, not on every attempt, about a port that stays closed" $ do
       (spy, seen) <- capturing
       port <- freePort
-      _ <- withAvr (Just (ampParams port){logger = spy, reopenDelay = 0.01}) loopback $ \_ -> threadDelay 200000
+      -- Until three attempts are in the log: on Windows a closed port takes
+      -- longer to refuse than on the other systems.
+      let untilThree = seen >>= \entries -> unless (length entries > 2) (threadDelay 10000 >> untilThree)
+      bounded . withAvr (Just (ampParams port){logger = spy, reopenDelay = 0.01}) loopback $ const untilThree
       entries <- seen
       length (complaints entries) `shouldBe` 1
-      length entries `shouldSatisfy` (> 2)
 
     -- 192.0.2.1 is set aside for examples: nobody answers there. Left to
     -- the system, the attempt would take over a minute.

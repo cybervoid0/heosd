@@ -4,7 +4,7 @@ import Control.Concurrent (forkIO, newEmptyMVar, putMVar, takeMVar, threadDelay)
 import Control.Concurrent.Async (async, cancel, concurrently, race, wait, withAsync)
 import Control.Concurrent.STM (TChan, TVar, atomically, check, modifyTVar', newEmptyTMVarIO, newTVarIO, readTChan, readTVar, readTVarIO)
 import Control.Exception (SomeException, bracket, try)
-import Control.Monad (forM_, forever)
+import Control.Monad (forM_, forever, when)
 import Control.Retry (constantDelay)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
@@ -21,6 +21,7 @@ import Heos.Internal qualified as Heos
 import Heos.Logger (Severity (..), capturing)
 import Heos.Types (ContainerId (..), Player (..), PlayerId (..), SourceId (..))
 import Network.Socket (Family (AF_UNIX), Socket, SocketType (Stream), close, socketPair)
+import System.Info (os)
 import System.Timeout (timeout)
 import Test.Hspec
 
@@ -343,7 +344,8 @@ spec = do
     -- The device keeps the connection but has stopped reading, and what we
     -- send no longer fits on the way. A name of 5 MB makes that happen at
     -- once. Every other command waits for this one to end.
-    it "a command the device does not take in ends the connection in time" $
+    it "a command the device does not take in ends the connection in time" $ do
+      when (os == "mingw32") $ pendingWith "Windows takes in all of it at once, read or not"
       withSocketPair $ \(ours, _) ->
         timeout 3_000_000 (run ours $ \conn -> sendCommand conn (RenamePlaylist (SourceId 1025) (ContainerId "1") (T.decodeUtf8 (BC.replicate 5_000_000 'x'))))
           `shouldThrow` isConnectionLost
@@ -614,7 +616,8 @@ spec = do
     -- The sender is forked first and sends only once the reader is gone:
     -- closing the socket ends runConnection at once, so nothing can be
     -- forked after that from inside the action.
-    it "a command sent after the device went away fails with ConnectionLost" $
+    it "a command sent after the device went away fails with ConnectionLost" $ do
+      when (os == "mingw32") $ pendingWith "Windows lets one write to a pair whose other end is closed"
       withSocketPair $ \(ours, theirs) -> do
         result <- newEmptyMVar
         _ <- timeout 2000000 $ try @SomeException $ run ours $ \conn -> do

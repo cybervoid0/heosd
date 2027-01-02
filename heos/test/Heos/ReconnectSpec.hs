@@ -507,7 +507,9 @@ reconnectingSpec = describe "reconnecting" $ do
             n <- atomically (modifyTVar' asked (+ 1) >> readTVar asked)
             when (n >= 5) (readMVar listening)
             pure loopback
-          params = withHeos (\h -> h{retryPolicy = exponentialBackoff 100000}) (paramsFor port amp)
+          -- Windows takes two seconds to say that a port is closed: not
+          -- waited for, or four of them would take all the time there is.
+          params = withHeos (\h -> h{retryPolicy = exponentialBackoff 100000, commandTimeout = 0.5}) (paramsFor port amp)
       (start, _) <- counting
       started <- newEmptyMVar
       dropped <- newEmptyMVar

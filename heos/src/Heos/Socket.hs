@@ -25,6 +25,7 @@ module Heos.Socket (
 ) where
 
 import Control.Concurrent.Async (async, wait)
+import Control.Exception (IOException, handle, onException)
 import Data.ByteString (ByteString)
 import Network.Socket (SockAddr, Socket)
 import Network.Socket qualified as S
@@ -34,7 +35,14 @@ import System.Info (os)
 -- | Receive at most this many bytes; an empty answer means that the other
 --   side has closed the connection.
 recv :: Socket -> Int -> IO ByteString
-recv sock = onWindows . BS.recv sock
+recv sock size
+  | windows = interruptibly (BS.recv sock size) `onException` hangUp
+  | otherwise = BS.recv sock size
+ where
+  -- Windows resets a connection that is closed while somebody waits on it,
+  -- and the device may lose the command sent just before. After a goodbye
+  -- it is closed in the usual way.
+  hangUp = handle (\(_ :: IOException) -> pure ()) (S.shutdown sock S.ShutdownBoth)
 
 -- | Receive one datagram: its bytes and who sent it.
 recvFrom :: Socket -> Int -> IO (ByteString, SockAddr)
@@ -50,7 +58,10 @@ sendAll sock = onWindows . BS.sendAll sock
 
 -- Elsewhere the originals can be interrupted as they are.
 onWindows :: IO a -> IO a
-onWindows = if os == "mingw32" then interruptibly else id
+onWindows = if windows then interruptibly else id
+
+windows :: Bool
+windows = os == "mingw32"
 
 -- | Run an action that cannot be interrupted, so that waiting for it can.
 --   The action runs in a thread of its own. Whoever is cancelled leaves at
