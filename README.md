@@ -28,7 +28,18 @@ All it takes is Node 18 or newer. In Claude Code:
 claude mcp add heos -- npx -y heos-mcp
 ```
 
-In ChatGPT, the desktop app, [fill in this form](npm/heos-mcp/README.md#install).
+In ChatGPT, the desktop app, [fill in this form](npm/heos-mcp/README.md#install),
+or run one command and restart the app:
+
+```sh
+npx -y "@openai/codex" mcp add heos -- npx -y heos-mcp
+```
+
+In PowerShell on Windows the first word is `npx.cmd`:
+
+```powershell
+npx.cmd -y "@openai/codex" mcp add heos -- npx -y heos-mcp
+```
 
 [heos-mcp](https://www.npmjs.com/package/heos-mcp) brings a ready binary for each
 of these systems. More on the clients and the settings is in

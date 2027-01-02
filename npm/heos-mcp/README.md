@@ -33,12 +33,16 @@ ChatGPT, in the desktop app:
 
 In some versions of the app the form is under Settings → MCP servers → Add server.
 
-ChatGPT in a browser does not see servers added this way. Codex shares them with
-the desktop app, so this does the same:
+Or skip the form: Codex shares its servers with the desktop app, so this command
+does the same. Restart the app after it.
 
 ```sh
-codex mcp add heos -- npx -y heos-mcp
+npx -y "@openai/codex" mcp add heos -- npx -y heos-mcp
 ```
+
+In PowerShell on Windows write `npx.cmd` for the first `npx`.
+
+ChatGPT in a browser does not see servers added this way.
 
 A client with a JSON config:
 
