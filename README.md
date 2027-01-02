@@ -28,8 +28,7 @@ All it takes is Node 18 or newer. In Claude Code:
 claude mcp add heos -- npx -y heos-mcp
 ```
 
-In ChatGPT, the desktop app: Settings → MCP servers → Add server, STDIO, the
-command `npx` with the arguments `-y` and `heos-mcp`.
+In ChatGPT, the desktop app, [fill in this form](npm/heos-mcp/README.md#install).
 
 [heos-mcp](https://www.npmjs.com/package/heos-mcp) brings a ready binary for each
 of these systems. More on the clients and the settings is in
