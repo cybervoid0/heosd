@@ -230,9 +230,9 @@ findService name = (\cat -> maybe (Left (services cat)) Right (named cat)) <$> c
  where
   named = find (\s -> T.toCaseFold s.name == T.toCaseFold name) . services
 
--- There are services, and every source has told how it is searched.
+-- There are services, and each has told how it is searched.
 knowsAll :: Catalogue -> Bool
-knowsAll cat = not (null (services cat)) && all (told cat . (.sid)) cat.sources
+knowsAll cat = not (null (services cat)) && and [told cat s.sid | s <- cat.sources, s.sourceType == "music_service"]
 
 -- | Whether somebody is signed in to this music service. The service is
 --   asked, by a small search, which takes about half a second. Throws
@@ -264,7 +264,11 @@ searchIn sid kind query range = do
 catalogueThat :: (Catalogue -> Bool) -> DeviceM Catalogue
 catalogueThat complete = do
   cat <- readState (.catalogue)
-  if complete cat then pure cat else (asks (.state) >>= onHeos . refreshCatalogue) >> readState (.catalogue)
+  if complete cat then pure cat else (anew `catch` enough cat) >> readState (.catalogue)
+ where
+  anew = asks (.state) >>= onHeos . refreshCatalogue
+  -- A busy device is no reason to lose the services that are known.
+  enough cat e = when (null (services cat)) $ throwIO (e :: CommandError)
 
 -- | Search TuneIn for radio stations by name or genre. Needs no account.
 --   Play one with 'playStation'.

@@ -16,12 +16,10 @@ Denon and Marantz receivers, amplifiers and speakers.
 
 ## Example
 
-Set the volume, find an album on the first music service somebody is signed in
-to, and play it:
+Set the volume, find an album on Tidal and play it:
 
 ```haskell
 {-# LANGUAGE LambdaCase, OverloadedRecordDot, OverloadedStrings #-}
-import Control.Monad (filterM)
 import Heos
 import System.IO (stderr)
 
@@ -34,11 +32,12 @@ main = do
     device <- getDevice
     started <- runApp device $ do
       setVolume 15
-      services <- getServices >>= filterM (isSignedIn . (.sid))
-      found <- traverse (\service -> search service.sid AlbumKind "Kind of Blue") (take 1 services)
-      case concat found of
-        [] -> pure False
-        album : _ -> playAll [album.target]
+      findService "Tidal" >>= \case
+        Left _ -> pure False
+        Right tidal ->
+          search tidal.sid AlbumKind "Kind of Blue" >>= \case
+            [] -> pure False
+            album : _ -> playAll [album.target]
     putStrLn $ if started then "Playing" else "Nothing plays"
 ```
 

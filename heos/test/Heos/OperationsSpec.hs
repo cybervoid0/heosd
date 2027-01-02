@@ -513,6 +513,11 @@ spec = describe "Heos.Operations" $ do
       (found, _) <- withLive (scripted replies) (withCatalogue (\c -> c{criteria = Map.delete (SourceId 30) c.criteria}) >=> doing getServices)
       map (.name) found `shouldContain` ["Qobuz"]
 
+    it "a device too busy to be asked again does not cost the services that are known" $ do
+      let busy line = if commandPath line == "browse/get_music_sources" then failReply "browse/get_music_sources" "eid=13&text=Processing previous command" else replyTo line
+      (found, _) <- withLive busy (withCatalogue (\c -> c{criteria = Map.delete (SourceId 30) c.criteria}) >=> doing getServices)
+      map (.name) found `shouldBe` ["Tidal"]
+
   describe "findService" $ do
     it "finds a service in any letter case, and asks nothing" $ do
       (found, cmds) <- withLive replyTo (doing (findService "TIDAL"))

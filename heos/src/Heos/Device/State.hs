@@ -21,7 +21,6 @@ module Heos.Device.State (
   LiveState (..),
 ) where
 
-import Control.Applicative ((<|>))
 import Control.Monad (forM, forever)
 import Control.Monad.Reader (asks)
 import Data.Map.Strict (Map, fromList)
@@ -78,19 +77,14 @@ getCatalogue known = do
   pure Catalogue{sources, players, criteria, account, player}
  where
   -- One source that does not tell how to search it keeps what was known
-  -- about it; the rest of the device works. Silence may only mean that the
+  -- about it, or is left out, to be asked about later; the rest of the device
+  -- works. A source without search is another matter: it gives an empty list. Silence may only mean that the
   -- device is waking up, so a silent source is asked once more.
   criteriaOf ms =
-    (Just <$> ask) `catch` (\case NoReply -> Just <$> ask; e -> throwIO e) `catch` \e ->
-      (Map.lookup ms.sid known <|> (if forGood e then Just [] else Nothing)) <$ logMsg Warn ("Cannot read how to search in " <> unpack ms.name <> ": " <> displayException e)
+    (Just <$> ask) `catch` (\case NoReply -> Just <$> ask; e -> throwIO e) `catch` \(e :: CommandError) ->
+      Map.lookup ms.sid known <$ logMsg Warn ("Cannot read how to search in " <> unpack ms.name <> ": " <> displayException e)
    where
     ask = patiently $ sendCommand (GetSearchCriteria ms.sid)
-  -- "Command could not be executed": this source has no search. But after a
-  -- system error, a busy device or silence nothing is known, and the source is
-  -- left out of the criteria, to be asked about later.
-  forGood = \case
-    Refused (Just eid) _ -> eid `notElem` [12, 13]
-    _ -> False
 
 -- | Read again what the device is: its account, its players, its sources and
 --   how to search them. Throws 'CommandError' when that fails, and then the

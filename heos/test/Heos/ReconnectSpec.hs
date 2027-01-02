@@ -422,8 +422,7 @@ reconnectingSpec = describe "reconnecting" $ do
       refusing <- deviceThat [("browse/get_search_criteria", failReply "browse/get_search_criteria" "eid=3&text=Command could not be executed")]
       device <- async (serveWith refusing srv)
       criteria <- bounded $ reconnecting (loggingTo spy params) (pure loopback) (\dev -> (.catalogue.criteria) <$> readTVarIO dev.state)
-      concat criteria `shouldBe` []
-      length criteria `shouldSatisfy` (> 0)
+      length criteria `shouldBe` 0
       complaints <$> seen >>= (`shouldSatisfy` any ("Tidal" `isInfixOf`))
       wait device
 

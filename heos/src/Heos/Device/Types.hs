@@ -49,7 +49,6 @@ data Catalogue = Catalogue
   , criteria :: Map SourceId [SearchCriterion]
   -- ^ How each source can be searched: an empty list when it cannot be. A
   --   source that has not told is not here.
-  -- ^ How each source can be searched.
   , account :: Maybe Account
   -- ^ The HEOS account, when signed in.
   }
