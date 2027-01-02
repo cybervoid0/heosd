@@ -7,7 +7,8 @@
 -- Stability   : experimental
 --
 -- HEOS devices answer an SSDP search. No system service is needed for
--- it: the search is one UDP datagram to a multicast group.
+-- it: the search is one UDP datagram to a multicast group, on Windows one
+-- from every network card.
 module Heos.Discovery (
   discover,
   DiscoveryError (..),
@@ -16,31 +17,42 @@ module Heos.Discovery (
   Datagram,
   DiscoveryResult,
   mSearchData,
+  searchAddresses,
   collect,
+  gather,
   filterDatagrams,
 ) where
 
-import Control.Exception (bracket, catch, throwIO)
+import Control.Concurrent.Async (mapConcurrently)
+import Control.Exception (IOException, bracket, throwIO, try)
 import Control.Monad (forever)
 import Data.ByteString.Char8 qualified as BS
+import Data.Either (partitionEithers)
 import Data.IORef (modifyIORef', newIORef, readIORef)
-import Data.List (partition)
-import Data.List.NonEmpty (NonEmpty (..), nonEmpty, nub)
+import Data.List (nub, partition)
+import Data.List.NonEmpty (NonEmpty (..), nonEmpty)
+import Data.List.NonEmpty qualified as NE
 import Data.Maybe (mapMaybe)
 import Heos.Error (DiscoveryError (..))
 import Heos.Socket (recvFrom)
 import Network.Socket (
+  AddrInfo (..),
   Family (AF_INET),
   HostAddress,
   SockAddr (SockAddrInet),
   Socket,
   SocketType (Datagram),
+  bind,
   close,
+  defaultHints,
+  defaultPort,
   defaultProtocol,
+  getAddrInfo,
   socket,
   tupleToHostAddress,
  )
 import Network.Socket.ByteString (sendAllTo)
+import System.Info (os)
 import System.Timeout (timeout)
 
 -- | The addresses of the HEOS devices found, or why there are none.
@@ -78,15 +90,44 @@ mSearchData =
 --   Throws 'DiscoveryError' when there are none.
 discover :: IO (NonEmpty HostAddress)
 discover =
-  bracket open close handleSocket `catch` (throwIO . SocketFailure) >>= either throwIO pure . filterDatagrams
+  try searchAddresses
+    >>= either (throwIO . SocketFailure) (mapConcurrently (try . searchFrom))
+    >>= either throwIO pure . gather
  where
-  open = socket AF_INET Datagram defaultProtocol
-  handleSocket sock = sendAllTo sock mSearchData multicastAddr >> collect sock
+  searchFrom address = bracket (socket AF_INET Datagram defaultProtocol) close $ \sock -> do
+    bind sock (SockAddrInet defaultPort address)
+    sendAllTo sock mSearchData multicastAddr
+    collect sock
+
+-- | The addresses of this computer to search from.
+--
+--   On Windows, one for each network card: @192.168.1.86@ at home and
+--   @172.20.0.1@ of a virtual one. Left to choose the card itself, Windows may
+--   send the search nowhere and not say so. The other systems choose well, and
+--   get @0.0.0.0@.
+searchAddresses :: IO [HostAddress]
+searchAddresses
+  -- There an empty name means this very computer.
+  | os == "mingw32" = nub . mapMaybe (ipv4 . addrAddress) <$> getAddrInfo (Just hints) (Just "") Nothing
+  | otherwise = pure [tupleToHostAddress (0, 0, 0, 0)]
+ where
+  hints = defaultHints{addrFamily = AF_INET, addrSocketType = Datagram}
+  ipv4 = \case
+    SockAddrInet _ address -> Just address
+    _ -> Nothing
+
+-- | The devices found, out of what came to each of the addresses. A card the
+--   search could not be sent from, say of a VPN that is off, does not matter
+--   as long as there is another one.
+gather :: [Either IOException [Datagram]] -> DiscoveryResult
+gather searches = case partitionEithers searches of
+  (e : _, []) -> Left (SocketFailure e)
+  (_, answers) -> filterDatagrams (concat answers)
 
 -- | Pick the HEOS devices out of the answers, each address once.
 filterDatagrams :: [Datagram] -> DiscoveryResult
 filterDatagrams datagrams = case (mbResults, nonEmpty others) of
-  (Just res, _) -> Right . nub $ res
+  (Just res, _) -> Right . NE.nub $ res
   (Nothing, Just nonHeos) -> Left $ NoHeosDevice (snd <$> nonHeos)
   (Nothing, Nothing) -> Left NoResponse
  where

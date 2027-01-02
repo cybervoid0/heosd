@@ -4,7 +4,8 @@
 
 * Works on Windows. The search for devices never ended there, and a dropped
   connection was not opened again: a wait on a socket could be ended neither
-  by a timeout nor by a cancellation.
+  by a timeout nor by a cancellation. The search goes out from every network
+  card: left to choose one, Windows may send it nowhere.
 
 ## 0.6.0.0 -- 2027-01-01
 

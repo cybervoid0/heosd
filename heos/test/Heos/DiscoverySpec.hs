@@ -3,13 +3,13 @@ module Heos.DiscoverySpec (spec) where
 import Control.Concurrent (threadDelay)
 import Control.Concurrent.Async (withAsync)
 import Control.Exception (bracket)
-import Control.Monad (forever)
+import Control.Monad (forM_, forever, when)
 import Data.ByteString.Char8 qualified as BS
 import Data.List.NonEmpty (NonEmpty (..), toList)
 import Data.Word (Word8)
 import GHC.Clock (getMonotonicTime)
 import Heos.FakeDevice (loopback)
-import Heos.Internal (DiscoveryError (..), collect, filterDatagrams, interruptibly, mSearchData)
+import Heos.Internal (DiscoveryError (..), collect, filterDatagrams, gather, interruptibly, mSearchData, searchAddresses)
 import Network.Socket (
   Family (AF_INET),
   HostAddress,
@@ -26,6 +26,7 @@ import Network.Socket (
   tupleToHostAddress,
  )
 import Network.Socket.ByteString (sendTo)
+import System.Info (os)
 import System.Timeout (timeout)
 import Test.Hspec
 
@@ -79,6 +80,8 @@ spec :: Spec
 spec = do
   requestSpec
   filterSpec
+  gatherSpec
+  addressesSpec
   collectSpec
 
 -- The search request is plain text, one header per line. The device type
@@ -162,6 +165,40 @@ filterSpec = describe "filterDatagrams" $ do
   it "judges by the payload, not by the sender's address" $
     filterDatagrams [(foreignReply, addr 1900 receiver)]
       `shouldBe` Left (NoHeosDevice (addr 1900 receiver :| []))
+
+-- On Windows the search goes out from every network card by itself.
+gatherSpec :: Spec
+gatherSpec = describe "gather" $ do
+  it "finds the device whichever card it answers to" $
+    gather [Right [], Right [(heosReply receiver, addr 1900 receiver)]] `shouldBe` Right (host receiver :| [])
+
+  it "counts a device once when it answers to two cards" $
+    gather (replicate 2 (Right [(heosReply receiver, addr 1900 receiver)])) `shouldBe` Right (host receiver :| [])
+
+  it "does not mind a card that the search cannot be sent from" $
+    gather [Left off, Right [(heosReply receiver, addr 1900 receiver)]] `shouldBe` Right (host receiver :| [])
+
+  it "says that nothing answered when the search went out from one card at least" $
+    gather [Left off, Right []] `shouldBe` Left NoResponse
+
+  it "reports the failure when the search went out from no card" $
+    gather [Left off, Left off] `shouldBe` Left (SocketFailure off)
+ where
+  off = userError "the card is off"
+
+addressesSpec :: Spec
+addressesSpec = describe "searchAddresses" $ do
+  it "names addresses that a socket can be bound to" $ do
+    addresses <- searchAddresses
+    addresses `shouldSatisfy` not . null
+    forM_ addresses $ \address ->
+      bracket (socket AF_INET Datagram defaultProtocol) close (\sock -> bind sock (SockAddrInet defaultPort address))
+
+  -- Found on a real Windows 11: a search from 0.0.0.0 never left the
+  -- computer, and the amplifier next to it was "not reachable".
+  it "never leaves the choice to Windows" $ do
+    when (os /= "mingw32") $ pendingWith "the other systems choose the card themselves"
+    searchAddresses >>= (`shouldNotContain` [host (0, 0, 0, 0)])
 
 -- Review item 4. The search window is MX plus a margin, whoever is
 -- talking. With a timeout per datagram alone, a chatty SSDP neighbour (a
