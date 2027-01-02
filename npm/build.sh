@@ -7,7 +7,8 @@ binaries=$(cd "$1" && pwd)
 mkdir -p "$2"
 out=$(cd "$2" && pwd)
 here=$(cd "$(dirname "$0")" && pwd)
-version=$(node -p "require('$here/heos-mcp/package.json').version")
+# The path goes as an argument: only then does Git Bash on Windows translate it.
+version=$(node -p 'require(process.argv[1]).version' "$here/heos-mcp/package.json")
 
 for target in darwin-arm64 linux-x64 linux-arm64 win32-x64; do
   dir=$out/heos-mcp-$target
