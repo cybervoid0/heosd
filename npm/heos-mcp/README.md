@@ -16,6 +16,20 @@ Claude Code:
 claude mcp add heos -- npx -y heos-mcp
 ```
 
+ChatGPT, in the desktop app:
+
+1. Open Settings → MCP servers → Add server.
+2. Name it `heos`, choose STDIO, and enter the command `npx` with two arguments:
+   `-y` and `heos-mcp`.
+3. Save and press Restart. Then ask in a chat: "What is playing at home?"
+
+ChatGPT in a browser does not see servers added this way. Codex shares them with
+the desktop app, so this does the same:
+
+```sh
+codex mcp add heos -- npx -y heos-mcp
+```
+
 A client with a JSON config:
 
 ```json
