@@ -1,7 +1,7 @@
 {
   "name": "heos-mcp",
   "version": "0.1.2",
-  "description": "MCP server that plays music on Denon and Marantz devices with HEOS",
+  "description": "MCP server that plays music on Denon and Marantz devices with HEOS. Runs on macOS, Linux, Windows",
   "mcpName": "io.github.cybervoid0/heos-mcp",
   "license": "MIT",
   "homepage": "https://github.com/cybervoid0/heosd",

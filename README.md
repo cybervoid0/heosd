@@ -5,6 +5,8 @@ A daemon for controlling Denon and Marantz receivers over the
 written in Haskell. It exposes the receiver as an MCP server, so an AI agent
 can turn it on, pick a source, set the volume and play music.
 
+Runs on macOS (Apple silicon), Linux (x64, arm64) and Windows (x64, arm64).
+
 ## Features
 
 - **Zero-config discovery**: finds HEOS devices on the local network over
@@ -26,9 +28,9 @@ All it takes is Node 18 or newer. In Claude Code:
 claude mcp add heos -- npx -y heos-mcp
 ```
 
-[heos-mcp](https://www.npmjs.com/package/heos-mcp) brings a ready binary for
-macOS (Apple silicon), Linux (x64, arm64) and Windows. Other clients and the
-settings are in [its README](npm/heos-mcp/README.md). To build heosd yourself, read on.
+[heos-mcp](https://www.npmjs.com/package/heos-mcp) brings a ready binary for each
+of these systems. Other clients and the settings are in
+[its README](npm/heos-mcp/README.md). To build heosd yourself, read on.
 
 ## Layout
 

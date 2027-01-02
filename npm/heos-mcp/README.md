@@ -29,16 +29,16 @@ macOS 15 or newer may ask whether your client can find devices on the local
 network. Allow it, or the player will not be found. To change the answer later:
 System Settings → Privacy & Security → Local Network.
 
-If a firewall other than the one in Windows keeps the answers out and the player
-is not found, set its `address` in the settings below.
+If a firewall keeps the answers out and the player is not found, set its
+`address` in the settings below.
 
 A music service is used through the account you are signed in to in the HEOS
 app. Tested with Tidal, and with TuneIn for radio. In another service the agent
 may find music that it then cannot play: if so, please tell.
 
-Works on macOS 13 or newer with Apple silicon, and on Linux, x64 and arm64,
-with glibc 2.35 or newer: Ubuntu 22.04, Debian 12, Raspberry Pi OS Bookworm
-64-bit. On Windows it is new, and tried with a real device on Windows 11.
+Works on macOS 13 or newer (Apple silicon), Linux (x64, arm64), Windows 11 (x64,
+arm64). Linux needs glibc 2.35 or newer: Ubuntu 22.04, Debian 12, Raspberry Pi OS
+Bookworm 64-bit.
 
 ## What the agent can do
 
