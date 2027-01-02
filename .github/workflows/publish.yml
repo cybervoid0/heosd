@@ -46,6 +46,7 @@ jobs:
       - name: Publish
         run: |
           version=${GITHUB_REF_NAME#heos-mcp-}
-          for name in heos-mcp-win32-x64 heos-mcp-darwin-arm64 heos-mcp-linux-x64 heos-mcp-linux-arm64 heos-mcp; do
-            [[ -n $(npm view "$name@$version" version) ]] || npm publish "./packages/$name"
+          for folder in heos-mcp-win32-x64 heos-mcp-darwin-arm64 heos-mcp-linux-x64 heos-mcp-linux-arm64 heos-mcp; do
+            name=$(jq -r .name "packages/$folder/package.json")
+            [[ -n $(npm view "$name@$version" version) ]] || npm publish --access public "./packages/$folder"
           done

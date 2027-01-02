@@ -20,7 +20,8 @@ for target in darwin-arm64 linux-x64 linux-arm64 win32-x64; do
 const [target, version] = process.argv.slice(2);
 const [os, cpu] = target.split("-");
 console.log(JSON.stringify({
-  name: `heos-mcp-${target}`,
+  // npm took the plain name of the Windows package for spam.
+  name: `${os === "win32" ? "@shenshin/" : ""}heos-mcp-${target}`,
   version,
   description: `The heosd binary for ${target}, used by heos-mcp`,
   license: "MIT",

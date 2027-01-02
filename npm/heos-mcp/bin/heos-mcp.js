@@ -9,6 +9,8 @@ import { createRequire } from "node:module";
 const onWindows = process.platform === "win32";
 // Windows on ARM runs programs for x64 as well, so there is one binary for both.
 const target = onWindows && process.arch === "arm64" ? "win32-x64" : `${process.platform}-${process.arch}`;
+// npm took the plain name of the Windows package for spam.
+const binaryPackage = `${onWindows ? "@shenshin/" : ""}heos-mcp-${target}`;
 
 const fail = (why) => {
   console.error(`heos-mcp: ${why}`);
@@ -17,7 +19,7 @@ const fail = (why) => {
 
 const findBinary = () => {
   try {
-    return createRequire(import.meta.url).resolve(`heos-mcp-${target}/heosd${onWindows ? ".exe" : ""}`);
+    return createRequire(import.meta.url).resolve(`${binaryPackage}/heosd${onWindows ? ".exe" : ""}`);
   } catch {
     return fail(
       `no binary for ${target}. There are ones for darwin-arm64, linux-x64, linux-arm64 (glibc) and win32-x64. ` +

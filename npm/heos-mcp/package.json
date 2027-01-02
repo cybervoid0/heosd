@@ -19,6 +19,6 @@
     "heos-mcp-darwin-arm64": "0.1.2",
     "heos-mcp-linux-x64": "0.1.2",
     "heos-mcp-linux-arm64": "0.1.2",
-    "heos-mcp-win32-x64": "0.1.2"
+    "@shenshin/heos-mcp-win32-x64": "0.1.2"
   }
 }
