@@ -9,7 +9,7 @@ import Data.List.NonEmpty (NonEmpty (..), toList)
 import Data.Word (Word8)
 import GHC.Clock (getMonotonicTime)
 import Heos.FakeDevice (loopback)
-import Heos.Internal (DiscoveryError (..), collect, filterDatagrams, mSearchData)
+import Heos.Internal (DiscoveryError (..), collect, filterDatagrams, interruptibly, mSearchData)
 import Network.Socket (
   Family (AF_INET),
   HostAddress,
@@ -168,7 +168,15 @@ filterSpec = describe "filterDatagrams" $ do
 -- TV announcing itself every 100 ms) keeps the search open for ever, and
 -- the daemon never gets past discovery.
 collectSpec :: Spec
-collectSpec = describe "collect" $
+collectSpec = describe "collect" $ do
+  -- No device at home, or Windows keeps the answers out: nothing comes at
+  -- all. On Windows the wait for a datagram cannot be interrupted, and the
+  -- search used to last for ever. Hence interruptibly here: without it the
+  -- test would hang instead of failing.
+  it "returns within the search window when nothing comes" $
+    withUdp $ \sock _ ->
+      timeout 4000000 (interruptibly (collect sock)) `shouldReturn` Just []
+
   it "returns within the search window while datagrams keep coming" $
     withUdp $ \sock port -> withUdp $ \chatter _ ->
       withAsync (forever (sendTo chatter notify (SockAddrInet port loopback) >> threadDelay 100000)) $ \_ -> do

@@ -21,8 +21,8 @@ import Control.Monad (forM_, unless)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
 import Data.ByteString.Char8 qualified as BC
-import Heos.FakeDevice (loopback)
-import Heos.Internal (AvrEnv, AvrParams (..), withAvr)
+import Heos.FakeDevice (accept, loopback)
+import Heos.Internal (AvrEnv, AvrParams (..), recv, sendAll, withAvr)
 import Heos.Logger (Logger)
 import Heos.Types (OnOff (..))
 import Network.Socket (
@@ -32,7 +32,6 @@ import Network.Socket (
   Socket,
   SocketOption (ReuseAddr),
   SocketType (Stream),
-  accept,
   bind,
   close,
   defaultPort,
@@ -42,7 +41,6 @@ import Network.Socket (
   setSocketOption,
   socket,
  )
-import Network.Socket.ByteString (recv, sendAll)
 
 -- Short enough to fail a test rather than hang it; the device answers at
 -- once when it answers at all.

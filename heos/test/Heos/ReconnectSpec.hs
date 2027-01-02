@@ -16,10 +16,11 @@ import GHC.Clock (getMonotonicTime)
 import Heos.App (runApp)
 import Heos.Error (AvrError (..), CommandError (..), ConnectionError (..), DiscoveryError (..))
 import Heos.FakeAmp (ampParams, poweredAmp, replying)
-import Heos.FakeDevice (about, answeringWith, bounded, commandPath, commandQuery, complaints, failReply, fixture, freePort, holding, loopback, messageReply, playerInfoLine, playersLine)
+import Heos.FakeDevice (about, accept, answeringWith, bounded, commandPath, commandQuery, complaints, failReply, fixture, freePort, holding, loopback, messageReply, playerInfoLine, playersLine)
 import Heos.FakeDevice qualified as Fake
 import Heos.Internal (AvrCommand (GetPower), AvrParams (..), Catalogue (..), Command (..), DeviceEnv (..), DeviceParams (..), DeviceState (..), HeosParams (..), LiveState (..), reconnecting, sendAvrCommand, sendCommand, withAvr, withSupervised)
 import Heos.Logger (Logger, Severity (..), capturing)
+import Heos.NoFiles (withoutFiles)
 import Heos.Operations (askVolume, getPower, turnOff)
 import Heos.Types (OnOff (..), PlayerId (..))
 import Network.Socket (
@@ -30,7 +31,6 @@ import Network.Socket (
   Socket,
   SocketOption (ReuseAddr),
   SocketType (Stream),
-  accept,
   bind,
   close,
   defaultPort,
@@ -40,10 +40,9 @@ import Network.Socket (
   setSocketOption,
   socket,
   tupleToHostAddress,
-  unsafeFdSocket,
  )
 import System.IO.Error (eofErrorType, isEOFError, mkIOError)
-import System.Posix.Resource (Resource (ResourceOpenFiles), ResourceLimit (..), ResourceLimits (..), getResourceLimit, setResourceLimit)
+import System.Info (os)
 import Test.Hspec
 
 -- These tests go through real TCP on the loopback interface, because the
@@ -211,13 +210,15 @@ reports entries = [msg | (sev, msg) <- entries, sev >= Info]
 
 -- Connects to 0.0.0.0, a device that lists these players (name, address),
 -- and switches the power off. Returns how that went, what was logged and the
--- lines the amplifier received.
+-- lines the amplifier received. Windows does not connect to 0.0.0.0: which
+-- player gets the power is tested on the other systems.
 powerWith :: Maybe Text -> [(ByteString, ByteString)] -> IO (Either AvrError (), String, [ByteString])
 powerWith playerName players = powerWithLater playerName players players
 
 -- The same device, when from the second time on it lists other players.
 powerWithLater :: Maybe Text -> [(ByteString, ByteString)] -> [(ByteString, ByteString)] -> IO (Either AvrError (), String, [ByteString])
 powerWithLater playerName players later = do
+  when (os == "mingw32") $ pendingWith "Windows does not connect to 0.0.0.0"
   (spy, entries) <- capturing
   seen <- newTVarIO []
   done <- withAmpThat (const (replying (poweredAmp On) seen)) $ \amp ->
@@ -331,25 +332,19 @@ reconnectingSpec = describe "reconnecting" $ do
       readTVarIO calls >>= (`shouldSatisfy` (<= 3))
 
   -- Out of file descriptors for a moment: that costs power, not the music.
-  -- The limit is the first free number, so nothing new opens and what is
-  -- open goes on working. Not 0: then poll fails too, GHC's timers stop with
-  -- it, and the test hangs.
-  it "survives a telnet socket that cannot be created" $ do
-    port <- freePort
-    (spy, seen) <- capturing
-    limits <- getResourceLimit ResourceOpenFiles
-    let noFiles = do
-          free <- bracket (socket AF_INET Stream defaultProtocol) close unsafeFdSocket
-          setResourceLimit ResourceOpenFiles limits{softLimit = ResourceLimit (fromIntegral free)}
-        restored = setResourceLimit ResourceOpenFiles limits
-        -- The line may have held a socket at that moment, and given its
-        -- number back since: then once more.
-        untilRefused = do
-          (noFiles >> threadDelay 100000) `finally` restored
-          refused <- any (isInfixOf "Too many open files" . snd) <$> seen
-          if refused then pure True else untilRefused
-    done <- bounded . withAvr (Just (ampParams port){reopenDelay = 0.02, logger = spy}) loopback $ const untilRefused
-    done `shouldBe` True
+  it "survives a telnet socket that cannot be created" $ case withoutFiles of
+    Nothing -> pendingWith "Windows has no limit on open sockets to reach"
+    Just starving -> do
+      port <- freePort
+      (spy, seen) <- capturing
+      -- The line may have held a socket at that moment, and given its number
+      -- back since: then once more.
+      let untilRefused = do
+            starving (threadDelay 100000)
+            refused <- any (isInfixOf "Too many open files" . snd) <$> seen
+            if refused then pure True else untilRefused
+      done <- bounded . withAvr (Just (ampParams port){reopenDelay = 0.02, logger = spy}) loopback $ const untilRefused
+      done `shouldBe` True
 
   -- Connected to the bedroom, told to use the kitchen: power is the
   -- kitchen's. Both are this computer: the bedroom is reached as 0.0.0.0,

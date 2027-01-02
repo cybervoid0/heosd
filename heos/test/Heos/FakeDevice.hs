@@ -37,9 +37,11 @@ module Heos.FakeDevice (
   freePort,
   bounded,
   holding,
+  accept,
+  silent,
 ) where
 
-import Control.Concurrent (newMVar, putMVar)
+import Control.Concurrent (newMVar, putMVar, threadDelay)
 import Control.Concurrent.Async (withAsync)
 import Control.Concurrent.STM (atomically, modifyTVar', newTVarIO, readTVar, readTVarIO)
 import Control.Exception (IOException, bracket, throwIO, try)
@@ -53,8 +55,9 @@ import Data.ByteString.Char8 qualified as BC
 import Data.Char (toLower)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe, listToMaybe)
+import Foreign.Marshal.Alloc (allocaBytes)
 import Heos.App (runApp)
-import Heos.Internal (AvrEnv, Catalogue (..), DeviceEnv (..), DeviceM, DeviceState (..), Envelope, HeosEnv (..), HeosParams (..), HeosSockets (..), HeosState (..), LiveState (..), decodePayload, emptyPending, feedChunk, newEnv, serving)
+import Heos.Internal (AvrEnv, Catalogue (..), DeviceEnv (..), DeviceM, DeviceState (..), Envelope, HeosEnv (..), HeosParams (..), HeosSockets (..), HeosState (..), LiveState (..), decodePayload, emptyPending, feedChunk, interruptibly, newEnv, recv, sendAll, serving)
 import Heos.Logger (Severity (..))
 import Heos.Types (Network (..), OnOff (..), PlayState (..), Player (..), PlayerId (..), RepeatMode (..), SourceId (..))
 import Network.Socket (
@@ -73,7 +76,7 @@ import Network.Socket (
   socketPair,
   tupleToHostAddress,
  )
-import Network.Socket.ByteString (recv, sendAll)
+import Network.Socket qualified as S
 import System.FilePath ((</>))
 import System.Timeout (timeout)
 
@@ -364,12 +367,22 @@ freePort = bracket (socket AF_INET Stream defaultProtocol) close $ \srv -> do
     other -> fail ("not an IPv4 address: " <> show other)
 
 -- | A test that waits for something that never comes would hang the suite;
---   fail it after five seconds instead.
+--   fail it after five seconds instead. Also when it waits where a timeout
+--   cannot reach it: the thread is left behind then.
 bounded :: IO a -> IO a
-bounded io = timeout 5000000 io >>= maybe (fail "timed out after 5 s") pure
+bounded io = timeout 5000000 (interruptibly io) >>= maybe (fail "timed out after 5 s") pure
 
 -- | Hold the socket until the other side hangs up. A side that closes with
 --   something still unread hangs up with a reset, and then recv throws
 --   "Connection reset by peer" instead of returning the end of the stream.
 holding :: Socket -> IO ()
 holding sock = void (try @IOException (recv sock 1024))
+
+-- | 'S.accept' that ends with the test, on Windows too: see 'interruptibly'.
+accept :: Socket -> IO (Socket, S.SockAddr)
+accept = interruptibly . S.accept
+
+-- | Whether nothing has come to this socket in a tenth of a second. Takes
+--   nothing off the socket, so the test can go on reading from it.
+silent :: Socket -> IO Bool
+silent sock = threadDelay 100_000 >> allocaBytes 1 (\p -> (< 0) <$> S.recvBufNoWait sock p 1)

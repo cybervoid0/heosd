@@ -6,11 +6,11 @@
 set -euo pipefail
 bin=$1
 
-if [[ $(uname) == Darwin ]]; then
-  foreign=$(otool -L "$bin" | tail -n +2 | awk '{print $1}' | grep -vE '^(/usr/lib/|/System/)' || true)
-else
-  foreign=$(ldd "$bin" | awk '{print $1}' | grep -vE '^(linux-vdso|/lib.*/ld-linux|lib(c|m|dl|rt|pthread|util)\.so)' || true)
-fi
+case $(uname) in
+  Darwin) foreign=$(otool -L "$bin" | tail -n +2 | awk '{print $1}' | grep -vE '^(/usr/lib/|/System/)' || true) ;;
+  MINGW* | MSYS*) foreign=$(ldd "$bin" | grep -viE '=> /c/windows/' || true) ;;
+  *) foreign=$(ldd "$bin" | awk '{print $1}' | grep -vE '^(linux-vdso|/lib.*/ld-linux|lib(c|m|dl|rt|pthread|util)\.so)' || true) ;;
+esac
 if [[ -n $foreign ]]; then
   echo "needs libraries that may be missing elsewhere:"
   echo "$foreign"

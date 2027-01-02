@@ -21,7 +21,7 @@ import Data.Void (Void, absurd)
 import Heos.App (runApp)
 import Heos.Error (CommandError (..))
 import Heos.FakeDevice (answeringWith, commandPath, commandQuery, complaints, connectedAs, dropSeq, eventLine, failReply, fixture, messageReply, numbered, scripted)
-import Heos.Internal (Catalogue (..), DeviceState (..), HeosEnv, HeosEvent, HeosParams (..), HeosSockets (..), LiveState (..), searchable)
+import Heos.Internal (Catalogue (..), DeviceState (..), HeosEnv, HeosEvent, HeosParams (..), HeosSockets (..), LiveState (..), searchable, sendAll)
 import Heos.Internal qualified as Device
 import Heos.Internal qualified as Heos
 import Heos.Logger (Severity (..), capturing)
@@ -42,7 +42,6 @@ import Heos.Types (
   Track (..),
  )
 import Network.Socket (Family (AF_UNIX), Socket, SocketType (Stream), close, socketPair, tupleToHostAddress)
-import Network.Socket.ByteString (sendAll)
 import System.Timeout (timeout)
 import Test.Hspec
 

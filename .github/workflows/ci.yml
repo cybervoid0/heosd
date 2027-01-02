@@ -37,6 +37,10 @@ jobs:
           - { target: darwin-arm64, os: macos-15 }
           - { target: linux-x64, os: ubuntu-22.04 }
           - { target: linux-arm64, os: ubuntu-22.04-arm }
+          - { target: win32-x64, os: windows-2022 } # npm says win32 for any Windows
+    defaults:
+      run:
+        shell: bash # on Windows as well, where it would be PowerShell
     steps:
       - uses: actions/checkout@v7
 
@@ -55,15 +59,28 @@ jobs:
       - name: Plan the build
         run: cabal build all --dry-run
 
-      - uses: actions/cache@v6
+      - uses: actions/cache/restore@v6
+        id: cache
         with:
           path: ${{ steps.haskell.outputs.cabal-store }}
           key: ${{ matrix.target }}-${{ hashFiles('dist-newstyle/cache/plan.json') }}
           restore-keys: ${{ matrix.target }}-
 
+      # The libraries are saved as soon as they are built: a test that fails
+      # later does not make the next run build them again.
+      - run: cabal build all --only-dependencies
+
+      - uses: actions/cache/save@v6
+        if: steps.cache.outputs.cache-hit != 'true'
+        with:
+          path: ${{ steps.haskell.outputs.cabal-store }}
+          key: ${{ steps.cache.outputs.cache-primary-key }}
+
       - run: cabal build all
 
-      - run: cabal test all --test-show-details=failures
+      # They take half a minute. Longer means that one of them hangs.
+      - run: cabal test all --test-show-details=streaming
+        timeout-minutes: 10
 
       # With only the static libgmp and zlib left, the linker puts them
       # inside the binary, and the user does not need to have them installed.
@@ -80,11 +97,12 @@ jobs:
 
       - name: Pack the binary
         run: |
+          name=heosd${{ runner.os == 'Windows' && '.exe' || '' }}
           mkdir out
-          cp "$(cabal list-bin heosd:exe:heosd)" out/heosd
-          strip out/heosd
-          .github/scripts/check-binary.sh out/heosd
-          tar -czf heosd-${{ matrix.target }}.tar.gz -C out heosd
+          cp "$(cabal list-bin heosd:exe:heosd)" "out/$name"
+          strip "out/$name"
+          .github/scripts/check-binary.sh "out/$name"
+          tar -czf heosd-${{ matrix.target }}.tar.gz -C out "$name"
 
       # In a tar, because an artifact forgets that a file is executable.
       - uses: actions/upload-artifact@v7

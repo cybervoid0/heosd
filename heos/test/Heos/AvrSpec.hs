@@ -13,13 +13,12 @@ import Heos.App (runApp)
 import Heos.Error (AvrError (..))
 import Heos.FakeAmp (ampParams, poweredAmp, replying, replyingWith, statefulAmp, withAmp, withAmpLoggingTo)
 import Heos.FakeDevice (bounded, commandPath, complaints, doing, freePort, holding, loopback, replyTo, withFakeDevice)
-import Heos.Internal (AvrCommand (..), AvrEnv, AvrParams (..), AvrResponse (..), decodeAvrLine, parseAddress, renderAvrCommand, withAvr)
+import Heos.Internal (AvrCommand (..), AvrEnv, AvrParams (..), AvrResponse (..), decodeAvrLine, parseAddress, recv, renderAvrCommand, sendAll, withAvr)
 import Heos.Internal qualified as Avr
 import Heos.Logger (Severity (..), capturing)
 import Heos.Operations (getPower, play, playAll, turnOff)
 import Heos.Types (ContainerId (..), OnOff (..), Playable (..), SourceId (..))
 import Network.Socket (tupleToHostAddress)
-import Network.Socket.ByteString (recv, sendAll)
 import Test.Hspec
 
 -- The telnet side of the amplifier: ASCII lines ending in "\r", no

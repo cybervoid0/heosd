@@ -15,13 +15,12 @@ import Data.Maybe (isJust, isNothing)
 import Data.Text.Encoding qualified as T
 import Heos.App (runApp)
 import Heos.Error (CommandError (..), ConnectionError (..))
-import Heos.FakeDevice (answering, answeringWith, commandPath, complaints, connected, connectedAs, eventLine, failReply, fixture, loopback, messageReply, scripted)
-import Heos.Internal (Command (..), HeosEnv (..), HeosEvent (..), HeosParams (..), HeosSockets (..), HeosState (..), Owner (..), Waiting (..), decodeQuery, getPlayerId, ownerOf, readLines, savePlayer)
+import Heos.FakeDevice (answering, answeringWith, commandPath, complaints, connected, connectedAs, eventLine, failReply, fixture, loopback, messageReply, scripted, silent)
+import Heos.Internal (Command (..), HeosEnv (..), HeosEvent (..), HeosParams (..), HeosSockets (..), HeosState (..), Owner (..), Waiting (..), decodeQuery, getPlayerId, ownerOf, readLines, recv, savePlayer, sendAll)
 import Heos.Internal qualified as Heos
 import Heos.Logger (Severity (..), capturing)
 import Heos.Types (ContainerId (..), Player (..), PlayerId (..), SourceId (..))
 import Network.Socket (Family (AF_UNIX), Socket, SocketType (Stream), close, socketPair)
-import Network.Socket.ByteString (recv, sendAll)
 import System.Timeout (timeout)
 import Test.Hspec
 
@@ -721,7 +720,7 @@ spec = do
           _ <- recv theirs 4096
           cancel first
           second <- async (sendCommand conn askLevel)
-          timeout 100_000 (recv theirs 4096) `shouldReturn` Nothing
+          silent theirs `shouldReturn` True
           sendAll theirs (levelReply "45")
           _ <- recv theirs 4096
           sendAll theirs (levelReply "5")
@@ -873,7 +872,7 @@ spec = do
       withLanes $ \sockets dev ->
         runConn testParams sockets $ \conn -> do
           _ <- exchange conn dev.devCommands (GetVolume (PlayerId 1)) (const (pure ())) [volumeReply 0]
-          timeout 100000 (recv dev.devEvents 4096) `shouldReturn` Nothing
+          silent dev.devEvents `shouldReturn` True
 
     it "delivers events from the events socket to subscribers" $
       withLanes $ \sockets dev ->

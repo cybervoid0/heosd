@@ -30,6 +30,7 @@ module Heos.Internal (
   module Heos.Envelope.Heos,
   module Heos.Json,
   module Heos.Lock,
+  module Heos.Socket,
   module Heos.ToParam,
   module Heos.Url,
 ) where
@@ -51,5 +52,6 @@ import Heos.Envelope.Avr
 import Heos.Envelope.Heos
 import Heos.Json
 import Heos.Lock
+import Heos.Socket
 import Heos.ToParam
 import Heos.Url
