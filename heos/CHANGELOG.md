@@ -1,6 +1,6 @@
 # Revision history for heos
 
-## 0.7.0.0 -- unreleased
+## 0.7.0.0 -- 2027-01-02
 
 The program chooses the music service to search. Before, it was the first one
 the device called available, which might be the wrong one of two, and the device

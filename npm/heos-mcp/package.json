@@ -1,6 +1,6 @@
 {
   "name": "heos-mcp",
-  "version": "0.1.2",
+  "version": "0.2.0",
   "description": "MCP server that plays music on Denon and Marantz devices with HEOS. Runs on macOS, Linux, Windows",
   "mcpName": "io.github.cybervoid0/heos-mcp",
   "license": "MIT",
@@ -16,9 +16,9 @@
   "files": ["bin"],
   "engines": { "node": ">=18" },
   "optionalDependencies": {
-    "heos-mcp-darwin-arm64": "0.1.2",
-    "heos-mcp-linux-x64": "0.1.2",
-    "heos-mcp-linux-arm64": "0.1.2",
-    "@shenshin/heos-mcp-win32-x64": "0.1.2"
+    "heos-mcp-darwin-arm64": "0.2.0",
+    "heos-mcp-linux-x64": "0.2.0",
+    "heos-mcp-linux-arm64": "0.2.0",
+    "@shenshin/heos-mcp-win32-x64": "0.2.0"
   }
 }
