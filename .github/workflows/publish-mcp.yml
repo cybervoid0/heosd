@@ -1,0 +1,36 @@
+# Tells the MCP registry about the version of heos-mcp named in server.json.
+# That version has to be on npm already. Started by hand:
+#   gh workflow run publish-mcp.yml
+# There is no password: the registry lets this repository write under
+# io.github.cybervoid0.
+name: Publish to the MCP registry
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write # lets the registry check which repository is asking
+    env:
+      VERSION: v1.8.69
+      SHA256: f750aaa8036cc1073286149f22e1d45a11bbc06b6854b64486d812d24e4217be
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Get mcp-publisher
+        run: |
+          curl -fsSLO "https://github.com/modelcontextprotocol/registry/releases/download/$VERSION/mcp-publisher_linux_amd64.tar.gz"
+          echo "$SHA256  mcp-publisher_linux_amd64.tar.gz" | sha256sum --check
+          tar xzf mcp-publisher_linux_amd64.tar.gz mcp-publisher
+
+      - name: Publish
+        run: |
+          ./mcp-publisher login github-oidc
+          ./mcp-publisher publish --skip-existing

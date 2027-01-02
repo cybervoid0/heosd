@@ -3,12 +3,12 @@
   "name": "io.github.cybervoid0/heos-mcp",
   "description": "Play music on Denon and Marantz devices with HEOS",
   "repository": { "url": "https://github.com/cybervoid0/heosd", "source": "github" },
-  "version": "0.1.0",
+  "version": "0.1.2",
   "packages": [
     {
       "registryType": "npm",
       "identifier": "heos-mcp",
-      "version": "0.1.0",
+      "version": "0.1.2",
       "transport": { "type": "stdio" }
     }
   ]

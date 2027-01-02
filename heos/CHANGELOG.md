@@ -1,6 +1,8 @@
 # Revision history for heos
 
-## Unreleased
+## 0.6.1.0 -- 2027-01-02
+
+Nothing changes for programs written for 0.6.0.0.
 
 * Works on Windows. The search for devices never ended there, and a dropped
   connection was not opened again: a wait on a socket could be ended neither
