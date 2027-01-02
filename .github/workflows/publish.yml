@@ -2,9 +2,9 @@
 # its binaries. There is no npm token anywhere: on npmjs.com each of the five
 # packages is told to trust this file in this repository.
 #
-# To release 0.1.2, write the number in heosd/heosd.cabal, in serverInfo of
+# To release 0.1.3, write the number in heosd/heosd.cabal, in serverInfo of
 # heosd/src/Heosd/Mcp.hs and in npm/heos-mcp/package.json, push that, then:
-#   git tag heos-mcp-0.1.2 && git push origin heos-mcp-0.1.2
+#   git tag heos-mcp-0.1.3 && git push origin heos-mcp-0.1.3
 name: Publish to npm
 
 on:
