@@ -1,5 +1,5 @@
-# Builds heosd and publishes it to npm: heos-mcp and the three packages with
-# its binaries. There is no npm token anywhere: on npmjs.com each of the four
+# Builds heosd and publishes it to npm: heos-mcp and the four packages with
+# its binaries. There is no npm token anywhere: on npmjs.com each of the five
 # packages is told to trust this file in this repository.
 #
 # To release 0.1.2, write the number in heosd/heosd.cabal, in serverInfo of
@@ -46,6 +46,6 @@ jobs:
       - name: Publish
         run: |
           version=${GITHUB_REF_NAME#heos-mcp-}
-          for name in heos-mcp-darwin-arm64 heos-mcp-linux-x64 heos-mcp-linux-arm64 heos-mcp; do
+          for name in heos-mcp-win32-x64 heos-mcp-darwin-arm64 heos-mcp-linux-x64 heos-mcp-linux-arm64 heos-mcp; do
             [[ -n $(npm view "$name@$version" version) ]] || npm publish "./packages/$name"
           done

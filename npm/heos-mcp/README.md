@@ -29,13 +29,19 @@ macOS 15 or newer may ask whether your client can find devices on the local
 network. Allow it, or the player will not be found. To change the answer later:
 System Settings → Privacy & Security → Local Network.
 
+On Windows, a VPN or a virtual network card (WSL, Hyper-V) may take the search
+to the wrong network, and a firewall may keep the answers out. If the player is
+not found, set its `address` in the settings below.
+
 A music service is used through the account you are signed in to in the HEOS
 app. Tested with Tidal, and with TuneIn for radio. In another service the agent
 may find music that it then cannot play: if so, please tell.
 
 Works on macOS 13 or newer with Apple silicon, and on Linux, x64 and arm64,
 with glibc 2.35 or newer: Ubuntu 22.04, Debian 12, Raspberry Pi OS Bookworm
-64-bit.
+64-bit. On Windows, x64, it is new: every change is tested there, but not yet
+with a real device. If you have one, please
+[tell how it went](https://github.com/cybervoid0/heosd/issues).
 
 ## What the agent can do
 
@@ -51,7 +57,8 @@ with glibc 2.35 or newer: Ubuntu 22.04, Debian 12, Raspberry Pi OS Bookworm
 
 ## Settings
 
-All of them are optional. Create `~/.config/heosd/config.yaml`:
+All of them are optional. Create `~/.config/heosd/config.yaml`, on Windows
+`%APPDATA%\heosd\config.yaml`:
 
 ```yaml
 device:

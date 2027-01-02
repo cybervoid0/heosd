@@ -9,7 +9,7 @@ out=$(cd "$2" && pwd)
 here=$(cd "$(dirname "$0")" && pwd)
 version=$(node -p "require('$here/heos-mcp/package.json').version")
 
-for target in darwin-arm64 linux-x64 linux-arm64; do
+for target in darwin-arm64 linux-x64 linux-arm64 win32-x64; do
   dir=$out/heos-mcp-$target
   mkdir -p "$dir"
   tar -xzf "$binaries/heosd-$target.tar.gz" -C "$dir"
@@ -28,7 +28,7 @@ console.log(JSON.stringify({
   os: [os],
   cpu: [cpu],
   ...(os === "linux" ? { libc: ["glibc"] } : {}),
-  files: ["heosd"],
+  files: [os === "win32" ? "heosd.exe" : "heosd"],
 }, null, 2));
 JS
 done

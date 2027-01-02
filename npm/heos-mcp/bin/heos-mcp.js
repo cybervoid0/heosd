@@ -6,6 +6,7 @@
 import { spawn } from "node:child_process";
 import { createRequire } from "node:module";
 
+const onWindows = process.platform === "win32";
 const target = `${process.platform}-${process.arch}`;
 
 const fail = (why) => {
@@ -15,10 +16,10 @@ const fail = (why) => {
 
 const findBinary = () => {
   try {
-    return createRequire(import.meta.url).resolve(`heos-mcp-${target}/heosd`);
+    return createRequire(import.meta.url).resolve(`heos-mcp-${target}/heosd${onWindows ? ".exe" : ""}`);
   } catch {
     return fail(
-      `no binary for ${target}. There are ones for darwin-arm64, linux-x64 and linux-arm64 (glibc). ` +
+      `no binary for ${target}. There are ones for darwin-arm64, linux-x64, linux-arm64 (glibc) and win32-x64. ` +
         "If yours is among them, install again without --omit=optional.",
     );
   }
@@ -29,7 +30,7 @@ const usage = `Usage: heos-mcp [stdio | http]
   stdio   talk over stdin and stdout, as an MCP client expects (default)
   http    listen on http://localhost:3000/mcp
 
-Settings are read from ~/.config/heosd/config.yaml, if there is one.`;
+Settings are read from ${onWindows ? "%APPDATA%\\heosd\\config.yaml" : "~/.config/heosd/config.yaml"}, if there is one.`;
 
 const args = process.argv.slice(2);
 if (args.length === 1 && ["--help", "-h", "help"].includes(args[0])) {

@@ -110,3 +110,38 @@ jobs:
           name: heosd-${{ matrix.target }}
           path: heosd-${{ matrix.target }}.tar.gz
           if-no-files-found: error
+
+  # The launcher and the packages, the way npx puts them on a computer.
+  npm:
+    name: npm on ${{ matrix.os }}
+    needs: build
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: heosd-*
+          merge-multiple: true
+          path: binaries
+
+      - run: npm/build.sh binaries packages
+
+      - name: Install and start
+        run: |
+          target=$(node -p 'process.platform + "-" + process.arch')
+          mkdir home && cd home && npm init -y >/dev/null
+          npm install --install-links "../packages/heos-mcp-$target" ../packages/heos-mcp
+          ../.github/scripts/lists-tools.sh npx heos-mcp

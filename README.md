@@ -27,8 +27,8 @@ claude mcp add heos -- npx -y heos-mcp
 ```
 
 [heos-mcp](https://www.npmjs.com/package/heos-mcp) brings a ready binary for
-macOS (Apple silicon) and Linux (x64, arm64). Other clients and the settings
-are in [its README](npm/heos-mcp/README.md). To build heosd yourself, read on.
+macOS (Apple silicon), Linux (x64, arm64) and Windows (x64). Other clients and
+the settings are in [its README](npm/heos-mcp/README.md). To build heosd yourself, read on.
 
 ## Layout
 
@@ -72,7 +72,8 @@ claude mcp add --transport http heosd http://localhost:3000/mcp
 ## Settings
 
 heosd works without any. To change something, create
-`~/.config/heosd/config.yaml`; every line in it is optional:
+`~/.config/heosd/config.yaml`, on Windows `%APPDATA%\heosd\config.yaml`; every
+line in it is optional:
 
 ```yaml
 device:
