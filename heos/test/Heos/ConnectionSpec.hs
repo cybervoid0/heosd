@@ -572,10 +572,18 @@ spec = do
     it "complains about a command cut short by the device hanging up" $
       withSocketPair $ \(ours, theirs) -> do
         (spy, seen) <- capturing
+        result <- newEmptyMVar
+        -- In a thread of its own, as the commands of the daemon are: what runs
+        -- inside the connection is stopped together with it, and may not get
+        -- to write its line.
         _ <- try @ConnectionError $ runWith testParams{logger = spy} ours $ \conn -> do
-          withAsync (recv theirs 4096 >> close theirs) $ \_ ->
-            sendCommand conn (GetVolume (PlayerId 1))
-        complaints <$> seen >>= (`shouldSatisfy` (not . null))
+          _ <- forkIO (try (sendCommand conn (GetVolume (PlayerId 1))) >>= putMVar result)
+          _ <- recv theirs 4096
+          close theirs
+          threadDelay 2_000_000
+        outcome <- timeout 2_000_000 (takeMVar result)
+        outcome `shouldSatisfy` \case Just (Left ConnectionLost) -> True; _ -> False
+        complaints <$> seen >>= (`shouldSatisfy` any ("GetVolume" `isInfixOf`))
 
     -- One line per command, whether it went well or not: a failure is
     -- not also counted as a success.

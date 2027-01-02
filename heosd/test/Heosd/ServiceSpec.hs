@@ -2,7 +2,7 @@
 --   only one somebody is signed in to. And the file that keeps the default.
 module Heosd.ServiceSpec (spec) where
 
-import Control.Exception (bracket)
+import Control.Exception (bracket, bracket_)
 import Control.Monad (forM_, (>=>))
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
@@ -18,8 +18,9 @@ import Heos.Internal (Catalogue (..))
 import Heos.Logger (capturing)
 import Heos.Types (MusicSource (..), SearchCriterion (..), SearchKind (..), SourceId (..))
 import Heosd.Service
-import System.Directory (createDirectory, createDirectoryIfMissing, getTemporaryDirectory, listDirectory, removeDirectoryRecursive)
+import System.Directory (createDirectory, getTemporaryDirectory, listDirectory, removeDirectoryRecursive, removeFile)
 import System.FilePath ((</>))
+import System.IO (hClose, openTempFile)
 import Test.Hspec
 
 -- The default service kept in memory: what it starts with, and a way to see
@@ -55,14 +56,13 @@ searchFor signedIn start wanted = do
   (result, cmds) <- withLive reply (threeServices >=> doing (searchOn saved wanted TrackKind "x"))
   (fmap (\(service, found) -> (service.name, length found)) result,[BC.takeWhile (/= '&') query | ("browse/search", query) <- sent cmds],) <$> now
 
+-- A directory of its own for a test. The system thinks of a name nobody has
+-- by making a file with it.
 inEmptyDirectory :: (FilePath -> IO a) -> IO a
-inEmptyDirectory = bracket make removeDirectoryRecursive
- where
-  make = do
-    parent <- (</> "heosd-service-test") <$> getTemporaryDirectory
-    createDirectoryIfMissing True parent
-    fresh <- (parent </>) . ("run" <>) . show . length <$> listDirectory parent
-    fresh <$ createDirectory fresh
+inEmptyDirectory act = do
+  parent <- getTemporaryDirectory
+  bracket (openTempFile parent "heosd-service" >>= \(path, h) -> path <$ hClose h) removeFile $ \path ->
+    let dir = path <> ".d" in bracket_ (createDirectory dir) (removeDirectoryRecursive dir) (act dir)
 
 spec :: Spec
 spec = describe "Heosd.Service" $ do
